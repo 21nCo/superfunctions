@@ -418,12 +418,14 @@ Posts `{"events": [...]}` to `url` in batches.
   `keepalive` requests with the usual headers, cookies and redirect rule, as
   far as they fit in what is left of those 60,000 bytes. They count as sent
   only once the collector confirms them. What does not fit, is not confirmed
-  or fails stays queued. While the page is hidden, the sink and
-  `attachFlushHooks` send only what fits in this way, also of events logged
-  meanwhile, and the rest goes out when the page is visible again; a `flush()`
-  or `close()` that you call still sends or drops everything. Events can still
-  be lost when the page closes, and an event can arrive twice. The sink listens
-  for these page events until `close()`, so close a sink you no longer use.
+  or fails stays queued, and `attachFlushHooks` starts no other request for it.
+  While the page is hidden, the sink sends only what fits in this way, also of
+  events logged meanwhile, and the rest goes out when the page is visible
+  again. On a page that stays open after all, the usual delivery goes on. A
+  `flush()` or `close()` that you call still sends or drops everything. Events
+  can still be lost when the page closes, and an event can arrive twice. The
+  sink listens for these page events until `close()`, so close a sink you no
+  longer use.
 - `fetch` can be supplied; by default `globalThis.fetch` is used per request.
   An instrumented `fetch`, `onDrop` or `onError` may log to the same sink or
   call its `flush()`/`close()`: those calls join the running delivery and

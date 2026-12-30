@@ -3,7 +3,7 @@
  */
 
 import type { LogEvent, PipelineStage, Sink } from "../types.js";
-import { isPageFlush } from "../page-flush.js";
+import { isPageFlush, withPageFlush } from "../page-flush.js";
 import { ignoreRejection, isSensitiveKey, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
 import { sanitizeEvent, validateAndSerialize } from "../validation.js";
 import { IndexedDbQueue, type StoredEvent } from "./indexeddb-queue.js";
@@ -175,8 +175,12 @@ type StoredFailure = DeliveryFailure & { ids: number[]; unread: number };
  * written during it. `failures` are the failed deliveries during the call.
  */
 type StoredFlush = { position: number; written: Set<number>; failures: StoredFailure[] };
-/** An event of the memory queue: its place among the accepted events, and its UTF-8 size once measured */
-type MemoryEvent = { event: LogEvent; position: number; bytes?: number; sent?: boolean };
+/**
+ * An event of the memory queue: its place among the accepted events, and its
+ * UTF-8 size once measured. `keep`: a handover of it failed while the running
+ * drain was sending it too, so it is queued again if that fails as well.
+ */
+type MemoryEvent = { event: LogEvent; position: number; bytes?: number; sent?: boolean; keep?: boolean };
 type AttemptResult = { kind: "sent" } | ({ kind: "retry" | "fail" } & DeliveryFailure);
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
@@ -365,8 +369,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   const handovers = new Set<Promise<void>>();
   // `accepted` at the last handOver()
   let offered = 0;
-  // Whether the page is hidden; stays false for a stored queue and outside a browser
-  let hidden = false;
+  // Set for a memory queue in a browser; stored events outlive the page and need no handover.
+  const page = !stored && typeof window !== "undefined" && typeof document !== "undefined" ? window : undefined;
   let closed = false;
   let flushTimer: Timer | null = null;
   let draining: Promise<void> | null = null;
@@ -464,9 +468,10 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   }
 
   // While the page is hidden, only a flush() or close() of the app sends
-  // ordinary requests from the memory queue.
+  // ordinary requests from the memory queue. Read from the page each time: it
+  // can be hidden from the start, or since a listener that ran before this sink's.
   function parked(): boolean {
-    return hidden && holders === 0;
+    return page !== undefined && holders === 0 && typeof document !== "undefined" && document.visibilityState === "hidden";
   }
 
   // `handover` is the size of a body for which handOver() took the room.
@@ -878,18 +883,18 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           }
           // An open handover can still send its events; it queues them if not.
           const failed = failure ? batch.filter((item) => !item.sent && !handed.has(item)) : [];
+          const hidden = parked();
+          const lost = failed.filter((item) => !hidden && !item.keep);
           if (!failure) {
             confirm(batch);
-          } else if (parked()) {
-            active = [];
-            requeue(failed);
-          } else if (failed.length > 0) {
-            const fromFeedback = onlyFeedback(unsentOf(failed));
+          } else if (lost.length > 0) {
+            const fromFeedback = onlyFeedback(unsentOf(lost));
             counters.failedBatches += 1;
-            drop(failed.length, "delivery_failed", fromFeedback);
+            drop(lost.length, "delivery_failed", fromFeedback);
             report(failure.error, fromFeedback);
           }
           active = [];
+          if (failed.length > lost.length) requeue(failed.filter((item) => hidden || item.keep));
         }
       } finally {
         draining = null;
@@ -934,6 +939,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   }
 
   function requeue(items: MemoryEvent[]): void {
+    for (const item of items) item.keep = false;
     queue = [...items, ...queue].sort((a, b) => a.position - b.position);
     trimQueue();
   }
@@ -974,8 +980,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           confirm(items);
           return;
         }
-        // Not a loss, so not reported. The running drain keeps what it still sends.
-        requeue(items.filter((item) => !item.sent && !active.includes(item)));
+        // Not a loss, so not reported. The running drain queues what it still sends.
+        for (const item of items) item.keep = active.includes(item);
+        requeue(items.filter((item) => !item.sent && !item.keep));
         wake();
       });
       handovers.add(request);
@@ -1056,19 +1063,15 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   // Waits until every event accepted before the call is sent or dropped, across
   // as many drains as that takes (a drain only sends what was queued when it
   // started). Events logged while this waits are not part of it; drain()
-  // leaves them with an interval timer (or a new drain for a full batch). A
-  // flush of attachFlushHooks ends early on a hidden page.
+  // leaves them with an interval timer (or a new drain for a full batch).
   async function flush(): Promise<void> {
-    const pageFlush = !stored && isPageFlush();
-    const release = pageFlush ? () => {} : hold();
+    const release = hold();
     const target = accepted;
     try {
       // A durable flush may find nothing to send and leave later events to the timer.
       if (!stored) clearFlushTimer();
       const failure = stored && !storedClosed ? await flushStored(stored) : null;
-      // Also hands over what was logged since the page was hidden
-      if (pageFlush && parked()) handOver();
-      while (unsettled(target) && !(pageFlush && parked())) await Promise.all([drain(), ...handovers]);
+      while (unsettled(target)) await Promise.all([drain(), ...handovers]);
       if (failure) throw failure;
     } finally {
       release();
@@ -1077,26 +1080,27 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
 
   // onError was already told of a failure, so a caller may ignore the result.
   sink.flush = (): Promise<void> => {
+    // attachFlushHooks starts no ordinary request: the page may be closing, and
+    // what is left is delivered as usual if it stays open. The marker ends
+    // here, as fetch may call flush() or close() itself.
+    if (!stored && isPageFlush()) {
+      withPageFlush(false, handOver);
+      return Promise.resolve();
+    }
     const flushed = flush();
     ignoreRejection(flushed);
     return flushed;
   };
 
   const onVisibilityChange = (): void => {
-    const wasHidden = hidden;
-    hidden = document.visibilityState === "hidden";
-    if (hidden) {
+    if (document.visibilityState === "hidden") {
       clearFlushTimer();
       handOver();
-    } else if (wasHidden && queue.length > 0) {
+    } else if (queue.length > 0) {
       void drain();
     }
   };
-  // Stored events outlive the page, so their queue needs no handover. Capturing
-  // listeners run before those of attachFlushHooks, whose flush sends the rest.
-  const page = !stored && typeof window !== "undefined" && typeof document !== "undefined" ? window : undefined;
-  // A page can be hidden from the start (a background tab); no event tells so.
-  if (page) hidden = document.visibilityState === "hidden";
+  // Capturing: these run before the listeners of attachFlushHooks.
   page?.addEventListener?.("visibilitychange", onVisibilityChange, true);
   page?.addEventListener?.("beforeunload", handOver, true);
 

@@ -1,6 +1,6 @@
 /**
  * Tells a flush that attachFlushHooks starts from one the app asks for: only
- * the latter may send ordinary requests while the page is hidden.
+ * the latter may start ordinary requests of a sinkHttp memory queue.
  */
 
 // Registered, as the hook, the logger and the sink can come from different

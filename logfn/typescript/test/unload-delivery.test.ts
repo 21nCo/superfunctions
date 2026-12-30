@@ -217,6 +217,97 @@ describe("memory queue of a hidden or closing page", () => {
   );
 
   it.each([["the ordinary request", [0, 1]], ["the handover", [1, 0]]])(
+    "keeps an event whose two requests fail after the page is visible again, %s first",
+    async (_name, order) => {
+      const { fetch, replies, seen } = openFetch();
+      const onDrop = vi.fn();
+      const { sink } = hooked(fetch, { batch: 2, onDrop });
+      sink([event("a"), eventOf("b", LIMIT + 1)]);
+      hide();
+      show();
+      for (const index of order) {
+        replies[index].resolve(unavailable);
+        await settle();
+      }
+      // Only the ordinary request held "b", so that one is lost as on any visible page.
+      expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 1 });
+      expect(onDrop.mock.calls).toEqual([[1, "delivery_failed"]]);
+
+      await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+      expect(seen()[2]).toEqual(["a", true]);
+      replies[2].resolve(ok);
+      await settle();
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 1 });
+    }
+  );
+
+  it("leaves what does not fit to the usual delivery when a visible page is about to unload", async () => {
+    const first = openFetch();
+    const second = openFetch();
+    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
+    const { sink } = hooked(second.fetch);
+    sink([eventOf("b", 30_000)]);
+    unload();
+    await settle();
+    expect(second.requests).toEqual([]);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+
+    // The unload was cancelled: the interval timer still runs.
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    expect(second.seen()).toEqual([["b", false]]);
+    second.replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
+  });
+
+  it.each(["flush", "close"] as const)("%s() called by fetch during the hook's flush waits for every event", async (method) => {
+    const { fetch, replies, seen } = openFetch();
+    const removed = vi.spyOn(page, "removeEventListener");
+    let done: Promise<void> | undefined;
+    let settled = false;
+    const sink = http((url, init) => {
+      done ??= sink[method]().then(() => { settled = true; });
+      return fetch(url, init);
+    });
+    const logger = lib.createLogger({ name: "test", sinks: [sink] });
+    page.addEventListener("visibilitychange", () => logger.info("page hidden"));
+    lib.attachFlushHooks(logger);
+    hide();
+    await settle();
+    expect(seen()).toEqual([["p", true]]);
+    expect(settled).toBe(false);
+    expect(removed).not.toHaveBeenCalled();
+
+    replies[0].resolve(unavailable);
+    await settle();
+    expect(seen()).toHaveLength(2);
+    expect(settled).toBe(false);
+    replies[1].resolve(ok);
+    await done;
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+    expect(removed).toHaveBeenCalledTimes(method === "close" ? 2 : 0);
+  });
+
+  it("starts no ordinary request for what another sink's fetch logs before this sink hears of the hidden page", async () => {
+    const own = openFetch();
+    const other = openFetch();
+    let second: ReturnType<typeof http> | undefined;
+    const first = http((url, init) => {
+      second?.([eventOf("x", 30_000)]);
+      return own.fetch(url, init);
+    });
+    second = http(other.fetch, { batch: 1 });
+    first([eventOf("a", 40_000)]);
+    hide();
+    await settle();
+    expect(own.seen()).toEqual([["a", true]]);
+    expect(other.requests).toEqual([]);
+    expect(second.stats()).toMatchObject({ queued: 1, dropped: 0 });
+    show();
+    expect(other.seen()).toEqual([["x", false]]);
+  });
+
+  it.each([["the ordinary request", [0, 1]], ["the handover", [1, 0]]])(
     "counts an event once when both requests with it succeed, %s first",
     async (_name, order) => {
       const { fetch, replies } = openFetch();

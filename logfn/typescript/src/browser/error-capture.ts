@@ -51,9 +51,9 @@ export function captureBrowserErrors(logger: Logger): () => void {
 }
 
 /**
- * Attach flush hooks for browser unload events. While the page is hidden such a
- * flush starts no ordinary request of a sinkHttp memory queue: what does not fit
- * in keepalive requests stays queued until the page is visible again.
+ * Attach flush hooks for browser unload events. Such a flush starts no ordinary
+ * request of a sinkHttp memory queue: what does not fit in keepalive requests
+ * stays queued, and is delivered as usual once the page is visible or stays open.
  */
 export function attachFlushHooks(logger: Logger): () => void {
   if (typeof window === "undefined") {
