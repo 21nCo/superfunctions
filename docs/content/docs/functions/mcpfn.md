@@ -28,7 +28,11 @@ Install the core package. Use the scoped names because no unscoped `mcpfn` packa
 npm install @mcpfn/core
 ```
 
-Add `@mcpfn/client`, `@mcpfn/auth`, `@mcpfn/testing`, `@mcpfn/inspector`, `@mcpfn/datafn`, or `@mcpfn/cli` as needed.
+Add `@mcpfn/client`, `@mcpfn/auth`, `@mcpfn/testing`, `@mcpfn/inspector`, `@mcpfn/datafn`, or `@mcpfn/cli` as needed. Some of them depend on an older `@mcpfn/core`, so check that before passing objects between the packages. `@mcpfn/datafn` 0.3.1 needs `@mcpfn/core` 0.4.0, not the latest:
+
+```sh
+npm install --save-exact @mcpfn/datafn@0.3.1 @mcpfn/core@0.4.0 @datafn/server@0.7.0
+```
 
 ## Smallest example
 
@@ -68,7 +72,7 @@ console.log(server.manifest().tools.map((tool) => tool.name));
 
 - [DataFn](https://datafn.dev/docs) through `@mcpfn/datafn` for explicit, allowlisted tool generation.
 - [AuthFn](https://authfn.com/docs) and shared OAuth packages from the [package map](/docs/packages) alongside `@mcpfn/auth`.
-- [CliFn](/docs/functions/clifn) (`@clifn/core/mcp`) to expose an MCP registry as CLI commands, and [Super Console](/docs/super-console) MCP administration surfaces.
+- [CliFn](/docs/functions/clifn) (`@clifn/core/mcp`, unreleased: not exported by `@clifn/core` 0.14.0) to expose an MCP registry as CLI commands, and [Super Console](/docs/super-console) MCP administration surfaces.
 
 ## Full documentation
 

@@ -22,11 +22,11 @@ IconFn does not follow [the common pattern](/docs/common-pattern). It is a build
 
 ## Install
 
-Install the CLI and an Iconify JSON set for build-time generation, or `@iconfn/core` for programmatic resolution:
+Install the CLI and an Iconify JSON set for build-time generation, or `@iconfn/core` and the set for programmatic resolution, as in the example below:
 
 ```sh
 npm install --save-dev @iconfn/cli @iconify-json/lucide
-npm install @iconfn/core
+npm install @iconfn/core @iconify-json/lucide
 ```
 
 ## Smallest example

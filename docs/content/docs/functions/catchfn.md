@@ -1,13 +1,13 @@
 ---
 title: CatchFn
-description: Collect redacted console, network, breadcrumb, error, and WebSocket evidence events in browsers and Node.js.
+description: Collect console, network, breadcrumb, error, and WebSocket evidence events in browsers and Node.js.
 ---
 
-CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Each collector uses a bounded ring buffer and redacts credentials from URLs and headers without requiring a hosted backend or widget. Check the [function directory](/docs/functions) for its release status.
+CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Each collector uses a bounded ring buffer and needs no hosted backend or widget. Automatic redaction is limited: captured network and WebSocket URLs, captured network headers, error filenames, and `addNetwork` URLs have known credential fields redacted. `addNavigation`, `addConsole`, `addUser`, and `add` keep the URLs and text you pass, so remove credentials before recording them, and review evidence before sharing it. Check the [function directory](/docs/functions) for its release status.
 
 ## When to use it
 
-- You want to record recent client or Node.js runtime activity in memory so your app can attach redacted evidence to bug reports or support bundles.
+- You want to record recent client or Node.js runtime activity in memory so your app can attach that evidence to bug reports or support bundles.
 - You need strict, schema-validated event records with time-window queries and eviction counts.
 - You want safe `start()` and `stop()` lifecycle restoration with no third-party reporter SDK.
 
@@ -28,13 +28,16 @@ npm install catchfn
 
 ## Smallest example
 
-Record a navigation breadcrumb, query the buffer, and validate the captured evidence event:
+Redact the URLs, record a navigation breadcrumb, query the buffer, and validate the captured evidence event:
 
 ```js
-import { BreadcrumbCollector, validateEvidenceEvent } from "catchfn";
+import { BreadcrumbCollector, redactUrl, validateEvidenceEvent } from "catchfn";
 
 const breadcrumbs = new BreadcrumbCollector(50);
-breadcrumbs.addNavigation("/cart", "/checkout");
+breadcrumbs.addNavigation(
+  redactUrl("/cart"),
+  redactUrl("/checkout?token=example-token"),
+);
 
 const events = breadcrumbs.collect();
 const problems = validateEvidenceEvent(events[0]);
@@ -44,7 +47,7 @@ console.log(events.length, problems);
 ## What it works with
 
 - Browsers and Node.js 18.17 or newer with zero runtime dependencies.
-- [WatchFn](/docs/functions/watchfn) to ingest collected evidence events or bug reports into a telemetry store.
+- [WatchFn](/docs/functions/watchfn) as a telemetry store. It does not accept a CatchFn event as is: send it as the `data` of a WatchFn event, for example `watch.ingest({ type: "catchfn.breadcrumb", data: event })`, or include it in a valid WatchFn bug report.
 - [LogFn](/docs/functions/logfn) when you want structured application logs alongside ring-buffered runtime evidence.
 
 ## Full documentation

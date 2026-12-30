@@ -59,7 +59,7 @@ console.log(spec.openapi, Object.keys(spec.paths));
 ## What it works with
 
 - [`@superfunctions/http`](/docs/packages/http) routers for route introspection.
-- [AuthFn](https://authfn.com/docs), [SecFn](https://secfn.com/docs), [LogFn](/docs/functions/logfn), and [WatchFn](/docs/functions/watchfn) for test tokens, rate-limit checks, structured run reports, and telemetry.
+- [AuthFn](https://authfn.com/docs), [SecFn](https://secfn.com/docs), [LogFn](/docs/functions/logfn), and [WatchFn](/docs/functions/watchfn) for test tokens, rate-limit checks, structured run reports, and telemetry. The WatchFn integration in `@apifn/core` 0.3.0 uses `/api/events` and `/api/metrics`, which the `@watchfn/core/http` 0.0.5 router does not serve. To connect them you need an adapter that provides those routes and translates the payloads.
 - [CliFn](/docs/functions/clifn) (`@clifn/core/openapi`) to turn OpenAPI operations into CLI commands, and [Super Console](/docs/super-console) (`@apifn/admin`).
 
 ## Full documentation

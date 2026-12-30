@@ -54,7 +54,7 @@ try {
 
 - [LangFn](/docs/functions/langfn) for agent recall and extraction pipelines.
 - [AuthFn](https://authfn.com/docs) to derive trusted tenant and user scopes on the server.
-- [`@superfunctions/http`](/docs/packages/http) (`@memoryfn/core/http`), [McpFn](/docs/functions/mcpfn) (`@memoryfn/core/mcp`), and [Super Console](/docs/super-console) (`@memoryfn/admin`).
+- [`@superfunctions/http`](/docs/packages/http) (`@memoryfn/core/http`), [McpFn](/docs/functions/mcpfn) (`@memoryfn/core/mcp`), and [Super Console](/docs/super-console) (`@memoryfn/admin`, not on npm yet).
 
 ## Full documentation
 

@@ -30,6 +30,15 @@ npm install @watchfn/core
 
 Add `@watchfn/browser` for browser capture, or `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage and bug-report issue delivery.
 
+With the `@watchfn/core/http` 0.0.5 router, do not use the automatic tracking or `track()` of `@watchfn/browser` 0.0.4: the router rejects their events and the client discards them. Turn tracking off, point the client at `/ingest`, and send events in the WatchFn shape with `capture()`. Your router's `authorize` function decides which browser requests to accept:
+
+```js
+import { BrowserClient } from "@watchfn/browser";
+
+const client = new BrowserClient({ endpoint: "/ingest", autoTrack: false });
+await client.capture({ type: "ui.click", attributes: { button: "save" } });
+```
+
 ## Smallest example
 
 Start an in-memory telemetry store, ingest one event, query it back, and stop cleanly:
@@ -55,7 +64,8 @@ await watch.stop();
 
 - [`@superfunctions/http`](/docs/packages/http) through `@watchfn/core/http` and framework adapters (Express, Fastify, Hono, Next.js, SvelteKit).
 - `@superfunctions/db` from the [package map](/docs/packages) for SQLite storage (`@watchfn/core/sqlite`) and bug-report delivery (`@watchfn/core/bug-reports`).
-- [CatchFn](/docs/functions/catchfn) for browser diagnostic evidence and [ApiFn](/docs/functions/apifn) for per-endpoint telemetry.
+- [CatchFn](/docs/functions/catchfn) for browser diagnostic evidence, sent as the `data` of a WatchFn event.
+- [ApiFn](/docs/functions/apifn) for per-endpoint telemetry, through an adapter you write. `@apifn/core` 0.3.0 calls `/api/events` and `/api/metrics` with its own payloads, which this router does not serve.
 
 ## Full documentation
 

@@ -46,7 +46,7 @@ console.log(result.content);
 
 - [MemoryFn](/docs/functions/memoryfn) for scoped long-term recall in agent workflows.
 - [McpFn](/docs/functions/mcpfn) via `langfn/mcp` to connect model calls with MCP tools.
-- [`@superfunctions/http`](/docs/packages/http) via `langfn/http` and [Super Console](/docs/super-console) operator administration (`@langfn/admin`).
+- [`@superfunctions/http`](/docs/packages/http) via `langfn/http` and [Super Console](/docs/super-console) operator administration (`@langfn/admin`, not on npm yet).
 
 ## Full documentation
 

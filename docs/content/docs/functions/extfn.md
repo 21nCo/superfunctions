@@ -32,23 +32,45 @@ Add `@extfn/svelte` if you mount Svelte views in popups, side panels, or content
 
 ## Smallest example
 
-Declare a cross-browser Manifest V3 extension configuration:
+Declare a cross-browser Manifest V3 extension in `extfn.config.ts`:
 
 ```js
 import { defineExtension } from "@extfn/core";
 
-const config = defineExtension({
+export default defineExtension({
   name: "Example Extension",
   version: "0.1.0",
   targets: ["chromium-mv3", "firefox-mv3"],
   background: { serviceWorker: "./src/background/index.ts" },
   popup: { entry: "./src/popup.html", title: "Example Extension" },
 });
-
-console.log(config.name, config.targets);
 ```
 
-Export that configuration from `extfn.config.ts` and run `npx extfn dev`, `npx extfn build`, `npx extfn scan`, or `npx extfn package`.
+Add the two files it names. `src/background/index.ts`:
+
+```ts
+console.log("Example Extension background started");
+```
+
+`src/popup.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <body>
+    <p>Example Extension</p>
+  </body>
+</html>
+```
+
+With two targets, `dev` needs one of them named. `build`, `scan`, and `package` cover both:
+
+```sh
+npx extfn dev --target chromium-mv3
+npx extfn build
+npx extfn scan
+npx extfn package
+```
 
 ## What it works with
 
