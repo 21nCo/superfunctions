@@ -34,7 +34,7 @@ function matchPath(patterns: readonly PatternCursor[], file: string, dot = false
   return possible;
 }
 
-/** Match an absolute file path against relative project globs without consulting the filesystem. */
+/** Match an absolute file path or a possible ancestor against relative project globs without reading the filesystem. */
 export function createFileMatcher(cwd: string, patterns: readonly string[]) {
   const includes = patterns.flatMap(pattern => {
     const expanded = expandBraces(pattern);
@@ -42,11 +42,11 @@ export function createFileMatcher(cwd: string, patterns: readonly string[]) {
     return expanded.filter(member => member && !slash(member).endsWith('/'))
       .map(member => compilePattern(slash(path.normalize(member)), false));
   });
-  return (file: string): boolean => {
+  return (file: string, { directory = false } = {}): boolean => {
     if (!path.isAbsolute(file)) return false;
     const relative = slash(path.relative(cwd, file));
     return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('../')
-      && matchPath(includes, relative).some(matchesFile);
+      && matchPath(includes, relative).some(cursor => directory ? !matchesFile(cursor) : matchesFile(cursor));
   };
 }
 

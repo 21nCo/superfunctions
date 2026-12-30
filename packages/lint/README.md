@@ -39,7 +39,7 @@ Pass `{ includeCounts: true }` as the second argument to `formatJson` when your 
 
 Supply-only runs and runs with a function pack include dependency-only adoption notes by default. For runs with only generic packs, pass `includeAdoptionNotes: true` to `runLint` to receive those notes.
 
-If the project's `lint` configuration is invalid, `runLint` rejects with a `LintConfigurationError`. It provides `exitCode: 2` for command callers and includes the JSON pointer to each invalid value in the error message.
+If the project's `lint` configuration fails schema validation, `runLint` rejects with a `LintConfigurationError`. It provides `exitCode: 2` for command callers and includes the JSON pointer for each schema validation issue.
 
 Imports and calls are read most accurately when TypeScript 5.5 or later, below 7, is installed. TypeScript 7 has no compiler API. Without a usable version, JSX text such as `Use legacy()` can count as a call. Calls written as `client['name']()` are not found with any version.
 

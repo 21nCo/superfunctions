@@ -32,6 +32,7 @@ const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:
 const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
 const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
 const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
+const JSX_SELF_CLOSE = /\/\s*>/y;
 const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
 const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
@@ -138,7 +139,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
     const before = beforeTrivia(index, start);
     if (before <= start) return true;
     const previous = source[before - 1];
-    return '=([{,?:;!&|'.includes(previous) || source.slice(before - 2, before) === '=>' ||
+    return '=([{,?:;!&|'.includes(previous) || (previous === '+' && source[before - 2] !== '+') ||
+      source.slice(before - 2, before) === '=>' ||
       /^(?:return|yield|throw|case|default)$/.test(wordBefore(before));
   }
 
@@ -197,7 +199,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
             if (close !== -1) {
               comments.push([index, close]);
               index = close - 1;
-            } else selfClosing = source[index + 1] === '>';
+            } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
           }
           if (index === -1) return -1;
         }
@@ -268,8 +270,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         literals.push([index + 1, close - 1]);
         index = close - 1;
       } else {
-        // After a colon, two slashes are a URL in JSX text.
-        const isComment = '/*'.includes(source[index + 1]) && !source.startsWith('://', index - 1);
+        // The JSX-aware scan already skips URLs in rendered text.
+        const isComment = '/*'.includes(source[index + 1]) && (jsx || !source.startsWith('://', index - 1));
         const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
           isComment || startsRegex(index, start, controlEnd) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
         if (close === -1) continue;
@@ -299,10 +301,10 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       if (open[0] === '<!--') {
         const close = source.indexOf('-->', end);
         if (close !== -1) comments.push([open.index, end = close + 3]);
-      } else if ((open[1] === 'script' || open[1] === 'style') && !open[0].startsWith('</') &&
+      } else if (['script', 'style', 'textarea'].includes(open[1]) && !open[0].startsWith('</') &&
           (!open[0].endsWith('/>') || UNQUOTED_ATTRIBUTE_END.test(open[0]))) {
         const script = open[1] === 'script';
-        const length = source.slice(end).search(script ? /<\/script/i : /<\/style(?=[\s>])/i);
+        const length = source.slice(end).search(script ? /<\/script/i : new RegExp(`</${open[1]}(?=[\\s>])`, 'i'));
         const close = length === -1 ? source.length : end + length;
         end = script ? addScript(end, close) : close;
       }

@@ -43,7 +43,8 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
   if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) comments = scriptDirectives(source, typescript);
   for (const [from, to] of comments) {
     const raw = source.slice(from, to);
-    const length = raw.startsWith('<!--') ? 4 : raw.startsWith('//') || raw.startsWith('/*') ? 2 : 0;
+    const lineComment = raw.startsWith('//') || (path.endsWith('.sql') && raw.startsWith('--'));
+    const length = raw.startsWith('<!--') ? 4 : lineComment || raw.startsWith('/*') ? 2 : 0;
     if (!length) continue;
     const end = length === 4 ? 3 : raw.startsWith('/*') ? 2 : 0;
     const body = raw.slice(length, raw.length - end).trim().replace(/^(?:\*\s+)*/, '');

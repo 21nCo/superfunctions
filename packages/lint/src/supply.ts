@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
-import { readProjectSourceFile } from '@superfunctions/project/files';
+import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
 
@@ -147,7 +147,8 @@ function comparePrerelease(left?: string, right?: string): number {
 }
 
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
-  policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string): Promise<SupplyFinding[]> {
+  policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string,
+  sourcePaths: () => Promise<string[]>): Promise<SupplyFinding[]> {
   const findings: SupplyFinding[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
@@ -157,6 +158,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       match: 'local-worktree', message: 'Replace the local-worktree lock with npm releases.', severity: 'error' });
   }
   const installedByScope = new Map<string, Set<string>>();
+  const packagesByFunction = new Map<string, Set<ProjectDependency>>();
   const lookups = new Map<string, ReturnType<typeof installedManifest>>();
   const searchPaths = new Map<string, string[]>();
   const transitiveIdentities = new Map<string, Promise<string | undefined>>();
@@ -212,6 +214,9 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     }
   }
   const manifestAt = (cwd: string) => manifestFiles.get(cwd) ?? join(cwd, 'package.json');
+  const workspaceDirectories = new Set(project.workspaces?.directories);
+  const packageScopes = scopes.filter(({ cwd, dependencies }) =>
+    manifestFiles.has(cwd) || workspaceDirectories.has(cwd) || dependencies.length > 0);
   for (const scope of project.scopes) {
     const { cwd, dependencies } = scope;
     const file = manifestAt(cwd);
@@ -229,6 +234,9 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
       if (!fn) continue;
+      const declarations = packagesByFunction.get(fn) ?? new Set<ProjectDependency>();
+      declarations.add(dependency);
+      packagesByFunction.set(fn, declarations);
       if (installed) functions.add(fn);
       if (source.kind === 'local' || source.kind === 'git') {
         const spec = dependency.source.spec === source.spec ? source.spec : `${dependency.source.spec} → ${source.spec}`;
@@ -305,17 +313,53 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     }
   }
 
+  async function missingExplicitInstall(cwd: string, fn: string, paths?: string[], scopePaths?: string[]) {
+    if (!paths && !scopePaths) {
+      return ![...installedByScope].some(([directory, functions]) =>
+        functions.has(fn) && (contains(directory, cwd) || contains(cwd, directory)));
+    }
+
+    const matchers = [paths, scopePaths].filter(patterns => patterns !== undefined)
+      .map(patterns => createFileMatcher(cwd, patterns));
+    const directories = new Set<string>();
+    // The deepest possible workspace owns a path unless an actual matched file belongs to its parent.
+    for (const { cwd: directory } of packageScopes) {
+      if (matchers.every(matches => matches(directory, { directory: true })) &&
+          ![...directories].some(child => contains(directory, child))) directories.add(directory);
+    }
+    for (const file of await sourcePaths()) {
+      if (matchers.every(matches => matches(file))) {
+        directories.add(packageScopes.find(scope => contains(scope.cwd, file))?.cwd ?? cwd);
+      }
+    }
+    if (directories.size === 0) directories.add(cwd);
+    const packages = packagesByFunction.get(fn) ?? [];
+    for (const directory of directories) {
+      if (installedByScope.get(directory)?.has(fn)) continue;
+      let available = false;
+      for (const dependency of packages) {
+        if (!await lookup(directory, dependency.name)) continue;
+        const { adoption } = await inferAdoption({ cwd: directory, dependencies: [dependency] });
+        if (Object.hasOwn(adoption, fn)) {
+          available = true;
+          break;
+        }
+      }
+      if (!available) return true;
+    }
+    return false;
+  }
+
   // A Plug'n'Play installation can resolve packages without node_modules.
   const pnp = await hasPnpLoader(physicalRoot);
   for (const { cwd, configPath, adoption } of project.scopes) {
     const file = manifestAt(cwd);
-    for (const [fn, { sources }] of Object.entries(adoption)) {
+    for (const [fn, { sources, paths, scopePaths }] of Object.entries(adoption)) {
       if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
         findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
-      const missingExplicit = sources.includes('lint.adopt') && ![...installedByScope].some(([directory, functions]) =>
-        functions.has(fn) && (contains(directory, cwd) || contains(cwd, directory)));
+      const missingExplicit = sources.includes('lint.adopt') && await missingExplicitInstall(cwd, fn, paths, scopePaths);
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
         findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn,
           severity: pnp ? 'info' : 'error',

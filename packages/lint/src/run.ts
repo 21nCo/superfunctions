@@ -88,9 +88,13 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
   const root = await realpath(project.cwd);
+  // Only directly inside a scope, because a route such as `app/tests` is not a test.
+  const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
+  let files: Promise<string[]> | undefined;
+  const sourcePaths = () => files ??= project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
-  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy, root)) {
+  for (const { rule, file, fn, severity, message, match, severityResolved } of await checkSupply(project, notes, policy, root, sourcePaths)) {
     const path = relativePath(project.cwd, file);
     const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
@@ -111,9 +115,7 @@ export async function runLint({ project, packs = [], includeTests = false, inclu
     });
   }
 
-  // Only directly inside a scope, because a route such as `app/tests` is not a test.
-  const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
-  for (const absolute of (await project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] })).sort()) {
+  for (const absolute of (await sourcePaths()).sort()) {
     const path = relativePath(project.cwd, absolute);
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;

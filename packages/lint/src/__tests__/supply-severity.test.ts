@@ -161,6 +161,22 @@ it('requires a valid issue key in real directive comments and ignores directive-
   ]);
 });
 
+it('honors issue-backed SQL line directives and reports those without an issue', async () => {
+  const rule = 'db/legacy-table';
+  const migration = 'CREATE TABLE legacy_table (id int);';
+  await write({
+    'superfunctions.config.json': { adapter: { type: 'drizzle' } },
+    'migrations/001.sql': [
+      `-- sfs-lint-disable-next-line ${rule} -- SFNS-101`, migration,
+      `-- sfs-lint-disable-next-line ${rule}`, migration,
+    ].join('\n'),
+  });
+  const findings = await lint({ ...pack('db'), rules: [{ id: rule, message: 'Use the replacement table.', match: { sqlTable: '^legacy_table$' } }] });
+  expect(findings.map(({ rule, line, severity }) => [rule, line, severity])).toEqual([
+    [rule, 2, 'off'], ['superfunctions/disable-needs-issue', 3, 'error'], [rule, 4, 'error'],
+  ]);
+});
+
 it('flags Pager-style tarballs, catalog-resolved git specs and an OMR-style local-worktree lock', async () => {
   await write({
     'package.json': { dependencies: {
@@ -277,6 +293,31 @@ it('checks installations in the adopting workspace and the workspace that owns a
   await rm(join(cwd, 'apps/web/node_modules/authfn/package.json'));
   expect((await missing()).map(({ match }) => match)).toEqual(['authfn', 'filefn']);
   expect((await lint()).filter(({ rule, match }) => rule.endsWith('adopted-by-dependency-only') && match === 'mcpfn')).toEqual([]);
+});
+
+it.each([
+  { adopt: [{ fn: 'mcpfn', paths: ['apps/{web,admin}/src/**'] }] },
+  { adopt: ['mcpfn'], scopes: { mcpfn: ['apps/{web,admin}/src/**'] } },
+])('requires an installation available to every workspace covered by %j', async config => {
+  const dependencies = { '@mcpfn/core': '^0.0.7' };
+  const installed = { version: '0.0.7' };
+  await write({
+    'package.json': { workspaces: ['apps', 'apps/*'] },
+    'superfunctions.config.json': { lint: config },
+    'apps/package.json': { name: 'apps' },
+    'apps/admin/package.json': {},
+    'apps/web/package.json': { dependencies },
+    'apps/web/node_modules/@mcpfn/core/package.json': installed,
+    'apps/other/package.json': { dependencies },
+    'apps/other/node_modules/@mcpfn/core/package.json': installed,
+  });
+  const missing = async () => (await lint()).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+  expect(await missing()).toEqual([expect.objectContaining({ file: 'superfunctions.config.json', match: 'mcpfn' })]);
+  await write({ 'apps/admin/node_modules/@mcpfn/core/package.json': installed });
+  expect(await missing()).toEqual([]);
+  await rm(join(cwd, 'apps/admin/node_modules/@mcpfn/core/package.json'));
+  await write({ 'node_modules/@mcpfn/core/package.json': installed });
+  expect(await missing()).toEqual([]);
 });
 
 it.each([
@@ -472,12 +513,19 @@ it.each([
   ['index.js', 'if (count < limit) count++;'],
   ['index.tsx', 'const names: Array<string> = [];'],
   ['index.jsx', 'const element = <>\n/* sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n<span />\n</>;'],
+  ['index.jsx', 'const element = <div><span / >\n// sfs-lint-disable-next-line authfn/old-call -- SFNS-101\n{oldCall()}\n</div>;'],
 ])('honors script directives in lexer-only %s', (path, prefix) => {
   const rule = 'authfn/old-call';
   const source = `${prefix}\n// sfs-lint-disable-next-line ${rule} -- SFNS-101\noldCall();\n// sfs-lint-disable-next-line ${rule}`;
   const result = readDirectives(readFile(path, source, {}));
   expect([...result.disabled]).toEqual([[prefix.split('\n').length + 2, new Set([rule])]]);
   expect(result.invalid).toHaveLength(1);
+});
+
+it('honors a directive immediately after a JavaScript label', () => {
+  const rule = 'authfn/old-call';
+  const file = readFile('index.js', `label:// sfs-lint-disable-next-line ${rule} -- SFNS-101\noldCall();`);
+  expect(readDirectives(file).disabled).toEqual(new Map([[2, new Set([rule])]]));
 });
 
 it('honors a real JSX expression comment in lexer-only mode', () => {
@@ -527,11 +575,20 @@ it('keeps real TypeScript directives after JSX text and ignores quoted attribute
 
 it.each([
   ['index.tsx', ['const view = <List<string>>', '// %s', '{oldCall()}', '</List>;']],
+  ['index.jsx', ['const view = prefix + <span>', '// %s', '{oldCall()}', '</span>;']],
   ['index.vue', ['<div title="<!-- %s -->">', '<script>oldCall()</script>', '</div>']],
   ['index.vue', ['<style>', 'div::before { content: "<!-- %s -->" }', '</style><script>oldCall()</script>']],
 ])('ignores directive-shaped literal text in %s', (path, lines) => {
   const source = lines.join('\n').replace('%s', 'sfs-lint-disable-next-line authfn/old-call -- SFNS-101');
   expect(readDirectives(readFile(path, source)).disabled.size).toBe(0);
+});
+
+it('skips directive-shaped textarea text and still reads the next script', async () => {
+  await write({ 'src/index.svelte': [
+    '<textarea><!-- sfs-lint-disable-next-line authfn/old-call -- SFNS-101 -->',
+    '<script>oldCall()</script>', '</textarea>', '<script>oldCall()</script>',
+  ].join('\n') });
+  expect((await lint(pack('authfn'))).map(({ line, severity }) => [line, severity])).toEqual([[4, 'info']]);
 });
 
 it('finds a script after a markup expression with an apostrophe', async () => {
