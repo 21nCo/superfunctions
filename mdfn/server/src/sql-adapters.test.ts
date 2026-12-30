@@ -139,7 +139,7 @@ for (const entry of liveSqlCases) {
         const fixture = await open("ReadCommitted");
         onTestFinished(() => fixture.close());
         const writer = createMdfnService({ database: fixture.adapter, authorize: () => true });
-        const { id } = await writer.create(author, { markdown: "# Before" });
+        const { id } = await writer.create(author, { markdown: "# Before", sidecar: {} });
         await writer.appendCollaborationUpdate(author, id, "first update");
         const edit = { expectedVersion: 1, markdown: "# Saved", idempotencyKey: "test-before-delete" };
         await writer.update(author, id, edit);
