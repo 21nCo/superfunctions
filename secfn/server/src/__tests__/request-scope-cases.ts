@@ -212,12 +212,13 @@ export const tenantCases: ScopeCase[] = [
     const token = { namespace: "bound", name: "worker", scopes: ["*"], createdBy };
     await vault.createNamespace({ tenantId: "bound", slug: "bound", createdBy });
     expect((await vault.createServiceToken({ ...token, tenantId: "bound" })).record).toMatchObject({ tenantId: "bound", namespace: "bound" });
-    const inherited = await vault.createEnvironment({ name: "bound", createdBy });
     // Without a tenant the name must be one stored without a tenant.
     const tokens = await db.count({ model: "secfn_service_tokens" });
-    for (const none of withoutTenant) {
+    for (const [n, none] of withoutTenant.entries()) {
       await expect(vault.createServiceToken({ ...token, ...none })).rejects.toThrow("Namespace not found");
-      await expect(vault.createServiceToken({ ...token, ...none, environmentId: inherited.id })).rejects.toThrow("Environment not found");
+      // The environment is stored with the same tenant as the token, so only the name can refuse it.
+      const own = await vault.createEnvironment({ ...none, name: `bound-${n}`, createdBy });
+      await expect(vault.createServiceToken({ ...token, ...none, environmentId: own.id })).rejects.toThrow("Environment not found");
     }
     expect(await db.count({ model: "secfn_service_tokens" })).toBe(tokens);
     await vault.createNamespace({ slug: "bound", createdBy });
@@ -225,6 +226,42 @@ export const tenantCases: ScopeCase[] = [
       const { record } = await vault.createServiceToken({ ...token, ...none });
       expect(record.tenantId || null).toBeNull();
       expect(record.namespace).toBe("bound");
+    }
+  }],
+  ["finds a namespace without a tenant by a label that differs from its short name", async (db) => {
+    const { vault } = host(db);
+    const label = "Label Of Two";
+    await vault.createNamespace({ tenantId: "labels", slug: "label-theirs", label, createdBy });
+    await vault.createNamespace({ slug: "label-own", label, createdBy });
+    for (const none of withoutTenant) {
+      const { record } = await vault.createServiceToken({ ...none, namespace: label, name: "worker", scopes: ["*"], createdBy });
+      expect(record.tenantId || null).toBeNull();
+      expect(record.namespace).toBe("label-own");
+    }
+  }],
+  ["binds a token to a namespace and an environment that are stored with empty text as tenant", async (db) => {
+    const { vault } = host(db);
+    const stored = { tenantId: "", createdBy };
+    const namespace = await vault.createNamespace({ ...stored, slug: "empty-text" });
+    const local = await vault.createEnvironment({ ...stored, namespaceId: namespace.id, name: "empty-text-local" });
+    const inherited = await vault.createEnvironment({ ...stored, name: "empty-text-inherited" });
+    for (const { id, name } of [local, inherited]) {
+      const { record } = await vault.createServiceToken({ ...stored, namespace: "empty-text", environmentId: id, name: "worker", scopes: ["*"] });
+      expect(record).toMatchObject({ tenantId: "", namespace: "empty-text", environment: name });
+    }
+  }],
+  ["keeps a secret stored with empty text as tenant for the host that sends empty text", async (db) => {
+    const name = "EMPTY_TEXT";
+    const { vault, read } = host(db);
+    const secret = await store(vault, "secret", name, "empty-text-value", { tenantId: "" });
+    expect(secret.tenantId).toBe("");
+    const queries: Array<Record<string, string>> = [{ environment }, { namespaceId: secret.namespaceId, environmentId: secret.environmentId }];
+    for (const token of [await issue(vault), await issue(vault, { tenantId: "" })]) {
+      for (const query of queries) {
+        expect(await host(db, { tenantId: "" }).read(token, "secret", name, query)).toBe("empty-text-value");
+        expect(await read(token, "secret", name, query)).toBe(404);
+        expect(await host(db, { tenantId: "empty-text" }).read(token, "secret", name, query)).toBe(404);
+      }
     }
   }],
 ];
