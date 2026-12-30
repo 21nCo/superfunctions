@@ -196,11 +196,29 @@ function renderFunctionIndex(functions, content) {
   ].join("\n\n");
 }
 
-async function registryMetadata(registry, name, endpoint, fetchRegistry, headers) {
-  const response = await fetchRegistry(endpoint, { signal: AbortSignal.timeout(15_000), headers });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Cannot read ${registry} metadata for ${name} (HTTP ${response.status})`);
-  return response.json();
+const shortPause = (attempt) => new Promise((resolve) => setTimeout(resolve, attempt * 1_000));
+
+// A short registry fault must not fail the build, so it gets two more tries. Nothing stands in for an answer.
+async function registryMetadata(registry, name, endpoint, fetchRegistry, pause, headers) {
+  for (let attempt = 1; ; attempt += 1) {
+    let failure;
+    let temporary;
+    try {
+      const response = await fetchRegistry(endpoint, { signal: AbortSignal.timeout(15_000), headers });
+      if (response.status === 404) return null;
+      if (response.ok) return await response.json();
+      failure = new Error(`HTTP ${response.status}`);
+      temporary = response.status === 429 || response.status >= 500;
+    } catch (error) {
+      failure = error;
+      // A body that is not JSON is an answer. A lost connection or a time limit is not.
+      temporary = !(error instanceof SyntaxError);
+    }
+    if (!temporary || attempt === 3) {
+      throw new Error(`Cannot read ${registry} metadata for ${name} (${failure.message}) at ${endpoint}`, { cause: failure });
+    }
+    await pause(attempt);
+  }
 }
 
 function publishedVersion(version, registry, name) {
@@ -212,24 +230,24 @@ function publishedVersion(version, registry, name) {
 
 const isNpmPrerelease = (version) => version.split("+", 1)[0].includes("-");
 
-export async function registryRelease(registry, name, fetchRegistry = fetch) {
+export async function registryRelease(registry, name, fetchRegistry = fetch, pause = shortPause) {
   const key = encodeURIComponent(name);
   if (registry === "pypi") {
     const url = `https://pypi.org/project/${key}/`;
-    const metadata = await registryMetadata(registry, name, `https://pypi.org/pypi/${key}/json`, fetchRegistry);
+    const metadata = await registryMetadata(registry, name, `https://pypi.org/pypi/${key}/json`, fetchRegistry, pause);
     return { url, version: metadata === null ? null : publishedVersion(metadata.info?.version, registry, name) };
   }
 
   const url = `https://www.npmjs.com/package/${name}`;
   const endpoint = `https://registry.npmjs.org/${key}`;
-  const latest = await registryMetadata(registry, name, `${endpoint}/latest`, fetchRegistry);
+  const latest = await registryMetadata(registry, name, `${endpoint}/latest`, fetchRegistry, pause);
   if (latest !== null && latest.version !== "0.0.0") {
     const version = publishedVersion(latest.version, registry, name);
     return { url, version, ...(isNpmPrerelease(version) && { prerelease: true, tag: "latest" }) };
   }
 
   // A reserved name can have a placeholder at latest while another tag offers an actual prerelease.
-  const metadata = await registryMetadata(registry, name, endpoint, fetchRegistry, {
+  const metadata = await registryMetadata(registry, name, endpoint, fetchRegistry, pause, {
     Accept: "application/vnd.npm.install-v1+json",
   });
   const tags = Object.entries(metadata?.["dist-tags"] ?? {});
