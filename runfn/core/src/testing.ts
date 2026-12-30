@@ -280,14 +280,21 @@ export async function runAdapterSuite(adapter: RunFnAdapter, options: AdapterSui
       const ref = { id: machineId, provider };
       await check("idempotent create", async () => (await create()).id === ref.id);
       await check("list by metadata", async () => {
-        const deadline = Date.now() + 10_000;
-        let matching = await machines.list({ provider, metadata });
-        while (matching.length === 0) {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) break;
-          await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
-          matching = await machines.list({ provider, metadata });
+        let waiting = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<[]>(resolve => { timer = setTimeout(resolve, 10_000, []); });
+        async function waitForMatch() {
+          while (waiting) {
+            const matching = await machines.list({ provider, metadata });
+            if (matching.length || !waiting) return matching;
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          return [];
         }
+        const matching = await Promise.race([timeout, waitForMatch()]).finally(() => {
+          waiting = false;
+          clearTimeout(timer);
+        });
         if (matching.length !== 1 || matching[0]?.id !== ref.id) {
           return { total: matching.length, machineMatches: matching.filter(({ id }) => id === ref.id).length };
         }

@@ -46,9 +46,10 @@ it("stops an acknowledged machine that is missing from the list", async () => {
 });
 
 it.each([
-  { staleMs: 1_500, elapsed: 1_500 },
-  { staleMs: Infinity, elapsed: 10_000 },
-])("checks for a stopped machine that stays listed for $staleMs ms", async ({ staleMs, elapsed }) => {
+  { staleMs: 1_500, listDelayMs: 0, elapsed: 1_500 },
+  { staleMs: Infinity, listDelayMs: 0, elapsed: 10_000 },
+  { staleMs: 0, listDelayMs: 20_000, elapsed: 10_000 },
+])("checks the final listing after $staleMs ms of staleness and $listDelayMs ms of delay", async ({ staleMs, listDelayMs, elapsed }) => {
   vi.useFakeTimers();
   try {
     const { adapter: real, sdk, count, state } = setup();
@@ -64,6 +65,7 @@ it.each([
         listed = result;
         return result;
       }
+      if (listDelayMs) return new Promise(resolve => setTimeout(resolve, listDelayMs, result));
       return Date.now() - stoppedAt < staleMs ? listed : result;
     };
     const start = Date.now();
@@ -71,10 +73,10 @@ it.each([
       () => ({ elapsed: Date.now() - start }),
       (error: unknown) => ({ elapsed: Date.now() - start, error }),
     );
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     const result = await cleanup;
     expect(result.elapsed).toBe(elapsed);
-    if (staleMs === Infinity) expect(result).toMatchObject({ error: { errors: [{ code: "STOP_FAILED" }] } });
+    if (elapsed === 10_000) expect(result).toMatchObject({ error: { errors: [{ code: "STOP_FAILED" }] } });
     else expect(result).not.toHaveProperty("error");
     expect(count("kill")).toBe(1);
   } finally {

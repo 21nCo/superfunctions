@@ -144,12 +144,21 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         });
       }
       await record(async () => {
-        const deadline = Date.now() + 10_000;
-        while ((await ownedMachines()).size) {
-          const remaining = deadline - Date.now();
-          if (remaining <= 0) throw new RunFnError("STOP_FAILED");
-          await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
+        let waiting = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<false>(resolve => { timer = setTimeout(resolve, 10_000, false); });
+        async function waitForEmptyList() {
+          while (waiting) {
+            if (!(await ownedMachines()).size) return true;
+            if (waiting) await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          return false;
         }
+        const empty = await Promise.race([timeout, waitForEmptyList()]).finally(() => {
+          waiting = false;
+          clearTimeout(timer);
+        });
+        if (!empty) throw new RunFnError("STOP_FAILED");
       });
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
