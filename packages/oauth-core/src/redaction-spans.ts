@@ -414,7 +414,6 @@ function quotedSpan(scan: Scan, start: number): Span | null {
 function collectOptions(scan: Scan): void {
   const { text, context } = scan;
   const pattern = new RegExp(OPTION.source, "g");
-  const escapedLineEnd = /(?:\\+t[ \t]*)*\\+[nr]/y;
   const quotedValues = scan.spans.filter((span) => span.quoted).sort((left, right) => left.start - right.start);
   let nextQuoted = 0;
   // How far quoted values and option words reach. An option outside a masked
@@ -446,8 +445,7 @@ function collectOptions(scan: Scan): void {
       if (text[end] !== " " && text[end] !== "\t") continue;
       const value = skipBlanks(text, end, false);
       if (value >= text.length || /[-=:\r\n]/.test(text[value])) continue;
-      escapedLineEnd.lastIndex = value;
-      if (!resumed && escapedLineEnd.test(text)) continue;
+      if (!resumed && /[nr]/.test(escapeAt(text, value))) continue;
       span = quotedSpan(scan, value);
       // The rest of a word that is already masked needs no second scan.
       if (!span && (resumed || value >= wordThrough)) span = optionWord(text, value);
