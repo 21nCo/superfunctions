@@ -20,6 +20,7 @@
   successful result within that time. A local write through this client ends
   that freshness window from the moment it is called, as do discarding a held
   offline edit, account changes and timezone changes that affect the query.
+  A KV write with a delay (`debounceMs`) counts when it is sent.
   With a `temporal.timezoneResolver`, a query that groups by the user's timezone
   re-reads on every return. Changes made on another device may stay hidden until
   the time passes, even after sync stores them. A value of 0 keeps the existing

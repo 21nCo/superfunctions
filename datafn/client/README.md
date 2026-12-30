@@ -472,7 +472,7 @@ const activeTasks = tasks.signal(
 const client = createDatafnClient({ schema, clientId: "device-1", signals: { staleTimeMs: 30_000 } });
 ```
 
-- Any write made through this client causes a re-read on return, whatever the time and whichever resource it writes, since a server hook can make a query read any resource. That includes debounced, silent and failed writes, KV writes, imports, `sync.seed`, `sync.push` and `sync.cloneUp`, `publicLinks.create` and `publicLinks.revoke`, and transactions, except those with only query steps.
+- Any write made through this client causes a re-read on return, whatever the time and whichever resource it writes, since a server hook can make a query read any resource. That includes debounced, silent and failed writes, KV writes, imports, `sync.seed`, `sync.push` and `sync.cloneUp`, `publicLinks.create` and `publicLinks.revoke`, and transactions, except those with only query steps. A KV write with a delay (`debounceMs`) counts when it is sent, not from the call: until then, a returning reader may still use its cached result.
 - A returning reader may use its cached result until the stale time expires, even if sync has already stored changes from another device.
 - An account change or a timezone change that affects the query ends the freshness window.
 - A query that groups by the user's timezone re-reads on every return when the client has a `temporal.timezoneResolver`, since its answers can change without notice.
