@@ -561,7 +561,7 @@ describe("commands", () => {
     const credential = "test-key'with-quote";
     const { adapter, count } = setup({ options: { apiKey: credential } });
     const { id } = await adapter.create(request);
-    await expect(adapter.exec(id, {
+    await expect(adapter.exec!(id, {
       command: ["printf", "%s", credential], timeoutMs: 1_000, signal: new AbortController().signal,
     })).rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect(count("run")).toBe(0);
