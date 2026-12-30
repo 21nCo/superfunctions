@@ -1,5 +1,16 @@
 import type { Adapter, WhereClause } from "@superfunctions/db";
 
+/** Whether two tenants are the same. A missing tenant is one: SQL returns null for it, other stores leave it out. */
+export function sameTenant(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? null) === (b ?? null);
+}
+
+/** Matches the tenant's own rows, and without a tenant only the rows stored without one. */
+export function tenantWhere(tenantId: string | null | undefined): WhereClause {
+  return { field: "tenantId", operator: "eq", value: tenantId ?? null };
+}
+
+/** Always limited to the tenant. Only a list for an operator of all tenants may pass `allTenants`. */
 export function scopeWhere(input: {
   tenantId?: string;
   namespaceId?: string;
@@ -8,9 +19,8 @@ export function scopeWhere(input: {
   environment?: string;
   key?: string;
   name?: string;
-}): WhereClause[] {
-  const where: WhereClause[] = [];
-  if (input.tenantId !== undefined) where.push({ field: "tenantId", operator: "eq", value: input.tenantId });
+}, options: { allTenants?: boolean } = {}): WhereClause[] {
+  const where: WhereClause[] = options.allTenants ? [] : [tenantWhere(input.tenantId)];
   if (input.namespaceId !== undefined) where.push({ field: "namespaceId", operator: "eq", value: input.namespaceId });
   if (input.namespace !== undefined) where.push({ field: "namespace", operator: "eq", value: input.namespace });
   if (input.environmentId !== undefined) where.push({ field: "environmentId", operator: "eq", value: input.environmentId });
