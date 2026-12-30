@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type RegistryOptions } from '@superfunctions/project';
+import { readProjectSourceFile } from '@superfunctions/project/files';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BASELINE, runLintRatchet, type RatchetOptions } from '../baseline.js';
 import { formatExceptionCoverage } from '../exceptions.js';
@@ -11,6 +12,11 @@ import { ENGINE_VERSION, type Pack } from '../pack.js';
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return { ...fs, rename: vi.fn(fs.rename) };
+});
+
+vi.mock('@superfunctions/project/files', async importOriginal => {
+  const files = await importOriginal<typeof import('@superfunctions/project/files')>();
+  return { ...files, readProjectSourceFile: vi.fn(files.readProjectSourceFile) };
 });
 
 const source = 'src/debt.ts';
@@ -427,6 +433,54 @@ describe('baseline updates and installation completeness', () => {
     return savedCounts();
   }
 
+  it.each([
+    ['an alias to a different package', 'npm:@example/custom@^1.0.0', '@example/other', '1.0.0'],
+    ['an incompatible ~> range', '~>1.0.0', 'compat', '2.0.0'],
+  ])('keeps approved adoption debt when lookup falls back to %s', async (_label, spec, fallback, version) => {
+    const name = spec.startsWith('npm:') ? '@example/custom' : 'compat';
+    const nested = `${workspace}/node_modules/compat`;
+    const file = `${workspace}/package.json`;
+    await writeManifest('.', { workspaces: ['apps/*'], dependencies: {
+      '@uifn/core': '0.1.0', compat: fallback === 'compat' ? version : `npm:${fallback}@${version}`,
+    } });
+    await writeManifest(workspace, { dependencies: { compat: spec } });
+    await writeManifest('node_modules/compat', { name: fallback, version });
+    const installed = { name, version: '1.0.0', superfunctions: { fn: 'custom' } };
+    await writeManifest(nested, installed);
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ file, rule: adoption }] });
+    const saved = await savedCounts();
+
+    await rm(join(cwd, nested), { recursive: true });
+    expect(await lint(update)).toMatchObject({ didUpdate: false, shrinkBy: 0 });
+    expect(await savedCounts()).toEqual(saved);
+
+    await writeManifest(nested, installed);
+    expect(await lint({ ratchet: 'all' })).toMatchObject({ exitCode: 0 });
+    const baseline = JSON.parse(await readFile(baselinePath, 'utf8'));
+    delete baseline.counts[file][adoption];
+    await write(DEFAULT_BASELINE, JSON.stringify(baseline));
+    expect(await lint({ ratchet: 'all' })).toMatchObject({
+      exitCode: 1, uncovered: [{ file, rule: adoption, before: 0, after: 1 }],
+    });
+  });
+
+  it('lists every lower package count with the file, rule and fingerprint', async () => {
+    await mixedFixture(workspace, '>=0.1.0 <0.3.0');
+    const [finding] = (await lint()).findings;
+    expect(finding.rule).toBe(mixed);
+    const entry = { count: 2, issue, at: '2026-12-01T00:00:00.000Z' };
+    const fingerprints = [finding.fingerprint, ...Array.from({ length: 6 }, (_, index) => `test-fingerprint-${index}`)];
+    const counts = { [finding.file]: { [mixed]: Object.fromEntries(fingerprints.map(id => [id, entry])) } };
+    await write(DEFAULT_BASELINE, JSON.stringify({ schemaVersion: 1, engine: ENGINE_VERSION, generatedAt: entry.at, counts }));
+    const result = await lint(update);
+    expect(result).toMatchObject({ didUpdate: false, shrinkBy: 0 });
+    expect(await savedCounts()).toEqual(counts);
+    expect(result.updateNotice?.split('\n')).toEqual([
+      'This run found fewer occurrences than saved for the entries below. You can remove an entry after checking it.',
+      ...fingerprints.map((id, index) => `  "${finding.file}"  ${mixed}  ${id}  saved 2, found ${index === 0 ? 1 : 0}`),
+    ]);
+  });
+
   it('keeps lag debt when a hoisted copy outside the workspace range loses its identity', async () => {
     const name = '@example/custom';
     await writeManifest('.', { workspaces: ['apps/*'], dependencies: { '@uifn/core': '0.1.0' } });
@@ -701,6 +755,30 @@ describe('changed files and exception evidence', () => {
 });
 
 describe('baseline writes', () => {
+  it.each([false, true])('reads the first baseline published during a concurrent update (damaged: %s)', async damaged => {
+    await write(source, 'legacy();');
+    const sourceRead = vi.mocked(readProjectSourceFile);
+    const { readProjectSourceFile: actualRead } = await vi.importActual<typeof import('@superfunctions/project/files')>(
+      '@superfunctions/project/files',
+    );
+    sourceRead.mockImplementationOnce(async (file, root) => {
+      const firstRead = await actualRead(file, root);
+      expect(file).toBe(baselinePath);
+      expect(firstRead).toBeUndefined();
+      expect(await lint(allow)).toMatchObject({ didUpdate: true, exitCode: 0 });
+      if (damaged) await write(DEFAULT_BASELINE, '{');
+      return firstRead;
+    });
+    const update = lint({ updateBaseline: true });
+    if (damaged) {
+      await expect(update).rejects.toThrow('Invalid JSON');
+      expect(await readFile(baselinePath, 'utf8')).toBe('{');
+    } else {
+      await expect(update).resolves.toMatchObject({ didUpdate: false, exitCode: 0, increases: [] });
+    }
+    expect(rename).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves the previous file intact when the rename fails', async () => {
     await write(source, 'legacy(); legacy();');
     await lint(allow);
