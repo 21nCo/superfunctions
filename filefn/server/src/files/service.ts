@@ -1760,7 +1760,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         if (target !== fileStorageTarget) movedRefs.add(storageRef(target, version.storageKey));
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
-        { db, namespace, policies, matchUnplaced: movedRefs },
+        { db, namespace, policies, anyTarget: hasOneStore, matchUnplaced: movedRefs },
         candidateRefs,
         { fileId },
       );
@@ -1776,7 +1776,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         ));
       }
 
-      // An import of an upload's own key may have removed its version again since
+      // An import that found its file gone may have removed its version again since
       // the list was read, and then took its usage back itself (see confirmClaim).
       // One that does so after this read is refunded twice: only a transaction
       // could rule that out.

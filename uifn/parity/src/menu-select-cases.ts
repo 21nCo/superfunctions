@@ -1,4 +1,14 @@
-import type { MenuItemSelectEvent, MenuSelectProps } from '@uifn/core/primitives';
+interface MenuItemSelectEvent {
+  readonly type: 'select';
+  readonly value: string;
+  readonly defaultPrevented: boolean;
+  preventDefault(): void;
+}
+
+interface MenuSelectProps {
+  readonly closeOnSelect?: boolean;
+  readonly onItemSelect?: (event: MenuItemSelectEvent) => void;
+}
 
 export const MENU_SELECT_PRIMITIVES = ['Menu', 'ContextMenu', 'Menubar'] as const;
 export type MenuSelectPrimitive = (typeof MENU_SELECT_PRIMITIVES)[number];
@@ -30,7 +40,23 @@ export interface MenuSelectHarness {
   unmount(): Promise<void>;
 }
 
-type TestApi = Pick<typeof import('vitest'), 'afterEach' | 'describe' | 'expect' | 'it' | 'vi'>;
+interface TestApi {
+  afterEach(callback: () => Promise<void>): void;
+  describe: {
+    each<T>(cases: readonly T[]): (
+      name: string,
+      callback: (...args: T extends readonly unknown[] ? T : [T]) => void,
+    ) => void;
+  };
+  expect(actual: unknown): {
+    toBe(expected: boolean): void;
+    toEqual(expected: readonly (string | boolean)[]): void;
+    toHaveLength(length: number): void;
+    toHaveBeenCalledOnce(): void;
+  };
+  it(name: string, callback: () => Promise<void>): void;
+  vi: { fn(): () => void };
+}
 
 function element(selector: string): HTMLElement {
   const found = document.querySelector<HTMLElement>(selector);

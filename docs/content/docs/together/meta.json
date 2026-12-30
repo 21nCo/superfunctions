@@ -1,0 +1,8 @@
+{
+  "title": "How it works together",
+  "pages": [
+    "database-and-migrations",
+    "requests-sign-in-and-errors",
+    "going-to-production"
+  ]
+}
