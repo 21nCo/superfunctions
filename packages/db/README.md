@@ -190,6 +190,26 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Text searches with `contains`, `starts_with` and `ends_with`
+
+On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
+backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only when
+the text has one of these three characters in it. Those searches have some limits on
+Kysely:
+
+- On a PostgreSQL `bytea` column they fail with error 42883. Other text works there
+  when the driver sends it as a string, as node-postgres does. PGlite refuses a string
+  for `bytea` unless you give it a serializer for type 17 that returns the string.
+- On SQLite they call the three-argument `like` function. A connection that replaces
+  `like` must replace both the two-argument and the three-argument form.
+- On a SQLite full-text table with the trigram tokenizer they find the right rows
+  but do not use its index.
+- SQLite limits a `LIKE` pattern to 50,000 bytes by default, and a longer one makes
+  the query fail. Each `%`, `_`, `!` and `\` in such a text takes one more byte.
+
+SQLite's `LIKE` reads the search text and the stored text only up to a NUL character,
+in every search with these operators.
+
 ### Case-insensitive substring filters
 
 Use `operator: 'icontains'` with a string value to select rows whose text field
