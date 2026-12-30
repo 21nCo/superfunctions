@@ -19,7 +19,7 @@ async function abortError(body: string, status?: number): Promise<R2RequestError
   return error as R2RequestError;
 }
 
-/** `null`: named, but not certain. `undefined`: not named. */
+/** `null`: not certain. `undefined`: not named, which a code in CDATA leaves uncertain too. */
 const identifierCases: Array<{ label: string; fields: string; UploadId?: string | null; Key?: string | null; end?: string }> = [
   { label: 'nothing', fields: '' },
   { label: 'both', fields: '<Key>a&amp;b/test.txt</Key><UploadId>test-upload</UploadId>', Key: 'a&b/test.txt', UploadId: 'test-upload' },
@@ -32,6 +32,21 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'different values', fields: '<UploadId>test-upload</UploadId><UploadId>test-other</UploadId>', UploadId: null },
   { label: 'a value and an empty one', fields: '<UploadId>test-upload</UploadId><UploadId/>', UploadId: null },
   { label: 'an empty element', fields: '<Key></Key><UploadId/>', Key: null, UploadId: null },
+  { label: 'known references', fields: '<Key>&lt;&#38;&#x41;&gt;</Key>', Key: '<&A>' },
+  { label: 'an unknown reference', fields: '<Key>a&AMP;b</Key><UploadId>a&nbsp;b</UploadId>', Key: null, UploadId: null },
+  { label: 'a bare "&" before a known reference', fields: '<Key>a & b &amp; c</Key>', Key: null },
+  { label: 'a reference no character has', fields: '<Key>a&#x110000;b</Key>', Key: null },
+  { label: 'a reference split by a comment', fields: '<Key>a&am<!-- -->p;b</Key>', Key: null },
+  { label: 'an unreadable value beside a clear one', fields: '<Key>a&AMP;b</Key><Key>a&amp;AMP;b</Key>', Key: null },
+  { label: 'text that only looks like a reference', fields: '<Key>a&amp;AMP;b</Key><UploadId><![CDATA[a&AMP;b]]></UploadId>', Key: 'a&AMP;b', UploadId: 'a&AMP;b' },
+  { label: 'a replaced character', fields: '<Key>a\uFFFDb</Key><UploadId><![CDATA[a\uFFFDb]]></UploadId>', Key: null, UploadId: null },
+  { label: 'an unknown reference in another field', fields: '<Message>a&AMP;b</Message><Key>test-key</Key>', Key: 'test-key' },
+  ...['Bucket', 'BucketName'].flatMap((tag) => [
+    { label: `this bucket in ${tag}`, fields: `<${tag}>test-bucket</${tag}><Key>test-key</Key>`, Key: 'test-key' },
+    { label: `another bucket in ${tag}`, fields: `<${tag}>test-other</${tag}><Key>test-key</Key>`, Key: null, UploadId: null },
+    { label: `an unreadable bucket in ${tag}`, fields: `<${tag}/><Key>test-key</Key>`, Key: null, UploadId: null },
+  ]),
+  { label: 'two different buckets', fields: '<Bucket>test-bucket</Bucket><BucketName>test-other</BucketName>', Key: null, UploadId: null },
   { label: 'markup inside the value', fields: '<UploadId>test-upload<b/></UploadId>', UploadId: null },
   { label: 'a nested match before another upload', fields: '<Details><UploadId>test-upload</UploadId></Details><UploadId>test-other</UploadId>', UploadId: 'test-other' },
   { label: 'a nested error before another upload', fields: '<Error><UploadId>test-upload</UploadId></Error><UploadId>test-other</UploadId>', UploadId: 'test-other' },
@@ -57,11 +72,19 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
 
 const codes = [['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']] as const;
 
-describe.each(codes)('identifiers of an S3 error with a %s code', (_kind, code) => {
+describe.each(codes)('identifiers of an S3 error with a %s code', (kind, code) => {
   it.each(identifierCases)('reads $label', async ({ fields, UploadId, Key, end = '</Error>' }) => {
     const error = await abortError(`<?xml version="1.0"?>\n<Error><Code>${code}</Code>${fields}${end}`);
     expect(error.name).toBe('NoSuchUpload');
-    expect({ Key: error.Key, UploadId: error.UploadId }).toEqual({ Key, UploadId });
+    const missing = kind === 'CDATA' ? null : undefined;
+    expect([error.Key, error.UploadId]).toStrictEqual([Key === undefined ? missing : Key, UploadId === undefined ? missing : UploadId]);
+  });
+
+  it('confirms only what it names when the first code is not the plain one', async () => {
+    const own = `<Code>${code}</Code><UploadId>test-upload</UploadId>`;
+    for (const fields of [`<!--<Code>test-other</Code>-->${own}`, `<Details><Code>test-other</Code></Details>${own}`, `<Code note="a>b">${code}</Code><UploadId>test-upload</UploadId>`]) {
+      expect(await abortError(`<Error>${fields}</Error>`), fields).toMatchObject({ name: 'NoSuchUpload', Key: null, UploadId: 'test-upload' });
+    }
   });
 });
 

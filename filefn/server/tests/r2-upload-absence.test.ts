@@ -34,10 +34,18 @@ async function sweep(fields: string, root = 'Error') {
   return { deletedSessions, session: await database.findOne<UploadSession>(query) };
 }
 
-describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']])('R2 upload cleanup with a %s error code', (_kind, code) => {
+describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']])('R2 upload cleanup with a %s error code', (kind, code) => {
+  // A code in CDATA never counted on its own, so such an answer must name the upload.
+  it('drops the session for an answer that names nothing only when the code is plain', async () => {
+    const { deletedSessions, session } = await sweep(`<Code>${code}</Code>`);
+    expect(deletedSessions).toBe(kind === 'plain' ? 1 : 0);
+    if (kind === 'plain') expect(session).toBeNull();
+    else expect(session).toMatchObject({ storageUploadId: uploadId });
+  });
+
   it.each([
-    ['names nothing', ''],
     ['names this upload', `<UploadId>${uploadId}</UploadId>`],
+    ['names this upload and bucket', `<BucketName>test-bucket</BucketName><UploadId>${uploadId}</UploadId>`],
     ['has ">" in a quoted attribute', `<UploadId note="a>b">${uploadId}</UploadId>`],
   ])('drops the session when the answer %s', async (_label, fields) => {
     expect(await sweep(`<Code>${code}</Code>${fields}`)).toEqual({ deletedSessions: 1, session: null });
@@ -45,6 +53,7 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
 
   it.each([
     ['names another upload', '<UploadId>test-other</UploadId>'],
+    ['names this upload in another bucket', `<BucketName>test-other</BucketName><UploadId>${uploadId}</UploadId>`],
     ['has no closing tag', '<UploadId>test-other'],
     ['has a closing tag with another prefix', '<UploadId>test-other</s3:UploadId>'],
     ['hides another upload behind a nested match', `<Details><UploadId>${uploadId}</UploadId></Details><UploadId>test-other</UploadId>`],
@@ -74,7 +83,9 @@ it.each(['<Code/>', '<Code></Code>'])('keeps the session when the answer has an 
   expect((await sweep(code)).session).toMatchObject({ storageUploadId: uploadId });
 });
 
-const storageKey = 'test-object-key';
+// Holds `&AMP;` literally: XML must write it as `&amp;AMP;`, and does not know `&AMP;`.
+const storageKey = 'test-object&AMP;key';
+const escapedKey = 'test-object&amp;AMP;key';
 
 /** Deletes a file whose object delete R2 answers with a 404 and `fields`, and returns the objects still recorded. */
 async function recordedAfterDelete(fields: string) {
@@ -94,13 +105,17 @@ async function recordedAfterDelete(fields: string) {
   return records.map((record) => record.storageKey);
 }
 
-describe.each([['plain', 'NoSuchKey'], ['CDATA', '<![CDATA[NoSuchKey]]>']])('R2 file deletion with a %s error code', (_kind, code) => {
+describe.each([['plain', 'NoSuchKey'], ['CDATA', '<![CDATA[NoSuchKey]]>']])('R2 file deletion with a %s error code', (kind, code) => {
   it.each([
-    ['names nothing', '', []],
-    ['names this object', `<Key>${storageKey}</Key>`, []],
+    ['names nothing', '', kind === 'plain' ? [] : [storageKey]],
+    ['names this object', `<Key>${escapedKey}</Key>`, []],
+    ['names this object and bucket', `<BucketName>test-bucket</BucketName><Key>${escapedKey}</Key>`, []],
+    ['names this object in another bucket', `<BucketName>test-other</BucketName><Key>${escapedKey}</Key>`, [storageKey]],
+    ['names only another bucket', '<BucketName>test-other</BucketName>', [storageKey]],
+    ['names a key with an unknown reference', `<Key>${storageKey}</Key>`, [storageKey]],
     ['names another object', '<Key>test-other-key</Key>', [storageKey]],
     ['names another object only in a nested error', '<Error><Key>test-other-key</Key></Error>', [storageKey]],
-    ['names two objects', `<Key>${storageKey}</Key><Key>test-other-key</Key>`, [storageKey]],
+    ['names two objects', `<Key>${escapedKey}</Key><Key>test-other-key</Key>`, [storageKey]],
     ['has no closing tag', '<Key>test-other-key', [storageKey]],
   ])('keeps the record unless this object is gone, when the answer %s', async (_label, fields, recorded) => {
     expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`)).toEqual(recorded);

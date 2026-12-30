@@ -99,9 +99,10 @@ export interface R2RetryOptions {
  * both `statusCode` and `$metadata.httpStatusCode` like AWS SDK errors.
  *
  * `Key` and `UploadId` are the object and multipart upload the response names:
- * `undefined` when it names none, and `null` when that cannot be read for
- * certain. Never take `null` as an answer about the object or upload you
- * asked for.
+ * `undefined` when it names none, and `null` when that is not certain: it
+ * cannot be read, the response names another bucket, or it names none and its
+ * code is not plain text (for example CDATA). Never take `null` as an answer
+ * about the object or upload you asked for.
  */
 export class R2RequestError extends Error {
   readonly statusCode: number;
@@ -168,6 +169,9 @@ const XML_OPEN_TAG =
   /<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))(?:\s+[^\s=<>"'/]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*(\/?)>/y;
 const XML_CLOSE_TAG = /<\/((?:[A-Za-z_][\w.-]*:)?[A-Za-z_][\w.-]*)\s*>/y;
 const XML_CDATA = '<![CDATA[';
+// The first `Code` tag anywhere, with its value when that is plain text.
+const XML_PLAIN_CODE =
+  /<(?:[A-Za-z_][\w.-]*:)?Code(?:\s[^>]*)?>(?:([^<]*)<\/(?:[A-Za-z_][\w.-]*:)?Code\s*>)?/;
 const XML_SECTIONS = [[XML_CDATA, ']]>'], ['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>']] as const;
 
 interface XmlElement {
@@ -175,6 +179,12 @@ interface XmlElement {
   name: string;
   text: string;
   hasChildren: boolean;
+  unreadable: boolean;
+}
+
+/** True when `raw` holds a reference `decodeXml` leaves as it is, or bytes that were not UTF-8. */
+function isUnreadable(raw: string): boolean {
+  return raw.includes('\uFFFD') || (raw.match(/&[^;&]*;?/g) ?? []).some((reference) => decodeXml(reference) === reference);
 }
 
 interface S3Document {
@@ -186,8 +196,8 @@ interface S3Document {
   text(name: string): string | undefined;
   /**
    * What direct children of the `Error` element say `name` is: `undefined`
-   * when no element has that name, and `null` when they are empty, nested or
-   * contradictory, or only another element holds one. Also `null` when the
+   * when no element has that name, and `null` when they are empty, nested,
+   * unreadable or contradictory, or only another element holds one. Also `null` when the
    * document has elements but no `Error`, breaks off, is malformed or holds
    * more than one root or an `Error` after the first, since another part could
    * name something else.
@@ -200,6 +210,7 @@ function readS3Document(xml: string): S3Document {
   const anywhere = new Map<string, string>();
   const direct = new Map<string, string | null>();
   const names = new Set<string>();
+  const unreadable = new Set<string>();
   const open: XmlElement[] = [];
   let owner: XmlElement | undefined;
   let ownerClosed = false;
@@ -212,13 +223,17 @@ function readS3Document(xml: string): S3Document {
     if (value !== null && !anywhere.has(name)) anywhere.set(name, value);
     if (open.length > 0 && open[open.length - 1] === owner) {
       direct.set(name, direct.has(name) && direct.get(name) !== value ? null : value);
+      if (element.unreadable) unreadable.add(name);
     }
   }
 
   /** Text outside the root element means this is not one XML document. */
-  function addText(text: string): void {
-    if (open.length > 0) open[open.length - 1].text += text;
-    else if (text.trim()) single = false;
+  function addText(text: string, isTextUnreadable: boolean): void {
+    const element = open[open.length - 1];
+    if (element) {
+      element.text += text;
+      element.unreadable ||= isTextUnreadable;
+    } else if (text.trim()) single = false;
   }
 
   /** Read the markup at `at` and return the position after it, or -1 when it is malformed. */
@@ -229,7 +244,10 @@ function readS3Document(xml: string): S3Document {
       const [start, end] = section;
       const endAt = xml.indexOf(end, at + start.length);
       if (endAt < 0) return -1;
-      if (start === XML_CDATA) addText(xml.slice(at + start.length, endAt));
+      if (start === XML_CDATA) {
+        const text = xml.slice(at + start.length, endAt);
+        addText(text, text.includes('\uFFFD'));
+      }
       return endAt + end.length;
     }
     XML_CLOSE_TAG.lastIndex = XML_OPEN_TAG.lastIndex = at;
@@ -243,13 +261,14 @@ function readS3Document(xml: string): S3Document {
     const opening = XML_OPEN_TAG.exec(xml);
     if (!opening) return -1;
     const [, tag, name, selfClosing] = opening;
-    const element: XmlElement = { tag, name, text: '', hasChildren: false };
+    const element: XmlElement = { tag, name, text: '', hasChildren: false, unreadable: false };
     names.add(name);
     if (parent) parent.hasChildren = true;
     if (ownerClosed && (!parent || name === 'Error')) single = false;
     if (!owner || (name === 'Error' && owner.name !== 'Error')) {
       owner = element;
       direct.clear();
+      unreadable.clear();
     }
     if (selfClosing) close(element);
     else open.push(element);
@@ -260,7 +279,8 @@ function readS3Document(xml: string): S3Document {
   while (at >= 0 && at < xml.length) {
     const next = xml.indexOf('<', at);
     const textEnd = next < 0 ? xml.length : next;
-    addText(decodeXml(xml.slice(at, textEnd)));
+    const raw = xml.slice(at, textEnd);
+    addText(decodeXml(raw), isUnreadable(raw));
     at = next < 0 ? textEnd : readMarkup(next);
   }
   const complete = at >= 0 && open.length === 0 && single;
@@ -268,7 +288,7 @@ function readS3Document(xml: string): S3Document {
   return {
     text: (name) => direct.get(name) ?? (name === 'Code' && owner?.name === 'Error' ? undefined : anywhere.get(name)),
     identifier: (name) => {
-      if (!complete || (owner && owner.name !== 'Error')) return null;
+      if (!complete || (owner && owner.name !== 'Error') || unreadable.has(name)) return null;
       return direct.has(name) || !names.has(name) ? direct.get(name) : null;
     },
   };
@@ -506,13 +526,23 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
   function toError(operation: string, response: Response, text: string, noCodeMessage?: string): R2RequestError {
     const document = readS3Document(text);
     const code = document.text('Code');
+    const otherBucket = ['Bucket', 'BucketName'].some((name) => {
+      const named = document.identifier(name);
+      return named !== undefined && named !== bucket;
+    });
+    // Without a name, only a plain code speaks for the object or upload of this request.
+    const isPlainCode = code === undefined || decodeXml(XML_PLAIN_CODE.exec(text)?.[1] ?? '') === code;
+    const identify = (name: string): string | null | undefined => {
+      const named = document.identifier(name);
+      return otherBucket || (named === undefined && !isPlainCode) ? null : named;
+    };
     return new R2RequestError(
       operation,
       response.status,
       code,
       document.text('Message') ?? (code ? undefined : noCodeMessage),
       response.headers.get('x-amz-request-id') ?? document.text('RequestId'),
-      { Key: document.identifier('Key'), UploadId: document.identifier('UploadId') }
+      { Key: identify('Key'), UploadId: identify('UploadId') }
     );
   }
 
