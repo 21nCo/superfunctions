@@ -12,8 +12,9 @@ Use Node.js 22 and run these commands from the root of the public checkout. Keep
 ```sh
 git clone --branch dev https://github.com/21nCo/superfunctions.git
 cd superfunctions
-npm ci
-npm run build -- --filter=superconsole --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
+corepack enable
+pnpm install --frozen-lockfile
+pnpm exec turbo run build --filter=superconsole --filter=authfn --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
 ```
 
 This builds the console server entry, the standalone Node application, and the AuthFn packages for the local example below. Use `--force` to produce the standalone `superconsole/build` directory, which Turbo does not restore from its cache.

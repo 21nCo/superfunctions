@@ -47,6 +47,7 @@
     "svelte": ">=5.20.0 <6"
   },
   "devDependencies": {
+    "@uifn/dom": "0.0.50",
     "@sveltejs/package": "^2.5.8",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "@testing-library/svelte": "^5.3.1",

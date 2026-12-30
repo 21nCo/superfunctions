@@ -167,6 +167,9 @@
   },
   "devDependencies": {
     "@apifn/collections": "workspace:*",
+    "@authfn/admin": "workspace:*",
+    "@authfn/password": "workspace:*",
+    "authfn": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "fast-glob": "^3.3.3",
     "@cloudflare/vitest-pool-workers": "^0.10.4",
