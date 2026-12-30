@@ -30,7 +30,7 @@ import type { DatafnTable, DatafnTableQueryFragment } from "./tables/table.js";
 import { canQueryRunLocally, executeQuery } from "./query.js";
 import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
-import { SignalRegistry, TIMEZONE_CHANGED } from "./signals/querySignal.js";
+import { SignalRegistry, SignalWrites, TIMEZONE_CHANGED } from "./signals/querySignal.js";
 import { LiveSignalRegistry } from "./signals/liveSignal.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./signals/options.js";
 import {
@@ -598,6 +598,8 @@ export type DatafnRecordsByIdsSignalInput = {
 };
 
 type ClientLifecycle = {
+  /** Shared by every raw client of one managed client. */
+  writes: SignalWrites;
   storage?: DatafnStorageAdapter;
   remote?: DatafnRemoteAdapter;
   suspendOutbox?: () => () => void;
@@ -1309,7 +1311,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
-  const duringSignalWrite = <T>(write: () => Promise<T>) => signalRegistry.duringWrite(write);
+  const duringSignalWrite = <T>(write: () => Promise<T>) => lifecycle.writes.during(write);
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1375,9 +1377,9 @@ function _buildRawClient<S extends DatafnSchema>(
   const sync: SyncFacade & SyncControlMethods = {
     ...baseSync,
     // These write without naming the resources in an event.
-    seed: (payload) => signalRegistry.duringWrite(() => baseSync.seed(payload)),
-    push: (payload) => signalRegistry.duringWrite(() => baseSync.push(payload)),
-    cloneUp: (options) => signalRegistry.duringWrite(() => baseSync.cloneUp(options)),
+    seed: (payload) => duringSignalWrite(() => baseSync.seed(payload)),
+    push: (payload) => duringSignalWrite(() => baseSync.push(payload)),
+    cloneUp: (options) => duringSignalWrite(() => baseSync.cloneUp(options)),
     async start() {
       guardDestroyed();
       syncStatusController.markStarting();
@@ -1753,7 +1755,7 @@ function _buildRawClient<S extends DatafnSchema>(
     /**
      * Public-link sharing API.
      */
-    publicLinks: createDatafnPublicLinksApi(remote),
+    publicLinks: createDatafnPublicLinksApi(remote, duringSignalWrite),
 
     /**
      * Execute a transaction (CLIENT-TX-001)
@@ -1763,7 +1765,7 @@ function _buildRawClient<S extends DatafnSchema>(
       await awaitNativeBridgeReady();
       const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
       const run = () => executeTransact(remote, prepared);
-      return isReadOnlyTransact(prepared) ? run() : signalRegistry.duringWrite(run);
+      return isReadOnlyTransact(prepared) ? run() : duringSignalWrite(run);
     },
 
     /**
@@ -1775,7 +1777,7 @@ function _buildRawClient<S extends DatafnSchema>(
       await searchProviderInitPromise;
       await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
       await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      return signalRegistry.duringWrite(() => executeMutation(
+      return duringSignalWrite(() => executeMutation(
         remote,
         eventBus,
         getTimestamp,
@@ -1997,7 +1999,7 @@ function _buildRawClient<S extends DatafnSchema>(
       }
 
       const storage = resolvedStorage;
-      return signalRegistry.duringWrite(() => importData(storage, schema, sync, data, options, async (imported, related) => {
+      return duringSignalWrite(() => importData(storage, schema, sync, data, options, async (imported, related) => {
         await indexImportedRecords(storage, imported);
         // Announce the imported records and join rows as local writes so open
         // live queries (in this tab and, through the relay, in others)
@@ -2565,6 +2567,7 @@ function _buildRawClient<S extends DatafnSchema>(
       waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
       follow: followTimezones,
     },
+    lifecycle.writes,
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)
@@ -2638,9 +2641,11 @@ export function createDatafnClient<S extends DatafnSchema>(
 ): DatafnClient<S> {
   const liveRegistry = new LiveSignalRegistry({
     defaultStaleTimeMs: config.signals?.staleTimeMs,
+    checkTimezones: () => lifecycle.followTimezones?.(),
   });
+  const writes = new SignalWrites();
   const onTimezonesChanged = () => liveRegistry.followTimezones();
-  let lifecycle: ClientLifecycle = { onTimezonesChanged };
+  let lifecycle: ClientLifecycle = { writes, onTimezonesChanged };
   let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;
   let isDestroyed = false;
@@ -2712,8 +2717,6 @@ export function createDatafnClient<S extends DatafnSchema>(
                   { ...ownQuery, resource: tableName, version, relation: relationName, id },
                   options,
                   () => relation().signal(id, ownQuery, options),
-                  // With no stale time, relation reads refresh on writes.
-                  false,
                 );
               },
             };
@@ -2791,7 +2794,7 @@ export function createDatafnClient<S extends DatafnSchema>(
   ): Promise<void> {
     const previousClient = realClient;
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
-    const nextLifecycle: typeof lifecycle = { onTimezonesChanged };
+    const nextLifecycle: typeof lifecycle = { writes, onTimezonesChanged };
     const storageOverride =
       overrides.storage === null
         ? { storage: undefined }

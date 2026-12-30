@@ -472,11 +472,11 @@ const activeTasks = tasks.signal(
 const client = createDatafnClient({ schema, clientId: "device-1", signals: { staleTimeMs: 30_000 } });
 ```
 
-- Any write made through this client causes a re-read on return, whatever the time and whichever resource it writes, since a server hook can make a query read any resource. That includes debounced, silent and failed writes, KV writes, imports, `sync.seed`, `sync.push` and `sync.cloneUp`, and transactions, except those with only query steps.
+- Any write made through this client causes a re-read on return, whatever the time and whichever resource it writes, since a server hook can make a query read any resource. That includes debounced, silent and failed writes, KV writes, imports, `sync.seed`, `sync.push` and `sync.cloneUp`, `publicLinks.create` and `publicLinks.revoke`, and transactions, except those with only query steps.
 - A returning reader may use its cached result until the stale time expires, even if sync has already stored changes from another device.
 - An account change or a timezone change that affects the query ends the freshness window.
-- An unsubscribed signal is dropped after `cache.idleTtlMs` (default 5 minutes), so keep that at least as long as `staleTimeMs`. The client warns once in development when it is not.
-- A relation signal from `table.relation(name).signal(id, query, options)` re-reads on return once a positive stale time expires. With zero or no stale time, it keeps its usual write-driven refresh behavior.
+- An unsubscribed signal is dropped after `cache.idleTtlMs` (default 5 minutes), so keep that at least as long as `staleTimeMs`. The client warns once in development when it is not. A batch signal looked up again after it was dropped can still reuse source results that are within the stale time.
+- A relation signal from `table.relation(name).signal(id, query, options)` follows the same rules as a table signal: with zero or no stale time, it re-reads on every return.
 - With a positive stale time, batch signals such as `resourceCountsSignal` re-read their source queries when those results expire or a write invalidates them. With the option unset or set to 0, they keep their existing write-driven refresh behavior. KV signals refresh on writes.
 
 ### table.subscribe(handler, filter?)

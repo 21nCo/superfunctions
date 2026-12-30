@@ -59,7 +59,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     private removeFromRegistry: () => void,
     private cacheOptions?: DatafnSignalCacheOptions,
     private onSubscriberChange?: LiveSignalChangeHandler<T>,
-    private refreshOnReturnByDefault = true,
+    private checkTimezones?: () => void,
   ) {
     this.bindRaw();
   }
@@ -270,6 +270,9 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   subscribe(handler: (value: T) => void): () => void {
+    // The device may be in another timezone than at the last read. Without a
+    // stale time, the read below finds out.
+    if (!this.disposed && this.isIdle && (this.staleTimeMs ?? 0) > 0) this.checkTimezones?.();
     if (this.disposed) return () => {};
     const wasIdle = this.subscribers.size === 0;
     const readAlreadyRunning = (this.raw as any)?.fullReadRunning === true;
@@ -283,7 +286,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (wasIdle) this.attachRaw(true);
     const value = this.keptValue();
     if (value !== undefined) handler(value);
-    if (wasIdle && hadValue && (this.refreshOnReturnByDefault || (this.staleTimeMs ?? 0) > 0)) {
+    if (wasIdle && hadValue) {
       queueMicrotask(() => {
         // Skip when returning already started a re-read (a write arrived
         // while idle). A re-read of changed records only is not enough.
@@ -293,7 +296,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         const fresh = raw?.isFresh?.(staleTimeMs) === true;
         const readNeedsRetry = staleTimeMs > 0 && readAlreadyRunning && raw?.hasReadInvalidation?.();
         if (!this.disposed && this.subscribers.size > 0 && (!reading || readNeedsRetry) && !fresh) {
-          void raw?.refresh?.();
+          void raw?.refresh?.(staleTimeMs > 0);
         }
       });
     }
@@ -419,6 +422,8 @@ export class LiveSignalRegistry {
       defaultIdleTtlMs?: number;
       defaultStaleTimeMs?: number;
       maxIdleSignals?: number;
+      /** Lets go of results whose dates now count in another timezone. */
+      checkTimezones?: () => void;
     } = {},
   ) {}
 
@@ -428,7 +433,6 @@ export class LiveSignalRegistry {
     query: unknown,
     options: DatafnSignalOptions | undefined,
     factory: SignalFactory<T>,
-    refreshOnReturnByDefault = true,
   ): DatafnSignal<T> {
     const key = dfqlKey({ resource: name, version, ...(query as object) });
     if (this.signals.has(key)) {
@@ -442,7 +446,7 @@ export class LiveSignalRegistry {
       () => this.removeSignal(key),
       this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(key, signal),
-      refreshOnReturnByDefault,
+      this.options.checkTimezones,
     );
     this.trackSignal(key, signal);
     return signal;
@@ -487,6 +491,7 @@ export class LiveSignalRegistry {
       () => this.removeSignal(registryKey),
       this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(registryKey, signal),
+      this.options.checkTimezones,
     );
     this.trackSignal(registryKey, signal);
     return signal;
@@ -525,7 +530,7 @@ export class LiveSignalRegistry {
     return signal.idleTtlMs ?? this.options.defaultIdleTtlMs ?? DEFAULT_IDLE_TTL_MS;
   }
 
-  /** Warns, once per client, when a result is dropped before it goes stale. */
+  /** Warns, once per client, when a signal is dropped before its result goes stale. */
   private warnIfDroppedWhileFresh(signal: LiveSignal<any>): void {
     const staleTimeMs = signal.staleTimeMs ?? 0;
     const idleTtlMs = this.idleTtlOf(signal);
@@ -534,7 +539,8 @@ export class LiveSignalRegistry {
     this.warnedStaleTime = true;
     console.warn(
       `[datafn] A signal's cache.staleTimeMs (${staleTimeMs}) is longer than its idleTtlMs (${idleTtlMs}): ` +
-        "its cached result is dropped before it goes stale. Raise cache.idleTtlMs to at least staleTimeMs.",
+        "an unsubscribed signal is dropped after idleTtlMs, so its readers may read again before the result " +
+        "goes stale. Raise cache.idleTtlMs to at least staleTimeMs.",
     );
   }
 

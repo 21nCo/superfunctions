@@ -29,8 +29,34 @@ export type QuerySignalInternalOptions = {
 
 type QuerySignal<T> = DatafnSignal<T> & {
   followTimezones(): boolean;
-  markChanged(): void;
 };
+
+/**
+ * The writes made through one client, shared by the raw clients it switches
+ * between: a write may still be running when a switch replaces its own. Their
+ * events may come later, as for a debounced write, or never, as for a silent
+ * one, so signals ask here. A failed write may still have been applied.
+ */
+export class SignalWrites {
+  private running = 0;
+  /** How many have ended. A read keeps this from its start for changedSince(). */
+  settled = 0;
+
+  async during<T>(write: () => Promise<T>): Promise<T> {
+    this.running++;
+    try {
+      return await write();
+    } finally {
+      this.running--;
+      this.settled++;
+    }
+  }
+
+  /** Whether a write is running, or ended after a read that began at `settled`. */
+  changedSince(settled: number): boolean {
+    return this.running > 0 || this.settled !== settled;
+  }
+}
 
 /**
  * Refreshes caused by changes are coalesced: every change inside one window
@@ -104,7 +130,6 @@ function toDatafnError(error: any): DatafnError {
  */
 export class SignalRegistry {
   private signals = new Map<string, QuerySignal<any>>();
-  private pendingWrites = 0;
   private client: any;
   private eventBus: EventBus;
   private schema: DatafnSchema;
@@ -124,6 +149,7 @@ export class SignalRegistry {
    *   query the plugins produced.
    * @param timezones The timezones of the dates in a query. Without it, a
    *   signal keeps its value when they change.
+   * @param writes The writes that end the freshness of a result.
    */
   constructor(
     client: any,
@@ -134,6 +160,7 @@ export class SignalRegistry {
     clientLifetime?: AbortSignal,
     canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
     private timezones?: SignalTimezones,
+    private writes = new SignalWrites(),
   ) {
     this.client = client;
     this.eventBus = eventBus;
@@ -173,7 +200,7 @@ export class SignalRegistry {
       this.clientLifetime,
       this.canReadLocally,
       this.timezones,
-      () => this.pendingWrites > 0,
+      this.writes,
     );
     this.signals.set(key, signal);
     return signal;
@@ -193,27 +220,6 @@ export class SignalRegistry {
    */
   private removeSignal(key: string): void {
     this.signals.delete(key);
-  }
-
-  /** Makes every signal re-read when a reader returns; see isFresh(). */
-  markAllChanged(): void {
-    this.signals.forEach((signal) => signal.markChanged());
-  }
-
-  /**
-   * Runs a write made through this client. Its events may come later, as for
-   * a debounced write, or never, as for a silent one, so signals are told
-   * here: while any write is still running and once one settles, for a read
-   * that ran meanwhile. A failed write may still have been applied.
-   */
-  async duringWrite<T>(write: () => Promise<T>): Promise<T> {
-    this.pendingWrites++;
-    try {
-      return await write();
-    } finally {
-      this.pendingWrites--;
-      this.markAllChanged();
-    }
   }
 
   /**
@@ -666,7 +672,7 @@ function createQuerySignal<T>(
   clientLifetime?: AbortSignal,
   canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
   timezones?: SignalTimezones,
-  writePending?: () => boolean,
+  writes = new SignalWrites(),
 ): QuerySignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
@@ -785,7 +791,7 @@ function createQuerySignal<T>(
     notifySubscribers();
   };
 
-  const fetchQuery = async (refresh = false): Promise<void> => {
+  const fetchQuery = async (refresh = false, coversScheduled = false): Promise<void> => {
     if (inFlight) {
       // Queue a refresh to happen after current fetch completes
       if (refresh) {
@@ -797,11 +803,13 @@ function createQuerySignal<T>(
     inFlight = true;
     isRefresh = refresh;
     queuedRefresh = false;
-    // This read covers all refreshes scheduled before it started.
-    pendingFullRefresh = false;
-    pendingRecordIds.clear();
+    if (coversScheduled) {
+      pendingFullRefresh = false;
+      pendingRecordIds.clear();
+    }
     staleWhileIdle = false;
     changedSinceRead = false;
+    writesAtRead = writes.settled;
     // A full read supersedes any per-record re-read still running, the only
     // kind that can be here: that one need not wait to be sent again.
     fullFetchSeq++;
@@ -989,6 +997,7 @@ function createQuerySignal<T>(
   // the server can make the query read one its own text does not name.
   let lastReadAt: number | undefined;
   let changedSinceRead = false;
+  let writesAtRead = writes.settled;
 
   const flushScheduled = () => {
     refreshTimerPending = false;
@@ -1322,7 +1331,7 @@ function createQuerySignal<T>(
           (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(batchStaleTimeMs);
         if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
-          fetchQuery(true).catch(() => {});
+          fetchQuery(true, returnNeedsRead).catch(() => {});
         }
         // Immediately deliver current value to new subscriber
         fn(currentValue);
@@ -1361,8 +1370,9 @@ function createQuerySignal<T>(
       return currentCursor;
     },
 
-    refresh(): Promise<void> {
-      return fetchQuery(true);
+    /** With `coversScheduled`, the read also stands for the refreshes already scheduled. */
+    refresh(coversScheduled = false): Promise<void> {
+      return fetchQuery(true, coversScheduled);
     },
 
     /**
@@ -1378,12 +1388,7 @@ function createQuerySignal<T>(
     },
 
     hasReadInvalidation(): boolean {
-      return changedSinceRead || writePending?.() === true;
-    },
-
-    /** See SignalRegistry.markAllChanged(). */
-    markChanged(): void {
-      changedSinceRead = true;
+      return changedSinceRead || writes.changedSince(writesAtRead);
     },
 
     /** See timezoneKeyOf() in derived.ts. */
