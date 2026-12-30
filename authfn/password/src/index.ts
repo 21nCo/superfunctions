@@ -32,12 +32,12 @@ import {
   getTwoFactorPluginConfig
 } from 'authfn/core/two-factor';
 import { readPluginRuntimeConfig } from 'authfn/core/plugin-runtime';
+import { supportsTransactions } from 'authfn/core/transactions';
 import {
   countsPasswordAttemptsLocally,
   createPasswordAttemptLimiter,
   handleChangePassword,
-  lockStoredPassword,
-  supportsTransactions
+  lockStoredPassword
 } from './change-password.js';
 
 export type {
