@@ -1,0 +1,13 @@
+{
+  "title": "HTTP",
+  "pages": [
+    "index",
+    "overview",
+    "http-express",
+    "http-fastify",
+    "http-hono",
+    "http-next",
+    "http-sveltekit",
+    "http-openapi"
+  ]
+}

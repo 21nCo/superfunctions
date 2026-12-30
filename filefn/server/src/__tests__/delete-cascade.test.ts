@@ -4,6 +4,7 @@ import { createEventEmitter } from '../events.js';
 import { createPolicyRegistry } from '../policies.js';
 import { createRoutedStorageAdapter, type StorageAdapter, type StorageAdapterCapabilities } from '@superfunctions/storage';
 import type { Adapter, AdapterCapabilities } from '@superfunctions/db';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 
 const CAPS: AdapterCapabilities = {
   types: { json: true, dates: true, booleans: true, bigint: false, uuid: false, enum: false },
@@ -565,5 +566,55 @@ describe('PHASE_05 FILE-004 delete cascade semantics', () => {
 
     await service.deleteFile('file_temporary', { principalId: 'user_123', tenantId: 'org_123' });
     expect(deleteCalls).toContain('temporary-bucket:shared/object.png');
+  });
+
+  it.each([false, true])('trusts NoSuchUpload only from the session policy target (registry present: %s)', async (hasRegistry) => {
+    const fileId = 'file_test_delete';
+    const uploadSessionId = 'test-replacement-session';
+    const storageUploadId = 'test-replacement-upload';
+    const policy = 'test-temporary-policy';
+    const db = memoryAdapter();
+    await db.create({ model: 'files', data: { fileId, ownerId: 'test-owner', policy }, namespace: 'filefn' });
+    await db.create({
+      model: 'uploadSessions',
+      data: {
+        uploadSessionId, fileId, policy, storageUploadId,
+        status: 'in_progress', uploadMode: 'multipart-signed-url', storageKey: 'test-replacement-key',
+      },
+      namespace: 'filefn',
+    });
+    const abortTargets: string[] = [];
+    const makeAdapter = (target: string): StorageAdapter => ({
+      name: target,
+      capabilities: {
+        signedUploadUrls: false, signedDownloadUrls: false, multipart: true,
+        proxyStreamingUpload: false, proxyStreamingDownload: false,
+      },
+      async statObject({ key }) { return { key, size: 0 }; },
+      async deleteObject() {},
+      async abortMultipartUpload({ uploadId }) {
+        abortTargets.push(target);
+        throw Object.assign(new Error('test-no-such-upload'), { name: 'NoSuchUpload', UploadId: uploadId });
+      },
+    });
+    const service = createFileService({
+      db,
+      storage: createRoutedStorageAdapter({
+        adapters: { durable: makeAdapter('durable'), temporary: makeAdapter('temporary') },
+      }),
+      policies: hasRegistry ? createPolicyRegistry([{ name: policy, storageTarget: 'temporary' }]) : undefined,
+      events: createEventEmitter(),
+    });
+
+    await service.deleteFile(fileId, { principalId: 'test-owner' });
+
+    expect(await db.findMany({ model: 'files', where: [], namespace: 'filefn' })).toEqual([]);
+    expect(abortTargets).toEqual([hasRegistry ? 'temporary' : 'durable']);
+    const sessions = await db.findMany({ model: 'uploadSessions', where: [], namespace: 'filefn' });
+    if (hasRegistry) {
+      expect(sessions).toEqual([]);
+    } else {
+      expect(sessions).toMatchObject([{ uploadSessionId, storageUploadId, status: 'aborted', fileId: null }]);
+    }
   });
 });

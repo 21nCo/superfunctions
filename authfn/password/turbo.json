@@ -8,6 +8,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**"
       ]
     },
@@ -15,6 +16,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**"
       ]
     },
@@ -22,6 +24,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**"
       ]
     }
