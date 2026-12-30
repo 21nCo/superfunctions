@@ -21,25 +21,30 @@ Save this as `check-evidence.mjs`. Run it with the path to a record and the full
 import { readFile } from "node:fs/promises";
 import { validateEvidenceRecord } from "@superfunctions/evidence";
 
-const [file, expectedCommit] = process.argv.slice(2);
-const contents = await readFile(file, "utf8");
-let record;
-try {
-  record = JSON.parse(contents);
-} catch {
-  console.error("Evidence record contains invalid JSON.");
-  process.exit(1);
-}
-const result = validateEvidenceRecord(record, {
-  expectedCommit,
-  now: new Date(),
-  expiryPolicy: { "unit-test": 24 },
-});
+async function main() {
+  const [file, expectedCommit] = process.argv.slice(2);
+  const contents = await readFile(file, "utf8");
+  let record;
+  try {
+    record = JSON.parse(contents);
+  } catch {
+    console.error("Evidence record contains invalid JSON.");
+    process.exitCode = 1;
+    return;
+  }
+  const result = validateEvidenceRecord(record, {
+    expectedCommit,
+    now: new Date(),
+    expiryPolicy: { "unit-test": 24 },
+  });
 
-if (!result.ok) {
-  console.error(result.failures);
-  process.exitCode = 1;
+  if (!result.ok) {
+    console.error(result.failures);
+    process.exitCode = 1;
+  }
 }
+
+await main();
 ```
 
 This example accepts only the `unit-test` evidence class and allows at most 24 hours between completion and expiry. The validator returns structured failures for an expired record or a different commit, among other checks.
