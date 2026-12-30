@@ -91,9 +91,14 @@ function parseBaseline(text: string): BaselineEntry[] {
 
 async function readBaseline(cwd: string, file: string, atBase?: () => Promise<string | undefined>) {
   try {
-    const source = atBase ? await atBase() : await readProjectSourceFile(file, await realpath(cwd));
+    const read = atBase ?? (async () => readProjectSourceFile(file, await realpath(cwd)));
+    let source = await read();
     if (source === undefined && !atBase && !await missingFile(file)) {
-      throw new Error('The lint baseline must resolve to a regular file within the project directory.');
+      // Another update may have just published the first baseline.
+      source = await read();
+      if (source === undefined) {
+        throw new Error('The lint baseline must resolve to a regular file within the project directory.');
+      }
     }
     const entries = source === undefined ? [] : parseBaseline(source);
     return new Map(entries.map(entry => [key(entry), entry]));
