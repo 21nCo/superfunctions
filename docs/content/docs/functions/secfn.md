@@ -75,7 +75,7 @@ const body = await response.json();
 console.log(response.status, body.data?.value === "hello-world");
 ```
 
-Expect `200 true`. The response body is `{ ok: true, data: { key, value, environment, version } }`, with the plaintext secret in `body.data.value`. Never log that value or the whole body. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`.
+Expect `200 true`. The response body is `{ ok: true, data: { key, value, environment, version } }`, with the plaintext secret in `body.data.value`. Never log that value or the whole body. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`. On PostgreSQL, use version 15 or later and apply `migrations/0004_secret_set_environment.sql` from the `@secfn/server` package, also on a fresh installation: the generated schema alone does not stop duplicate secret sets when a tenant, namespace, or environment is empty.
 
 The example's `context` reads tenant and namespace from caller-controlled headers. Use that only for runtime routes, where a service token bound to both checks them. Before exposing admin routes, make `context` derive the admin tenant, namespace, and action grants from a verified session, never from those headers, and check the grants in an `authorize` callback.
 
