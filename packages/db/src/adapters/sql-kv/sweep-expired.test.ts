@@ -138,7 +138,8 @@ describe.skipIf(!connectionString)('SQL KV expiry sweep on PostgreSQL', () => {
 
   it.each(['LATIN1', 'SQL_ASCII'])('matches a literal prefix in %s, and nothing for one it cannot store', async (encoding) => {
     const database = `sf_kv_encoding_${randomUUID().replaceAll('-', '')}`;
-    await writer.query(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING '${encoding}' LC_COLLATE 'C' LC_CTYPE 'C'`);
+    await writer.query(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING '${encoding}'
+      LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C'`);
     const encodedPool = createPool(database);
     try {
       await encodedPool.query(SQL_ATOMIC_KV_DDL.postgres);

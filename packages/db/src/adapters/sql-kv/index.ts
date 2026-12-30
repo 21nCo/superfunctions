@@ -192,8 +192,9 @@ export function createSqlAtomicKVStore({ dialect, query }: SqlAtomicKVStoreOptio
           : `instr(key, ${param(1)}) = 1`;
       const boundPrefix = usesUtf8 || dialect === 'sqlite' ? prefix
         : Array.from(new TextEncoder().encode(prefix), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      // Only the candidate read uses the prefix. An array makes PostgreSQL look
-      // up each candidate key instead of joining against the whole prefix.
+      // Only the candidate read uses the prefix. With an array PostgreSQL can
+      // look up each candidate key instead of joining against the whole prefix.
+      // It may still scan a table of a few pages, where a scan costs less.
       const keyIn = (batch: string) => dialect === 'postgres'
         ? `key = ANY(ARRAY(SELECT key FROM ${batch}))` : `key IN (SELECT key FROM ${batch})`;
       // Lock the candidates in key order so overlapping sweeps acquire their

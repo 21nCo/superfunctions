@@ -861,11 +861,17 @@ CREATE INDEX IF NOT EXISTS sf_kv_sweep_idx
 
 The same statement is exported as `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` from
 `@superfunctions/db/adapters/sql-kv`. The sweep also works without the index.
+Leave it out on PostgreSQL if keys can come close to the size limit of an index
+entry (about 2,700 bytes). The entry also holds `expires_at`, so a key that
+just fits the primary key can make the migration or a later write fail.
+
 The store checks the database encoding on its first sweep. UTF-8 databases
 use indexable key ranges. Other encodings use a literal prefix comparison.
 On PostgreSQL databases with another encoding, a prefix the encoding cannot
 represent matches nothing. The same holds for the few characters PostgreSQL
 changes when it stores them, such as `¦` in EUC_JP, so avoid them in prefixes.
+The sweep does not support the PostgreSQL server encoding `MULE_INTERNAL`. It
+fails there without deleting anything.
 
 ```typescript
 const deleted = await atomicStore.sweepExpired({ prefix: 'ratelimit-epoch:', limit: 500 });
