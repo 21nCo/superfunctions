@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+Add the `like`, `ilike`, `not_like` and `not_ilike` where-operators for reads,
+counts, updates and deletes. Memory and Drizzle on PostgreSQL, SQLite/D1 and
+MySQL support them, reported by `capabilities.operations.likePatterns`. `%`
+matches any sequence and `_` one character; there is no escape character, so `\`,
+`*`, `?` and `[` match literally. `like` is case-sensitive on every database and
+`ilike` is not. A field that holds no text, such as `NULL`, matches none of the
+four, so `not_like` leaves it out. The rules `icontains` has for declared fields,
+Drizzle `customType` columns, invalid values and the namespace column apply here
+too. Kysely, Prisma, `upsert` and `deleteManyReturning` throw
+`OperationNotSupportedError`. On D1, a pattern is limited to 50 bytes.
+`contains` and `icontains` are unchanged.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,

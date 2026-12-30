@@ -36,6 +36,7 @@ Keep the memory adapter for tests or temporary process-local state. In a service
 
 - `Adapter` describes the record operations available to callers.
 - `AdapterCapabilities` describes support for operations such as transactions and joins. Check the chosen adapter before relying on an optional feature.
+- `WhereClause` describes one filter. The pattern operators `like`, `ilike`, `not_like` and `not_ilike` need `capabilities.operations.likePatterns`, which the memory and Drizzle adapters report.
 - `createAdapterFactory` helps adapter authors implement the shared contract.
 - `wrapWithRowLevelNamespace` scopes operations by a namespace field in the same table.
 

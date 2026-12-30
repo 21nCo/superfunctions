@@ -251,6 +251,37 @@ Prisma throws `OperationNotSupportedError`.
 SQL adapters compile it to `lower(<column>) LIKE lower(?) ESCAPE '!'` with a
 column type check and, on PostgreSQL and MySQL, fixed collations. An ordinary index on the column does not serve it.
 
+### LIKE pattern filters
+
+Use `like`, `ilike`, `not_like` or `not_ilike` to match the whole text of a field
+against a pattern. They work with the same methods as `icontains`.
+
+```typescript
+const drafts = await adapter.findMany({
+  model: 'books',
+  where: [{ field: 'title', operator: 'ilike', value: 'draft _: %' }],
+});
+```
+
+- `%` matches any sequence, also an empty one, and `_` exactly one character.
+  There is no escape character: `\`, `*`, `?`, `[` and `!` match literally, and a
+  pattern cannot match a literal `%` or `_` alone. Use `icontains` for that.
+- `like` is case-sensitive on every database, and `ilike` ignores case. Results
+  agree between databases for ASCII letters. Other letters fold as the database
+  folds them, and SQLite folds ASCII only.
+- `NULL` and fields that hold no text match none of the four operators, so
+  `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
+  `connector: 'OR'` to include `NULL`.
+- What `icontains` says above about declared fields, `customType` columns, invalid
+  values, `upsert`, `deleteManyReturning` and the namespace column applies here too.
+- Cloudflare D1 limits the pattern it runs to 50 bytes, and Drizzle rejects a longer
+  one with `SchemaValidationError`. Each `*`, `?` and `[` takes two more bytes in
+  `like` and `not_like`.
+
+Check `adapter.capabilities.operations.likePatterns === true` before using these
+operators. Memory and Drizzle support them on every dialect. Kysely and Prisma
+throw `OperationNotSupportedError`.
+
 ### JSON array membership filters
 
 Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
@@ -597,6 +628,7 @@ const adapter = drizzleAdapter({
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
 - `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
+- `like`, `ilike`, `not_like` and `not_ilike` on every dialect (see [LIKE pattern filters](#like-pattern-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 #### Native PostgreSQL transactions

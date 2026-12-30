@@ -220,6 +220,17 @@ export interface WhereClause {
      */
     | 'icontains'
     /**
+     * Match the whole text of a field against a pattern: `%` is any sequence, `_`
+     * is one character, and there is no escape character. `like` is case-sensitive
+     * and `ilike` is not; parity between databases covers ASCII letters. A field
+     * that holds no text, such as `NULL`, matches none of them, negated or not.
+     * Subject to the adapter's likePatterns capability.
+     */
+    | 'like'
+    | 'ilike'
+    | 'not_like'
+    | 'not_ilike'
+    /**
      * Matches when the field holds a JSON array with at least one string element
      * equal to one of `value` (a `string[]`). Exact and case-sensitive. Subject to
      * the adapter's jsonArrayMembership capability.

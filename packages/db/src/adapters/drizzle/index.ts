@@ -36,6 +36,7 @@ import { isOrdinaryPostgresIdentifier, isPostgresSystemColumn } from '../postgre
 import { createPostgresRelatedPage } from '../related-page-sql.js';
 import { hasRelatedPageIndexes, unsupportedRelatedPage } from '../../adapter/related-page.js';
 import { exactTextSql } from '../exact-text-sql.js';
+import { likeSql } from './like-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
@@ -98,7 +99,7 @@ function unwrapQueryError(error: unknown): unknown {
 /**
  * Whether a column's values can be strings. SQLite stores `text({ mode: 'json' })`
  * as text, so only the Drizzle type tells it apart. A custom type can decode
- * stored text to anything, so `icontains` refuses it before this check.
+ * stored text to anything, so a text search refuses it before this check.
  */
 function holdsText(column: { dataType?: string }): boolean {
   return /^string\b/.test(column.dataType ?? 'string');
@@ -163,11 +164,16 @@ function buildWhere(
         return sql`${col} LIKE ${escapeLikeWildcards(String(val)) + '%'} ESCAPE '!'`;
       case 'ends_with':
         return sql`${col} LIKE ${'%' + escapeLikeWildcards(String(val))} ESCAPE '!'`;
-      case 'icontains': {
+      case 'icontains':
+      case 'like':
+      case 'ilike':
+      case 'not_like':
+      case 'not_ilike': {
         if (/^custom\b/.test(col.dataType ?? '') && val !== MATCHES_NOTHING) {
-          throw storedFormError(clause.field, 'a Drizzle custom type can encode it');
+          throw storedFormError(clause.field, 'a Drizzle custom type can encode it', op);
         }
         const text = holdsText(col) ? val : MATCHES_NOTHING;
+        if (op !== 'icontains') return likeSql(sql, platform, { column: col, field: clause.field, operator: op, pattern: text });
         if (platform === 'd1') assertD1IcontainsValue(clause.field, text);
         return icontainsSql(sql, dialect, col, text);
       }
@@ -669,7 +675,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: sqlitePlatform !== 'd1' },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, likePatterns: true, whereGroups: sqlitePlatform !== 'd1' },
         transactions: {
           supported: config.dialect !== 'sqlite',
           nested: false,
