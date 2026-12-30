@@ -39,7 +39,7 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
-import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup } from '../../adapter/where-groups.js';
+import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup, mapWhereClauses } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
@@ -203,6 +203,15 @@ function buildWhere(
     combined = connector === 'OR' ? or(combined, parts[i]) : and(combined, parts[i]);
   }
   return combined;
+}
+
+/** Copy the values a caller can change in place. Drizzle SQL and custom type objects stay as they are. */
+function copyFilterValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyFilterValue);
+  if (value instanceof Date) return new Date(value);
+  // Buffer.prototype.slice would share the memory.
+  if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value);
+  return value;
 }
 
 function buildOrder(
@@ -380,12 +389,14 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return rows as T[];
       },
 
-      async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
-        assertNoWhereGroups(where, 'drizzle');
+      async update<T = any>({ model, where: callerWhere, data, select }: UpdateParams): Promise<T> {
+        assertNoWhereGroups(callerWhere, 'drizzle');
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) {
+        if (!callerWhere || callerWhere.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
+        // The caller can change its list while the write runs. The write, the read-back and the error use this copy.
+        const where = mapWhereClauses(callerWhere, (clause) => ({ ...clause, value: copyFilterValue(clause.value) }));
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
