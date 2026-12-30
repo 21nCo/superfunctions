@@ -50,6 +50,9 @@ async function store(vault: Vault, kind: Kind, name: string, value: string, scop
 const issue = async (vault: Vault, scope: { tenantId?: string; namespace?: string } = {}) =>
   (await vault.createServiceToken({ ...scope, name: "worker", scopes: ["*"], createdBy })).token;
 
+/** Every way to give no tenant. A host that passes null has no type for it. */
+const withoutTenant = [{}, { tenantId: null as unknown as undefined }, { tenantId: "" }];
+
 const readsOwnRows = (kind: Kind): ScopeCase => [`reads a ${kind} of its own tenant by name`, async (db) => {
   const [tenantId, name] = [`names-${kind}`, `NAME_${kind.toUpperCase()}`];
   const none = host(db);
@@ -212,13 +215,17 @@ export const tenantCases: ScopeCase[] = [
     const inherited = await vault.createEnvironment({ name: "bound", createdBy });
     // Without a tenant the name must be one stored without a tenant.
     const tokens = await db.count({ model: "secfn_service_tokens" });
-    await expect(vault.createServiceToken(token)).rejects.toThrow("Namespace not found");
-    await expect(vault.createServiceToken({ ...token, environmentId: inherited.id })).rejects.toThrow("Environment not found");
+    for (const none of withoutTenant) {
+      await expect(vault.createServiceToken({ ...token, ...none })).rejects.toThrow("Namespace not found");
+      await expect(vault.createServiceToken({ ...token, ...none, environmentId: inherited.id })).rejects.toThrow("Environment not found");
+    }
     expect(await db.count({ model: "secfn_service_tokens" })).toBe(tokens);
     await vault.createNamespace({ slug: "bound", createdBy });
-    const { record } = await vault.createServiceToken(token);
-    expect(record.tenantId ?? null).toBeNull();
-    expect(record.namespace).toBe("bound");
+    for (const none of withoutTenant) {
+      const { record } = await vault.createServiceToken({ ...token, ...none });
+      expect(record.tenantId || null).toBeNull();
+      expect(record.namespace).toBe("bound");
+    }
   }],
 ];
 

@@ -1,6 +1,14 @@
 import type { Adapter, WhereClause } from "@superfunctions/db";
 
-/** Whether two tenants are the same. A missing tenant is one: SQL returns null for it, other stores leave it out. */
+/** Whether a tenant is given. Empty text is none, when a token is created and in every later check of it. */
+export function hasTenant(tenantId: string | null | undefined): tenantId is string {
+  return Boolean(tenantId);
+}
+
+/**
+ * Whether two tenants are the same. A missing tenant is one: SQL returns null for it, other stores leave it out.
+ * Rows stored with empty text stay apart from those, so a host that stores it still finds its own rows.
+ */
 export function sameTenant(a: string | null | undefined, b: string | null | undefined): boolean {
   return (a ?? null) === (b ?? null);
 }
