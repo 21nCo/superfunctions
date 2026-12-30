@@ -74,7 +74,7 @@ const response = await secfn.router.handle(
 console.log(response.status, await response.text());
 ```
 
-Expect HTTP 200 with `{ key: "APP_GREETING", value: "hello-world", environment: "development", version: 1 }`. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`.
+Expect HTTP 200 with `{ ok: true, data: { key: "APP_GREETING", value: "hello-world", environment: "development", version: 1 } }`; the secret is under `data`, so read it as `body.data.value` after parsing the JSON. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`.
 
 The example's `context` reads tenant and namespace from caller-controlled headers. Use that only for runtime routes, where a service token bound to both checks them. Before exposing admin routes, make `context` derive the admin tenant, namespace, and action grants from a verified session, never from those headers, and check the grants in an `authorize` callback.
 
