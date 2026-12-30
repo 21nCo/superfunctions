@@ -193,22 +193,27 @@ determines whether a collating alias matches.
 ### Text searches with `contains`, `starts_with` and `ends_with`
 
 On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
-backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only when
-the text has one of these three characters in it. Those searches have some limits on
-Kysely:
+backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only
+when the text contains one of these three characters.
+Drizzle always adds `ESCAPE '!'`. The notes below describe Kysely.
 
-- On a PostgreSQL `bytea` column they fail with error 42883. Other text works there
-  when the driver sends it as a string, as node-postgres does. PGlite refuses a string
-  for `bytea` unless you give it a serializer for type 17 that returns the string.
-- On SQLite they call the three-argument `like` function. A connection that replaces
-  `like` must replace both the two-argument and the three-argument form.
-- On a SQLite full-text table with the trigram tokenizer they find the right rows
-  but do not use its index.
-- SQLite limits a `LIKE` pattern to 50,000 bytes by default, and a longer one makes
-  the query fail. Each `%`, `_`, `!` and `\` in such a text takes one more byte.
+- On a PostgreSQL `bytea` column, `ESCAPE` fails with error 42883 under default
+  parameter inference. Plain `LIKE` works when the pattern resolves to `bytea`,
+  as it does with node-postgres. PGlite needs a type-17 serializer that returns the
+  string.
+- On SQLite, plain `LIKE` calls a replaced two-argument `like` function. A
+  search with `ESCAPE` uses SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+- `ESCAPE` prevents SQLite from using the trigram index of a full-text table
+  for `LIKE`. Plain `LIKE` can use it.
+- SQLite's built-in `LIKE` limits the pattern to 50,000 bytes by default, and a
+  longer pattern makes the query fail. When Kysely adds `ESCAPE`, each
+  `%`, `_`, `!` and `\` in the search text takes one more byte.
 
-SQLite's `LIKE` reads the search text and the stored text only up to a NUL character,
-in every search with these operators.
+SQLite's built-in `LIKE` compares the pattern and stored text only up to a NUL
+character. A replacement `like` function handles NUL characters according to its
+own implementation.
+The built-in length limit counts the whole pattern, including bytes after a NUL.
 
 ### Case-insensitive substring filters
 
