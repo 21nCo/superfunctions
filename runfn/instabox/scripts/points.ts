@@ -11,7 +11,12 @@ const CALLER_LIFE = 3 * MINUTE;
 const BEFORE_LEASE_END = 3_000;
 const RUN_GUEST = 'printf "%s\\n" "$$"; exec -a "$1" sleep 120';
 const INSPECT_GUEST = `
-  args=$(ps -p "$1" -o args=) || exit 3
+  export LC_ALL=C
+  if ! args=$(ps -p "$1" -o args= 2>/dev/null); then
+    error=$(kill -0 -- "$1" 2>&1)
+    [[ "$error" == *"No such process" ]] && exit 3
+    exit 4
+  fi
   read -r mark _ <<< "$args"
   [[ "$mark" = "$2" ]] || exit 3
   if [[ "$3" = stop ]]; then kill -TERM -- "$1"; fi
@@ -71,9 +76,9 @@ export async function callerChild(connection: Connection, run: string, {
   const client = runfn({ providers: [guard.adapter] });
   const machine = await client.machines.create({ provider: "instabox", operationId: run, maxLifeMs: CALLER_LIFE, leaseMs: MINUTE });
   const leaseEnd = machine.leaseExpiresAt!;
+  send({ allocation: { id: machine.id, leaseEnd, hardEnd: machine.expiresAt } });
   const remaining = leaseEnd - Date.now();
   if (remaining < 15_000) throw new LiveFailure("The caller lease is too short for the process check.");
-  send({ allocation: { id: machine.id, leaseEnd, hardEnd: machine.expiresAt } });
   let first = "";
   await machine.exec(["bash", "-c", RUN_GUEST, "runfn", "runfn-" + run], {
     timeoutMs: remaining + 2_000,
@@ -205,8 +210,12 @@ const PROBE = `
   fi
   path="$HOME/$name"
   if [[ -f "$path" ]]; then
+    [[ -r "$path" ]] || exit 4
     seen=1
-    if [[ "$3" == vault && "$(head -c 128 -- "$path")" == "$wanted" ]]; then matched=1; fi
+    if [[ "$3" == vault ]]; then
+      value=$(head -c 128 -- "$path" 2>/dev/null) || exit 4
+      if [[ "$value" == "$wanted" ]]; then matched=1; fi
+    fi
   fi
   if [[ "$3" == secret ]]; then
     path=/run/instabox/secrets/env

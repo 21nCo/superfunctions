@@ -32,10 +32,12 @@ const bashTests = it.skipIf(process.platform !== "linux");
 
 type Comparison = "settles" | "stays queued" | "cannot delete" | "status unavailable";
 
-function fixture({ problem, guest, comparison }: {
+function fixture({ problem, guest, comparison, initialLeaseMs, endedPid }: {
   problem?: "refuse" | "open create" | "ignore stop";
   guest?: Guest;
   comparison?: Comparison;
+  initialLeaseMs?: number;
+  endedPid?: number;
 } = {}) {
   let box: { metadata: Record<string, string>; vault: boolean; createdAt: number; deleteAt: number } | undefined;
   let queued: { metadata: Record<string, string>; acceptedAt: number } | undefined;
@@ -46,6 +48,7 @@ function fixture({ problem, guest, comparison }: {
   const starts: Record<string, unknown>[] = [];
   const deleted: string[] = [];
   const calls: string[] = [];
+  const inspected: (number | null)[] = [];
   const log = vi.fn();
   const expiry = () => box?.deleteAt ?? 0;
 
@@ -69,7 +72,7 @@ function fixture({ problem, guest, comparison }: {
         if (comparison === "status unavailable") place(body.metadata, true, MINUTE);
         return Response.json(operation("create", "queued"), { status: 202 });
       }
-      place(body.metadata, body.vault, body.deleteAfterSeconds * 1_000);
+      place(body.metadata, body.vault, initialLeaseMs ?? body.deleteAfterSeconds * 1_000);
       if (problem === "open create") return new Promise<Response>((_, reject) => {
         const signal = init!.signal!;
         if (signal.aborted) reject(signal.reason);
@@ -123,7 +126,16 @@ function fixture({ problem, guest, comparison }: {
         } }));
       }
       if (argv[2].includes("ps -p")) {
-        if (processUnreadable) return sse(exit(4));
+        if (processUnreadable || (!marked && endedPid !== undefined)) {
+          const [program, flag, script, name, , ...args] = argv;
+          const lookup = processUnreadable ? "ps() { return 1; }\n" + script : script;
+          const result = spawnSync(program,
+            [flag, lookup, name, String(endedPid ?? process.pid), ...args],
+            { env: { PATH: "/usr/bin:/bin" }, timeout: 5_000 });
+          if (result.error) throw result.error;
+          inspected.push(result.status);
+          return sse(exit(result.status ?? 1));
+        }
         if (!marked) return sse(exit(3));
         if (argv.at(-1) === "stop" && problem !== "ignore stop") {
           marked = false;
@@ -141,10 +153,10 @@ function fixture({ problem, guest, comparison }: {
     connection,
     options: { open: (run: string, comparison?: typeof secret) => openSession(connection, run, comparison),
       signal: new AbortController().signal, log },
-    starts, deleted, calls, place, expiry, log,
-    finishCaller(outcome: "ended" | "survived" | "unreadable") {
+    starts, deleted, calls, inspected, place, expiry, log,
+    finishCaller(outcome: "ended" | "survived" | "unreadable" | "ended with failed ps") {
       marked = outcome === "survived";
-      processUnreadable = outcome === "unreadable";
+      processUnreadable = outcome === "unreadable" || outcome === "ended with failed ps";
       complete?.enqueue(Buffer.from(exit(137)));
       complete?.close();
       complete = undefined;
@@ -244,25 +256,37 @@ it("deletes a visible comparison machine even when the create status stays unava
 });
 
 // The macOS system Bash 3.2 lacks the guest's Bash features. Linux runs the real commands.
-bashTests.for(["verified", "missing secret", "environment only", "leak", "unreadable file", "unreadable folder", "grep failure"] as const)(
+bashTests.for([
+  "verified", "missing secret", "environment only", "leak",
+  "unreadable file", "unreadable folder", "grep failure", "unreadable home file", "head failure",
+] as const)(
   "compares Vault and Secret delivery in Bash when %s", async (outcome, { skip }) => {
-    const inconclusive = ["unreadable file", "unreadable folder", "grep failure"].includes(outcome);
+    const homeFailure = outcome === "unreadable home file" || outcome === "head failure";
+    const inconclusive = homeFailure || ["unreadable file", "unreadable folder", "grep failure"].includes(outcome);
     const dir = mkdtempSync(join(tmpdir(), "runfn-probe-"));
+    const identity = outcome === "unreadable home file" && process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {};
     try {
       const folder = join(dir, "secrets");
       const path = join(folder, "env");
+      let firstProbe: { status: number | null; stdout: string; stderr: string } | undefined;
       const provider = fixture({ guest(argv) {
         const [program, , script, ...args] = argv;
         const comparison = provider.starts.at(-1)?.vault === true;
         const env = { HOME: dir, PATH: dir + ":/usr/bin:/bin",
           ...(comparison && { [vault.name]: vault.value, ...((inconclusive || outcome === "environment only") && { [secret.name]: secret.value }) }) };
         const result = spawnSync(program, ["-c", script.replaceAll("/run/instabox/secrets/env", path), ...args],
-          { env, encoding: "utf8", timeout: 5_000 });
+          { ...identity, env, encoding: "utf8", timeout: 5_000 });
         if (result.error) throw result.error;
-        expect(result.stderr).toBe("");
+        firstProbe ??= result;
+        if (!homeFailure) expect(result.stderr).toBe("");
         return sse(frame("stdout", { data: result.stdout }) + exit(result.status ?? 1));
       } });
       mkdirSync(folder);
+      if (identity.uid !== undefined) chmodSync(dir, 0o755);
+      if (homeFailure) writeFileSync(join(dir, vault.name), vault.value, { mode: outcome === "head failure" ? 0o600 : 0 });
+      if (outcome === "head failure") {
+        writeFileSync(join(dir, "head"), "#!/bin/sh\nprintf '%s' test-partial-read\nexit 1\n", { mode: 0o700 });
+      }
       if (outcome === "leak") writeFileSync(path, secret.name + "=" + secret.value + "\n");
       if (outcome === "unreadable file") writeFileSync(path, "", { mode: 0 });
       if (outcome === "unreadable folder") chmodSync(folder, 0);
@@ -284,6 +308,10 @@ bashTests.for(["verified", "missing secret", "environment only", "leak", "unread
         },
       });
       const result = runPoints([point], provider.options);
+      if (homeFailure) {
+        await result.catch(() => {});
+        expect(firstProbe).toMatchObject({ status: 4, stdout: "", stderr: "" });
+      }
       if (outcome === "verified") {
         await result;
         expect(provider.starts).toMatchObject([{ vault: false }, { vault: true, envSecrets: [secret.name] }]);
@@ -351,14 +379,39 @@ it.each([false, true])("checks process absence after stopping via RunFn (ignored
   }
 });
 
+it("reports the allocation before refusing a short caller lease", async () => {
+  const initialLeaseMs = 10_000;
+  const provider = fixture({ initialLeaseMs });
+  const send = vi.fn();
+  await expect(callerChild(provider.connection, "test-run", { send }))
+    .rejects.toThrow("The caller lease is too short for the process check.");
+  expect(send).toHaveBeenCalledExactlyOnceWith({
+    allocation: { id: machineId, leaseEnd: provider.expiry(), hardEnd: provider.expiry() - initialLeaseMs + 3 * MINUTE },
+  });
+  expect(provider.calls.some(call => call.endsWith("/exec"))).toBe(false);
+});
+
 it.each([
   ["ended", "command ended with its caller"],
   ["survived", "command survived SIGKILL"],
   ["unreadable", undefined],
+  ["ended with failed ps", "command ended with its caller"],
 ] as const)("checks lease expiry when the process status after SIGKILL is %s", async (outcome, message) => {
   vi.useFakeTimers();
   try {
-    const provider = fixture();
+    let endedPid: number | undefined;
+    if (outcome === "ended" || outcome === "ended with failed ps") {
+      const child = spawnSync("true", [], { timeout: 5_000 });
+      expect(child.status).toBe(0);
+      endedPid = child.pid;
+    }
+    if (outcome === "ended") {
+      const version = spawnSync("bash", ["-c", 'printf "%s" "$BASH_VERSION"'],
+        { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8", timeout: 5_000 });
+      expect(version.status).toBe(0);
+      console.info("Guest Bash version " + version.stdout);
+    }
+    const provider = fixture({ endedPid });
     let childRun: Promise<void> | undefined;
     const launch = (_file: unknown, args: string[]) => {
       const run = args[1];
@@ -384,6 +437,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(MINUTE + 10_000);
     expect(provider.calls.filter(call => call.startsWith("PATCH "))).toEqual([]);
     await childRun;
+    if (outcome !== "survived") expect(provider.inspected).toEqual([message ? 3 : 4]);
     if (message) {
       expect(await result).toBeUndefined();
       expect(provider.log).toHaveBeenCalledWith(`Killed caller: ${message}.`);

@@ -27,7 +27,7 @@ it("stops a known run machine omitted from the list", async () => {
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
-it.each([503, 404])("retries the ownership check after a transient detail %s", async status => {
+it.each([[503, false], [404, false], [404, true]] as const)("retries detail %s (omitted from listing: %s)", async (status, omitted) => {
   vi.useFakeTimers();
   try {
     let failDetail = false;
@@ -36,7 +36,7 @@ it.each([503, 404])("retries the ownership check after a transient detail %s", a
       failDetail = false;
       return status === 404 ? failure(404, "not_found") : failure(503, "host_unavailable");
     });
-    const live = guardLiveInstabox(adapter, run, connection);
+    const live = guardLiveInstabox(omitted ? { ...adapter, list: async () => [] } : adapter, run, connection);
     await live.adapter.create(request);
     failDetail = true;
     const result = live.cleanup().catch(error => error);

@@ -47,8 +47,13 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     uncertain = undefined;
   }
 
-  async function stop(id: string, foreign?: Set<string>, signal?: AbortSignal) {
+  async function stop(id: string, foreign?: Set<string>, signal?: AbortSignal, absentIds?: Set<string>) {
+    const previouslyAbsent = absentIds?.delete(id);
     const current = await details(id, signal);
+    if (!current && absentIds && !previouslyAbsent) {
+      absentIds.add(id);
+      return false;
+    }
     if (current && record(current.metadata).runfnLive !== run) {
       foreign?.add(id);
       if (knownIds.has(id)) throw new RunFnError("STOP_FAILED");
@@ -68,6 +73,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
     }
     clearActive(id);
+    absentIds?.add(id);
     return true;
   }
 
@@ -119,6 +125,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       if (!immediate) await queue;
       const observed = new Set<string>();
       const foreign = new Set<string>();
+      const absentIds = new Set<string>();
       const watch = watchForLateStart || uncertain !== undefined;
       const appeared = (id: string) => !knownBeforeCreate.has(id) && !foreign.has(id);
       const hasCandidate = () => [...knownIds, ...observed].some(appeared);
@@ -153,7 +160,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
             }
           }
           const ids = new Set([...knownIds, ...observed]);
-          const results = await Promise.allSettled([...ids].map(id => stop(id, foreign, signal)));
+          const results = await Promise.allSettled([...ids].map(id => stop(id, foreign, signal, absentIds)));
           absent = !signal.aborted && Date.now() < deadline && listed?.length === 0 &&
             (listedOnce || ids.size > 0) && settled && trackedCreate === create &&
             [...knownIds].every(id => ids.has(id)) && results.every(result => result.status === "fulfilled" && result.value);

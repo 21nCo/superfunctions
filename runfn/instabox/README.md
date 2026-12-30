@@ -33,4 +33,4 @@ Commands use the sandbox's default working directory unless the caller sets `cwd
 
 The upload target's parent folder must be readable.
 
-Exec streams output for up to 600,000 ms and requires a terminal exit event. Instabox ends the command if its caller disconnects after sending it, and the machine ends when its lease expires. When cancellation leaves the exit unconfirmed, RunFn verifies the sandbox's deletion.
+Exec streams output for up to 600,000 ms and requires a terminal exit event. Instabox ends the command if its caller disconnects after sending it. The machine is scheduled for deletion when its lease expires. An in-flight lifecycle operation can delay deletion. When cancellation leaves the exit unconfirmed, RunFn verifies the sandbox's deletion.
