@@ -801,6 +801,32 @@ describe("a mounted live query with dates", () => {
     expect(server.zones()).toEqual(["Europe/London", "Asia/Kolkata"]);
   });
 
+  it.each([
+    ["table", (client: any, options: object) => client.table("task").signal({ temporal: day }, options), (zone: any) => dayOf(zone)],
+    [
+      "batch",
+      (client: any, options: object) => client.resourceCountsSignal(
+        { resources: ["task"], queriesByResource: { task: { temporal: day } } }, options),
+      (zone: any) => ({ task: dayOf(zone).length }),
+    ],
+  ])("does not reuse the old timezone's result for a reader of a kept %s signal", async (_kind, open, expected) => {
+    vi.useFakeTimers();
+    const server = fakeServer(rows);
+    let zone = "Europe/London";
+    const client = setup(server, { timezone: "user", detectTimezone: () => zone });
+    const signal = open(client, { cache: { staleTimeMs: 30_000 } });
+    const close = signal.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(signal.get()).toEqual(expected("Europe/London"));
+    close();
+
+    zone = "Asia/Kolkata";
+    const reopened = mount(signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reopened.values).toEqual([expected("Asia/Kolkata")]);
+    expect(server.zones()).toEqual(["Europe/London", "Asia/Kolkata"]);
+  });
+
   it("keeps the rows of a day without a date when a second reader opens it later", async () => {
     setNow("2026-05-17T10:00:00.000Z");
     const server = fakeServer(rows);

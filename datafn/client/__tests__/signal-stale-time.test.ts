@@ -37,6 +37,7 @@ beforeEach(() => {
     if (failWrites) throw Object.assign(new Error("reply lost"), { code: "NETWORK" });
     return { ok: true, result: { ok: true, mutationId: m.mutationId, affectedIds: [], errors: [] } } as any;
   });
+  vi.spyOn(transport, "publicLinks").mockResolvedValue({ ok: true, result: {} } as any);
   vi.spyOn(transport, "seed").mockResolvedValue({ ok: true, result: { ok: true } } as any);
   vi.spyOn(transport, "push").mockResolvedValue({ ok: true, result: { ok: true, applied: [] } } as any);
   vi.spyOn(transport, "transact").mockResolvedValue({ ok: true, result: { ok: true, results: [] } } as any);
@@ -130,17 +131,36 @@ describe("cache.staleTimeMs", () => {
   });
 
   it.each([
-    ["per-signal option", {}, fresh, 1],
-    ["client default", { signals: { staleTimeMs: 30_000 } }, undefined, 1],
-    ["disabled option", { signals: { staleTimeMs: 30_000 } }, { cache: { staleTimeMs: 0 } }, 0],
-    ["no option", {}, undefined, 0],
-  ] as const)("honors the %s for a relation signal", async (_name, config, options, requests) => {
+    ["per-signal option", {}, fresh, 0, 1],
+    ["client default", { signals: { staleTimeMs: 30_000 } }, undefined, 0, 1],
+    ["disabled option", { signals: { staleTimeMs: 30_000 } }, { cache: { staleTimeMs: 0 } }, 1, 1],
+    ["no option", {}, undefined, 1, 1],
+  ] as const)("honors the %s for a relation signal", async (_name, config, options, firstReturnRequests, expiredReturnRequests) => {
     const relation = createClient(config).table("note").relation("tags");
     const list = relation.signal("note:a", {}, options);
     await visit(list);
-    expect((await comeBack(list)).requests).toBe(0);
+    expect((await comeBack(list)).requests).toBe(firstReturnRequests);
     await vi.advanceTimersByTimeAsync(31_000);
-    expect((await comeBack(list)).requests).toBe(requests);
+    expect((await comeBack(list)).requests).toBe(expiredReturnRequests);
+  });
+
+  describe.each([
+    ["with no stale time", undefined, 1],
+    ["with a stale time", fresh, 0],
+  ] as const)("a relation query looked up in two ways %s", (_name, options, requests) => {
+    const viaTable = (client: any) => client.table("note").signal({ relation: "tags", id: "note:a" }, options);
+    const viaRelation = (client: any) => client.table("note").relation("tags").signal("note:a", {}, options);
+
+    it.each([
+      ["the table first", viaTable, viaRelation],
+      ["the relation first", viaRelation, viaTable],
+    ])("returns alike with %s", async (_order, first, second) => {
+      const client = createClient();
+      const list = first(client);
+      await visit(list);
+      expect(second(client)).toBe(list);
+      expect((await comeBack(list)).requests).toBe(requests);
+    });
   });
 
   it.each([
@@ -211,6 +231,8 @@ describe("local writes while no one subscribes", () => {
     ["a write to an unrelated resource", (c) => c.table("other").mutate(insert())],
     ["a silent write", (c) => c.table("note").mutate(insert({ silent: true }))],
     ["a transaction", (c) => c.transact({ steps: [{ mutation: { resource: "note", version: 1, ...insert() } }] })],
+    ["publicLinks.create", (c) => c.publicLinks.create({ resource: "note", scope: "resource", level: "viewer" })],
+    ["publicLinks.revoke", (c) => c.publicLinks.revoke({ id: "test-link" })],
     ["sync.seed", (c) => c.sync.seed({})],
     ["sync.push", (c) => c.sync.push({ mutations: [] })],
     ["a failed sync.cloneUp", (c) => c.sync.cloneUp().catch(() => {})],
@@ -345,6 +367,30 @@ describe("local writes while no one subscribes", () => {
       finishMutation();
       await write;
     }
+  });
+
+  it("a write still running through a switch in the same namespace causes one once it settles", async () => {
+    const client = createClient();
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    let commit!: () => void;
+    vi.mocked(DefaultHttpTransport.prototype.mutation).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        commit = () => resolve({ ok: true, result: { ok: true, affectedIds: [], errors: [] } } as any);
+      }),
+    );
+    const write = client.table("note").mutate(insert()).catch(() => {});
+    await settle();
+    const switching = client.switchContext({ clientId: "test-client-2" });
+    await settle();
+    // The new context has read, before the write is stored.
+    expect(queried.splice(0)).toEqual(["note"]);
+    expect((await comeBack(list)).requests).toBe(1);
+
+    commit();
+    await Promise.all([write, switching]);
+    expect((await comeBack(list)).requests).toBe(1);
+    expect((await comeBack(list)).requests).toBe(0);
   });
 
   it("queues a return read when the read in flight predates a silent write", async () => {
