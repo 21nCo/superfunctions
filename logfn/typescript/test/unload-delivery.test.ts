@@ -229,17 +229,120 @@ describe("memory queue of a hidden or closing page", () => {
         replies[index].resolve(unavailable);
         await settle();
       }
-      // Only the ordinary request held "b", so that one is lost as on any visible page.
-      expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 1 });
-      expect(onDrop.mock.calls).toEqual([[1, "delivery_failed"]]);
-
-      await vi.advanceTimersByTimeAsync(INTERVAL_MS);
-      expect(seen()[2]).toEqual(["a", true]);
+      // Both are queued again, which fills a batch.
+      expect(seen().slice(2)).toEqual([["ab", false]]);
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 2, sent: 0, dropped: 0, failedBatches: 0 });
       replies[2].resolve(ok);
       await settle();
-      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 1 });
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 0 });
+      expect(onDrop).not.toHaveBeenCalled();
     }
   );
+
+  it("keeps an event under way that does not fit when its request fails after the page is visible again", async () => {
+    const first = openFetch();
+    const second = openFetch();
+    const onDrop = vi.fn();
+    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
+    const { sink } = hooked(second.fetch, { batch: 1, onDrop });
+    sink([eventOf("b", 30_000)]);
+    hide();
+    show();
+    expect(second.seen()).toEqual([["b", false]]);
+    second.replies[0].resolve(unavailable);
+    await settle();
+    expect(second.seen()).toEqual([["b", false], ["b", false]]);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 0, dropped: 0, failedBatches: 0 });
+    // Kept once per handover: on a page that stays visible the usual rule applies.
+    second.replies[1].resolve(unavailable);
+    await settle();
+    expect(second.requests).toHaveLength(2);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 0, dropped: 1, failedBatches: 1 });
+    expect(onDrop.mock.calls).toEqual([[1, "delivery_failed"]]);
+  });
+
+  // openFetch() ignores the abort signal, so a timed-out request can still be answered.
+  it.each<[string, HttpSinkResponse, object, unknown[]]>([
+    ["confirms the event", ok, { sent: 1, dropped: 0, failedBatches: 0 }, []],
+    ["fails", unavailable, { sent: 0, dropped: 1, failedBatches: 1 }, [[1, "delivery_failed"]]],
+  ])("counts no drop while a timed-out handover is open, and its late answer %s", async (_name, answer, counts, drops) => {
+    const { fetch, replies, seen } = openFetch();
+    const onDrop = vi.fn();
+    const onError = vi.fn();
+    const { sink } = hooked(fetch, { onDrop, onError });
+    sink([event("a")]);
+    hide();
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+    show();
+    expect(seen()).toEqual([["a", true], ["a", true]]);
+    replies[1].resolve(unavailable);
+    await settle();
+    // flush() does not wait for a request that may never settle.
+    await sink.flush();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 0, dropped: 0, failedBatches: 0 });
+    expect(onDrop).not.toHaveBeenCalled();
+
+    replies[0].resolve(answer);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, ...counts });
+    expect(onDrop.mock.calls).toEqual(drops);
+    expect(onError).toHaveBeenCalledTimes(drops.length);
+    await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
+    expect(seen()).toHaveLength(2);
+  });
+
+  it("does not send a queued event again once its timed-out handover confirms it", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const { sink } = hooked(fetch, { maxQueue: 1 });
+    sink([event("a")]);
+    hide();
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+    replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+    show();
+    await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
+    expect(seen()).toHaveLength(1);
+  });
+
+  it("does not count an event pushed out of a full queue while its timed-out handover is open", async () => {
+    const { fetch, replies } = openFetch();
+    const onDrop = vi.fn();
+    const { sink } = hooked(fetch, { maxQueue: 1, onDrop });
+    sink([event("a")]);
+    hide();
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+    sink([event("b")]);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 1, dropped: 0 });
+    replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 1, dropped: 0 });
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("stays queued when options.fetch cannot be read at the handover, and the limit is free again", async () => {
+    const { fetch, replies, seen } = openFetch();
+    let broken = true;
+    const sink = lib.sinkHttp({
+      url: URL,
+      onError: () => {},
+      get fetch() {
+        if (broken) throw new Error("not ready");
+        return fetch;
+      },
+    });
+    sink([eventOf("a", LIMIT)]);
+    hide();
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+    broken = false;
+    const flushed = sink.flush();
+    expect(seen()).toEqual([["a", true]]);
+    replies[0].resolve(ok);
+    await flushed;
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+  });
 
   it("leaves what does not fit to the usual delivery when a visible page is about to unload", async () => {
     const first = openFetch();
@@ -323,12 +426,17 @@ describe("memory queue of a hidden or closing page", () => {
   );
 
   it("drops only what no open request holds when a batch fails on a page that stays visible", async () => {
-    const { fetch, replies } = openFetch();
+    const { fetch, replies, seen } = openFetch();
     const onDrop = vi.fn();
     const sink = http(fetch, { batch: 2, onDrop });
     sink([event("a"), eventOf("b", LIMIT + 1)]);
     unload();
     replies[0].resolve(unavailable);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    // "b" was under way at the handover, so it gets one more request.
+    expect(seen()).toEqual([["ab", false], ["a", true], ["b", false]]);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 2, sent: 0, dropped: 0, failedBatches: 0 });
+    replies[2].resolve(unavailable);
     await settle();
     expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 0, dropped: 1, failedBatches: 1 });
     replies[1].resolve(ok);
