@@ -28,7 +28,7 @@ import type {
   OrderBy,
 } from '../../adapter/types.js';
 import { exactTextSql } from '../exact-text-sql.js';
-import { icontainsSql } from '../icontains-sql.js';
+import { escapedLikeSql, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { ICONTAINS, MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { assertNoWhereGroups, listWhereClauses } from '../../adapter/where-groups.js';
@@ -58,14 +58,6 @@ export interface KyselyAdapterConfig {
   schemaVersionsTable?: string; // optional table name for schema versions
   namespace?: any;
   debug?: boolean;
-}
-
-/**
- * Escape SQL LIKE wildcards to prevent SQL injection
- * Escapes % and _ characters that have special meaning in LIKE patterns
- */
-function escapeLikeWildcards(value: string): string {
-  return value.replace(/[%_]/g, '\\$&');
 }
 
 /**
@@ -110,11 +102,11 @@ function buildClauseExpression(eb: any, clause: WhereClause, dialect: KyselyDial
     case 'not_in':
       return eb(field, 'not in', Array.isArray(value) ? value : [value]);
     case 'contains':
-      return eb(field, 'like', `%${escapeLikeWildcards(String(value))}%`);
+      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `%${escapeLikeWildcards(String(value))}%`);
     case 'starts_with':
-      return eb(field, 'like', `${escapeLikeWildcards(String(value))}%`);
+      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `${escapeLikeWildcards(String(value))}%`);
     case 'ends_with':
-      return eb(field, 'like', `%${escapeLikeWildcards(String(value))}`);
+      return escapedLikeSql(getKyselySql(), textColumn(eb, field, dialect, table), `%${escapeLikeWildcards(String(value))}`);
     case 'icontains':
       return icontainsSql(getKyselySql(), dialect, textColumn(eb, field, dialect, table), value);
     case 'json_array_contains_any': {
