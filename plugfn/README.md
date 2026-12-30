@@ -70,7 +70,7 @@ plug.providers.register(notionProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-Point `superfunctions generate-schema` at the module that exports `plugApp`. The declaration exposes the table schema without a database or credentials. The one-step `plugFn(options)` API still works and is deprecated. Pass the same options to `plugApp.createServer(options)` to migrate.
+Point `superfunctions generate-schema` at the module that exports `plugApp`. The declaration exposes the table schema without a database or credentials. The one-step `plugFn(options)` API still works and is deprecated. Pass the same options to `plugApp.createServer(options)` to migrate. If you create migrations with `superfunctions generate-migration`, keep the `plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 Python examples exist, but the Python runtime is still experimental and does not yet match the TypeScript provider surface. Use the matrix below before treating any Python provider as adoption-ready.
 

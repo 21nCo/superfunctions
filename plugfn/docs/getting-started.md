@@ -71,7 +71,8 @@ to generate the tables. The declaration loads without a database, network, or se
 after provisioning its tables and await `plug.ready` before serving requests.
 
 Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to
-`plugApp.createServer(options)`.
+`plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the
+`plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 ## Shared persistence and HTTP adapters
 

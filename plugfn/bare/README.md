@@ -76,7 +76,8 @@ For PlugFn CLI runtime commands, export the configured server as `plug` or as th
 separate runtime config. Select it with `--config <path> --trust-config` when you trust its code.
 
 The one-step `plugFn(options)` API still works and is deprecated. To migrate, pass its options to
-`plugApp.createServer(options)`.
+`plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the
+`plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 ## Mounting routes
 

@@ -25,7 +25,7 @@ The server must authenticate every request and enforce ownership. A browser help
 > Scaffold a project, add providers and diagnose a running setup.
 
 
-`@plugfn/cli` supplies project initialization, provider scaffolding, and runtime diagnostics. Runtime commands discover only `plugfn.config.json` and can read explicitly selected JSON as data. For commands that need runtime methods, select a trusted config module with `--config ./plugfn.config.ts --trust-config`. The flag allows the selected module to run code, including in scripts and CI. See the [CLI source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/README.md) for commands and examples.
+`@plugfn/cli` supplies project initialization, provider scaffolding, and runtime diagnostics. Runtime commands discover only `plugfn.config.json` and can read explicitly selected JSON as data. For commands that need runtime methods, export your configured server as `plug` from a module of your own and select it with `--config ./plugfn.runtime.ts --trust-config`. The `plugfn.config.ts` that `init` writes exports the declaration and a `createPlug` factory, not a server. The flag allows the selected module to run code, including in scripts and CI. See the [CLI source guide](https://github.com/21nCo/superfunctions/blob/dev/plugfn/cli/README.md) for commands and examples.
 
 `@plugfn/admin`, an admin adapter for managing connections from an operator console, is not published
 on npm yet.
@@ -177,7 +177,7 @@ export async function createIntegrationApp(
 
 Provision PlugFn's tables with the host migration system before calling this factory. Then call `app.listen(...)` or mount the returned app in your existing Express server. `plug.ready` rejects if persisted workflow triggers cannot be restored.
 
-Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to `plugApp.createServer(options)`.
+Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to `plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the `plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 Set `GITHUB_WEBHOOK_SECRET` to the GitHub App's configured webhook secret and point the App's webhook URL at `/api/plugfn/webhooks/github`. Enable the webhook, grant the App read access to repository contents, and subscribe to the Push event. The installation resolver reads the server-owned registry for that App. Return one active match with its `tenantId`, `connectionId`, and a registry-owned `revoked` signal, or an empty array for an unknown installation. Reuse that signal while the binding stays active and abort it when the binding changes or is revoked. Use the same registry when authorizing workflow creation.
 

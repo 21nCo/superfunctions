@@ -82,7 +82,7 @@ export async function createIntegrationApp(
 
 Provision PlugFn's tables with the host migration system before calling this factory. Then call `app.listen(...)` or mount the returned app in your existing Express server. `plug.ready` rejects if persisted workflow triggers cannot be restored.
 
-Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to `plugApp.createServer(options)`.
+Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to `plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the `plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 Set `GITHUB_WEBHOOK_SECRET` to the GitHub App's configured webhook secret and point the App's webhook URL at `/api/plugfn/webhooks/github`. Enable the webhook, grant the App read access to repository contents, and subscribe to the Push event. The installation resolver reads the server-owned registry for that App. Return one active match with its `tenantId`, `connectionId`, and a registry-owned `revoked` signal, or an empty array for an unknown installation. Reuse that signal while the binding stays active and abort it when the binding changes or is revoked. Use the same registry when authorizing workflow creation.
 

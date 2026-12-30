@@ -1,4 +1,4 @@
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 export async function initCommand(options: { directory: string }) {
@@ -61,6 +61,9 @@ export function createPlug(options: Pick<PlugFnConfig, 'database' | 'auth'>) {
     console.log(`✓ Created plugfn.config.ts`);
   }
 
+  // A config from before `createPlug` stays as it is, and the example cannot import from it.
+  const hasCreatePlug = /export (?:async function|function|const) createPlug\b/.test(readFileSync(configPath, 'utf8'));
+
   // Create .env.example
   const envPath = join(directory, '.env.example');
   if (!existsSync(envPath)) {
@@ -84,7 +87,9 @@ ENCRYPTION_KEY=replace-with-a-32-byte-hex-key
 
   // Create example file
   const examplePath = join(directory, 'src/example.ts');
-  if (!existsSync(examplePath)) {
+  if (!hasCreatePlug) {
+    console.log('- Skipped src/example.ts: plugfn.config.ts does not export createPlug');
+  } else if (!existsSync(examplePath)) {
     writeFileSync(
       examplePath,
       `import { createPlug } from '../plugfn.config.js';
@@ -127,7 +132,11 @@ export function createExample(options: Parameters<typeof createPlug>[0]) {
   console.log('\n✅ PlugFn project initialized!');
   console.log('\nNext steps:');
   console.log('  1. Copy .env.example to .env and add your credentials');
-  console.log('  2. Configure your database and auth in plugfn.config.ts');
+  console.log(
+    hasCreatePlug
+      ? '  2. Call createPlug() from plugfn.config.ts in your server with your database and auth'
+      : '  2. Configure your database and auth in plugfn.config.ts'
+  );
   console.log('  3. Register providers and start building!');
   console.log('\nDocumentation: https://docs.superfunctions.dev/plugfn');
 }
