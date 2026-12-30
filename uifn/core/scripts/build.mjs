@@ -34,13 +34,18 @@ function primitiveMetadata() {
   });
 }
 
+const MENU_ITEM_SELECT = { runtime: ['createMenuItemSelectHandlers'], types: ['MenuItemSelectEvent', 'MenuItemSelectHandlers'] };
+
 /** Helpers a primitive's own entry exports beside its runtime, for adapters that import only that entry. */
 const PRIMITIVE_ENTRY_EXTRAS = Object.freeze({
   button: { runtime: [], types: ['ButtonLinkProps'] },
+  'context-menu': MENU_ITEM_SELECT,
   field: { runtime: ['getFieldControlBinding', 'resolveFieldControlInputs'], types: ['FieldControlBinding', 'FieldControlInputs', 'ResolvedFieldControlInputs'] },
+  menu: MENU_ITEM_SELECT,
+  menubar: MENU_ITEM_SELECT,
 });
 
-// The runtime contains common helpers and overlay policy, separate from primitive implementations.
+// The runtime contains common helpers, overlay policy and the selection controller, separate from primitive implementations.
 // Leave star-exported algorithms in the bundle so esbuild can resolve and prune the algorithms barrel.
 const sharedRuntime = {
   errors: 'src/errors.ts',
@@ -54,6 +59,16 @@ const sharedRuntime = {
   service: 'src/internal/runtime/service.ts',
   'state-channel': 'src/internal/runtime/state-channel.ts',
   overlay: 'src/primitives/overlay.ts',
+  'static-contract': 'src/primitives/static-contract.ts',
+  'selection-control': 'src/primitives/selection-control.ts',
+};
+
+const sharedPublicEntries = {
+  errors: './primitive-runtime/errors.mjs',
+  controller: './primitive-runtime/controller.mjs',
+  environment: './primitive-runtime/environment.mjs',
+  parts: './primitive-runtime/parts.mjs',
+  'primitives/overlay': '../primitive-runtime/overlay.mjs',
 };
 
 function entrySource(names, specifier) {
@@ -165,6 +180,14 @@ export async function writePrimitiveEntries(destination = outputRoot) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, `${code}//# sourceMappingURL=${filename}.map\n`);
     writeFileSync(`${target}.map`, map);
+  }
+
+  // The public entries of these modules re-export them, so an app that uses both does not bundle them twice.
+  for (const [entry, specifier] of Object.entries(sharedPublicEntries)) {
+    const target = path.join(destination, `${entry}.mjs`);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, `export * from ${JSON.stringify(specifier)};\n`);
+    rmSync(`${target}.map`, { force: true });
   }
 
   // The independent CJS bundles retain tsup's original CommonJS export descriptors.

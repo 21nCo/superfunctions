@@ -1,3 +1,4 @@
+import { K } from '../aria/keys';
 import { createUIFnController, type UIFnController } from '../controller';
 import {
   createUIFnEnvironment,
@@ -564,7 +565,8 @@ export function createSwitchController(
   props: SwitchProps = {},
   env: UIFnEnvironment = {}
 ): SwitchController {
-  const machine = createSwitchRuntime(props);
+  const runtimeProps = { ...props };
+  const machine = createSwitchRuntime(runtimeProps);
   const { ids } = createControllerIds('Switch', 'switch', ['root', 'control', 'thumb', 'label', 'hidden-input'] as const, env);
   const parts: SwitchControllerParts = {
     root: staticPart(
@@ -602,7 +604,15 @@ export function createSwitchController(
           disabled: state.disabled,
           on: {
             click: () => machine.actions.toggle(),
-            keydown: (event) => machine.actions.handleKeyDown(keyFromEvent(event?.key)),
+            keydown: (event) => {
+              const key = keyFromEvent(event?.key);
+              if (key !== K.SPACE || event?.defaultPrevented) return;
+              const target = event?.currentTarget;
+              // Buttons already turn Space into a click.
+              if (typeof target === 'object' && target && 'tagName' in target && target.tagName === 'BUTTON') return;
+              event?.preventDefault?.();
+              machine.actions.handleKeyDown(key);
+            },
           },
         };
       },
@@ -648,6 +658,8 @@ export function createSwitchController(
           state: checkedState(machine.getState().checked),
         },
         on: {
+          // Cancelling the click of a read-only switch makes the browser put the earlier choice back.
+          click: (event) => { if (runtimeProps.readOnly) event?.preventDefault?.(); },
           change: () => machine.actions.toggle(),
         },
       }),
@@ -657,6 +669,7 @@ export function createSwitchController(
 
   return createControllerFromRuntime(machine, parts, (inputs) => {
     const checked = inputs.checked as SwitchProps['checked'];
+    if ('readOnly' in inputs) runtimeProps.readOnly = inputs.readOnly as SwitchProps['readOnly'];
     if (checked !== undefined) machine.actions.syncChecked(checked);
   });
 }

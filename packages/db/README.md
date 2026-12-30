@@ -231,12 +231,13 @@ const books = await adapter.findMany({
 - SQLite's `LIKE` reads stored text only up to a NUL character, so a match after
   one is not found.
 - `icontains` often matches several rows. On the SQL adapters, `update` and `delete`
-  change every matching row, as they do for every operator; memory changes only the
-  first. To change one row, filter on a field that identifies it, such as its ID.
-- On MySQL, `update` reads the row back with the same filter, as it does for every
-  operator. If it changes the searched field so that the filter no longer matches,
-  the write succeeds but the call can throw `NotFoundError` or return another
-  matching row. Filter on a field the update does not change.
+  with a flat list change every matching row, as they do for every operator; memory
+  changes only the first. To change one row, filter on a field that identifies it,
+  such as its ID.
+- On MySQL, `update` with a flat list reads the row back with the same filter, as it
+  does for every operator. If it changes the searched field so that the filter no
+  longer matches, the write succeeds but the call can throw `NotFoundError` or return
+  another matching row. Filter on a field the update does not change.
 - A value that is not a string, or that has a NUL character or an unpaired
   surrogate, is rejected with `SchemaValidationError` before any query runs.
 - `upsert` and the transaction-only `deleteManyReturning` reject the operator
@@ -335,14 +336,38 @@ const tasks = await adapter.findMany({
   most 256 clauses. An empty group counts as one clause. Beyond either limit the
   adapter throws `WhereGroupLimitError` before any read or write. Flat lists
   have no limit.
-- `update` and `delete` refuse a tree without clauses that selects every row, as
-  they refuse an empty list.
+- On Cloudflare D1, Drizzle reports `whereGroups: false` and throws
+  `OperationNotSupportedError` for any filter containing a group before sending
+  a query. Flat filters work as before.
+- `update` and `delete` refuse a tree without clauses that selects every row, such
+  as an empty `and` group, before any read or write. The error is
+  `OperationNotSupportedError` from an adapter that refuses groups there, or the
+  plain "requires a non-empty where clause" `Error` that an empty list gets, from
+  an adapter that accepts them or from the row-level namespace wrapper.
+- Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
+  PostgreSQL, SQLite and MySQL. A grouped single-row `update` throws
+  `OperationNotSupportedError` before running any SQL on all three.
+- With Drizzle on MySQL, a grouped single-row `delete` removes at most one row
+  in a single statement. On PostgreSQL and SQLite it throws
+  `OperationNotSupportedError` before running any SQL.
+- In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
+  around it leaves out that row. The memory adapter decides it as true or false:
+  `NOT (b = 1)` returns a row whose `b` is `NULL`, and `NOT (b <> 1)` leaves it out.
+  Without `not`, `ne` with a value and `not_in` with a list of values also leave out
+  a row whose field is `NULL` in SQL, while the memory adapter returns it; flat
+  clauses already behave this way, and groups do not change it.
+  Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
+  `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
+  `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
+  On MySQL, `not` around `icontains` leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.whereGroups === true` before using
-groups. Only the memory adapter supports them; Drizzle, Kysely and Prisma throw
-`OperationNotSupportedError`. A custom adapter that handles only flat lists can
+groups. The memory adapter and Drizzle on PostgreSQL, SQLite and MySQL support
+them. Kysely, Prisma and Drizzle on D1 throw `OperationNotSupportedError`.
+With Drizzle, `upsert` and `deleteManyReturning`
+still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
 

@@ -400,7 +400,7 @@ test('every catalog prop compiles to what the published component declares and r
     'alert-dialog.initialFocus', 'alert-dialog.restoreFocus', 'autocomplete.filter', 'clipboard.timeout', 'clipboard.value',
     'date-picker.unavailable', 'dialog.initialFocus', 'dialog.restoreFocus', 'file-upload.defaultFiles', 'file-upload.files',
     'meter.formatValue', 'password-input.visible', 'pin-input.otp', 'progress.formatValue', 'progress.indeterminate',
-    'switch.readOnly', 'tags-input.allowDuplicates', 'tags-input.max', 'toast.onAnnounce', 'toast.onDismiss', 'toast.onRemove',
+    'tags-input.allowDuplicates', 'tags-input.max', 'toast.onAnnounce', 'toast.onDismiss', 'toast.onRemove',
   ]);
 
   // A prop the component gains later makes its @ts-expect-error unused, which is an error too.

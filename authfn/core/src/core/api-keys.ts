@@ -23,7 +23,8 @@ import {
 } from './api-key-rate-limits.js';
 import { isNotFoundError, updateRowOutcome } from './conditional-update.js';
 import {
-  indexAuthFnCredentialPlacement,
+  awaitAuthFnPlacementDeadline,
+  indexAuthFnCredentialPlacements,
   retireAuthFnCredentialPlacements,
   selectAuthFnCredentialPlacement,
   storedApiKey,
@@ -416,9 +417,9 @@ async function issueApiKey(
   };
 
   const placement = selectAuthFnCredentialPlacement(config, options?.credentialPlacement);
-  if (placement) {
-    await indexAuthFnCredentialPlacement(placement, storedApiKey(record));
-  }
+  if (placement && record.expiresAt) assertFutureExpiry(record.expiresAt, now);
+  const retire = placement ? await indexAuthFnCredentialPlacements(placement, [storedApiKey(record)]) : undefined;
+  let inserted = false;
   try {
     rotation?.assertStorable();
     await keepRowOutOfErrors(() => config.database.create<AuthFnApiKeyRecord>({
@@ -426,13 +427,30 @@ async function issueApiKey(
       data: record,
       namespace: namespace(config)
     }));
+    inserted = true;
+    if (placement && userId !== null) {
+      // Only a confirmed missing owner invalidates an inserted key.
+      const owner = await findUserById(config, userId).catch(() => undefined);
+      if (owner === null) throw new AuthFnNotFoundError('API key owner not found');
+    }
   } catch (error) {
-    // The secret is never returned, so the key is unusable either way; the
-    // retired entry keeps it from routing. The storage error is what is
-    // reported, without waiting past the retirement deadline for the index.
-    if (placement) {
-      await retireAuthFnCredentialPlacements(placement, [storedApiKey(record)], options?.now ?? now)
-        .catch(() => undefined);
+    try {
+      // Leave an orphan discoverable by backfill until retirement is confirmed.
+      const retired = retire
+        ? await awaitAuthFnPlacementDeadline(retire()).then(() => true, () => false)
+        : true;
+      if (inserted && retired) {
+        await keepRowOutOfErrors(() => config.database.deleteMany({
+          model: 'api_keys',
+          where: [
+            { field: 'id', operator: 'eq', value: record.id },
+            { field: 'secretHash', operator: 'eq', value: record.secretHash }
+          ],
+          namespace: namespace(config)
+        }), 'The API key could not be deleted');
+      }
+    } catch {
+      // Preserve the issuance error if compensation fails too.
     }
     throw error;
   }

@@ -27,6 +27,37 @@ export type QuerySignalInternalOptions = {
   value?: "records" | "count";
 };
 
+type QuerySignal<T> = DatafnSignal<T> & {
+  followTimezones(): boolean;
+};
+
+/**
+ * The writes made through one client, shared by the raw clients it switches
+ * between: a write may still be running when a switch replaces its own. Their
+ * events may come later, as for a debounced write, or never, as for a silent
+ * one, so signals ask here. A failed write may still have been applied.
+ */
+export class SignalWrites {
+  private running = 0;
+  /** How many have ended. A read keeps this from its start for changedSince(). */
+  settled = 0;
+
+  async during<T>(write: () => Promise<T>): Promise<T> {
+    this.running++;
+    try {
+      return await write();
+    } finally {
+      this.running--;
+      this.settled++;
+    }
+  }
+
+  /** Whether a write is running, or ended after a read that began at `settled`. */
+  changedSince(settled: number): boolean {
+    return this.running > 0 || this.settled !== settled;
+  }
+}
+
 /**
  * Refreshes caused by changes are coalesced: every change inside one window
  * (an animation frame in a browser, about 16 ms elsewhere) re-runs a signal's
@@ -82,12 +113,11 @@ export type SignalTimezones = {
   keyOf(queries: readonly unknown[], fromStorage: boolean, alsoUnfinished: boolean): string | undefined;
   /** Whether a query waits for the recorded timezone changes before it is sent to the server. */
   waitsForChanges(query: unknown): boolean;
+  /** Whether the groups of a query can change without notice, so a result is never fresh. */
+  mayRegroup(query: unknown): boolean;
   /** Lets the client find the signals whose timezones have changed. */
   follow(): void;
 };
-
-/** A query signal as its registry sees it. */
-type FollowingSignal = DatafnSignal<any> & { followTimezones(): boolean };
 
 function toDatafnError(error: any): DatafnError {
   return {
@@ -101,7 +131,7 @@ function toDatafnError(error: any): DatafnError {
  * Signal registry for caching signals by dfqlKey
  */
 export class SignalRegistry {
-  private signals = new Map<string, FollowingSignal>();
+  private signals = new Map<string, QuerySignal<any>>();
   private client: any;
   private eventBus: EventBus;
   private schema: DatafnSchema;
@@ -121,6 +151,7 @@ export class SignalRegistry {
    *   query the plugins produced.
    * @param timezones The timezones of the dates in a query. Without it, a
    *   signal keeps its value when they change.
+   * @param writes The writes that end the freshness of a result.
    */
   constructor(
     client: any,
@@ -131,6 +162,7 @@ export class SignalRegistry {
     clientLifetime?: AbortSignal,
     canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
     private timezones?: SignalTimezones,
+    private writes = new SignalWrites(),
   ) {
     this.client = client;
     this.eventBus = eventBus;
@@ -151,9 +183,8 @@ export class SignalRegistry {
       : dfqlKey(fullQuery);
 
     // Return cached signal if exists
-    if (this.signals.has(key)) {
-      return this.signals.get(key) as DatafnSignal<T>;
-    }
+    const cached = this.signals.get(key);
+    if (cached) return cached;
 
     // Create new signal. It keeps its own copy of the query, so every later
     // read asks for what its key names even if the caller changes the filters.
@@ -171,6 +202,7 @@ export class SignalRegistry {
       this.clientLifetime,
       this.canReadLocally,
       this.timezones,
+      this.writes,
     );
     this.signals.set(key, signal);
     return signal;
@@ -642,7 +674,8 @@ function createQuerySignal<T>(
   clientLifetime?: AbortSignal,
   canReadLocally?: (effectiveQuery: unknown) => Promise<boolean>,
   timezones?: SignalTimezones,
-): FollowingSignal {
+  writes = new SignalWrites(),
+): QuerySignal<T> {
   const countValue = internal?.value === "count";
   let currentValue: T | undefined;
   let currentCursor: string | null = null;
@@ -760,7 +793,7 @@ function createQuerySignal<T>(
     notifySubscribers();
   };
 
-  const fetchQuery = async (refresh = false): Promise<void> => {
+  const fetchQuery = async (refresh = false, coversScheduled = false): Promise<void> => {
     if (inFlight) {
       // Queue a refresh to happen after current fetch completes
       if (refresh) {
@@ -772,7 +805,13 @@ function createQuerySignal<T>(
     inFlight = true;
     isRefresh = refresh;
     queuedRefresh = false;
+    if (coversScheduled) {
+      pendingFullRefresh = false;
+      pendingRecordIds.clear();
+    }
     staleWhileIdle = false;
+    changedSinceRead = false;
+    writesAtRead = writes.settled;
     // A full read supersedes any per-record re-read still running, the only
     // kind that can be here: that one need not wait to be sent again.
     fullFetchSeq++;
@@ -785,7 +824,7 @@ function createQuerySignal<T>(
 
     try {
       const result = await runFullQuery();
-      if (result === READ_CANCELLED) {
+      if (result === READ_CANCELLED || outdated) {
         // The next subscriber reads again; one that just arrived is waiting.
         queuedRefresh = !disposed && !clientLifetime?.aborted && subscribers.size > 0;
         return;
@@ -809,6 +848,7 @@ function createQuerySignal<T>(
       ) as T;
       currentCursor = queryResult.nextCursor ?? null;
       currentError = null;
+      lastReadAt = Date.now();
 
       // Extract and cache record IDs from result (SIG-002)
       cachedIds = countValue ? null : extractRecordIds(currentValue);
@@ -954,6 +994,12 @@ function createQuerySignal<T>(
   // A write that could change the result arrived, or a read was cancelled,
   // while no one subscribed.
   let staleWhileIdle = false;
+  // When the last successful full read ended, and whether anything was written
+  // since it started; see isFresh(). Any resource counts: a hook here or on
+  // the server can make the query read one its own text does not name.
+  let lastReadAt: number | undefined;
+  let changedSinceRead = false;
+  let writesAtRead = writes.settled;
 
   const flushScheduled = () => {
     refreshTimerPending = false;
@@ -962,6 +1008,7 @@ function createQuerySignal<T>(
       pendingRecordIds.clear();
       return;
     }
+    if (!pendingFullRefresh && pendingRecordIds.size === 0) return;
     if (recordsInFlight) {
       // Keep what is pending and flush once the re-read settles.
       flushAfterRecords = true;
@@ -1093,6 +1140,15 @@ function createQuerySignal<T>(
       return;
     }
 
+    // Queued writes reach the server only now, or may have when the reply was
+    // lost, and a result read from the server before that lacks them.
+    if (
+      (event.type === "sync_applied" || event.type === "sync_failed") &&
+      (event as any).context?.phase === "push"
+    ) {
+      changedSinceRead = true;
+    }
+
     // Refresh after sync operations (clone/pull) that may have updated local storage
     if (event.type === "sync_applied") {
       const ctx = (event as any).context;
@@ -1118,6 +1174,13 @@ function createQuerySignal<T>(
         }
       }
       return;
+    }
+
+    // Another tab's writes and imports arrive only as events. A refused write
+    // counts too: it may have been applied all the same, as when the reply was
+    // lost. A full refresh that starts below clears this again.
+    if (event.type === "mutation_applied" || event.type === "mutation_rejected") {
+      changedSinceRead = true;
     }
 
     if (event.type === "mutation_applied" && event.resource) {
@@ -1254,7 +1317,7 @@ function createQuerySignal<T>(
   });
 
   const signal = {
-    subscribe(fn: (value: T) => void): () => void {
+    subscribe(fn: (value: T) => void, staleTimeMs = 0): () => void {
       subscribers.add(fn);
 
       // Lazy fetch on first subscribe
@@ -1266,9 +1329,11 @@ function createQuerySignal<T>(
         // A write arrived while no one subscribed: re-read once. Decided
         // before delivering, since the handler may subscribe others. Queues
         // behind a read already in flight, which may predate the write.
-        if (staleWhileIdle && !disposed) {
+        const returnNeedsRead = staleTimeMs > 0 &&
+          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(staleTimeMs);
+        if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
-          fetchQuery(true).catch(() => {});
+          signal.refresh(returnNeedsRead).catch(() => {});
         }
         // Immediately deliver current value to new subscriber
         fn(currentValue);
@@ -1307,8 +1372,26 @@ function createQuerySignal<T>(
       return currentCursor;
     },
 
-    refresh(): Promise<void> {
-      return fetchQuery(true);
+    /** With `coversScheduled`, the read also stands for the refreshes already scheduled. */
+    refresh(coversScheduled = false): Promise<void> {
+      return fetchQuery(true, coversScheduled);
+    },
+
+    /**
+     * Whether the last read succeeded less than `staleTimeMs` ago and nothing
+     * was written since; see LiveSignal.
+     */
+    isFresh(staleTimeMs: number): boolean {
+      if (disposed || lastReadAt === undefined || currentError !== null) return false;
+      if (staleWhileIdle || signal.hasReadInvalidation()) return false;
+      if (datedQueries.some((query) => timezones?.mayRegroup(query))) return false;
+      const age = Date.now() - lastReadAt;
+      // A clock set back says nothing about the age.
+      return age >= 0 && age < staleTimeMs;
+    },
+
+    hasReadInvalidation(): boolean {
+      return changedSinceRead || writes.changedSince(writesAtRead);
     },
 
     /** See timezoneKeyOf() in derived.ts. */
@@ -1368,5 +1451,5 @@ function createQuerySignal<T>(
       // Note: We keep currentValue intact so get() returns last cached value
     },
   };
-  return signal as FollowingSignal;
+  return signal;
 }

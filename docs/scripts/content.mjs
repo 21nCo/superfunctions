@@ -10,11 +10,20 @@ import { exportEntries, literalTargets } from "../../scripts/package-exports.mjs
 import docsConfig from "../docsfn.config.mjs";
 
 const read = (path) => readFile(join(repoRoot, path), "utf8");
-const packageKey = (name, registry) => `${registry}:${registry === "pypi" ? pythonKey(name) : name}`;
+export const packageKey = (name, registry) => `${registry}:${registry === "pypi" ? pythonKey(name) : name}`;
+const functionIndexPath = "functions/index.md";
+const functionIndexMarker = "<!-- functions -->";
+
+export function readOptionalText(path) {
+  return readFile(path, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+}
 
 /** What the public repository owns. CI validates this file, so it is only read here. */
-export async function readPublicOwners() {
-  const { paths, releases, python } = JSON.parse(await read("superfunctions.owners.json"));
+export async function readPublicOwners(root = repoRoot) {
+  const { paths, releases, python } = JSON.parse(await readFile(join(root, "superfunctions.owners.json"), "utf8"));
   return {
     paths: new Set(Object.keys(paths)),
     releases: new Set(Object.keys(releases)),
@@ -23,29 +32,53 @@ export async function readPublicOwners() {
 }
 
 /** The release packages the public repository publishes. */
-export async function readPublicReleases(owners) {
-  return JSON.parse(await read("release-packages.json")).filter(({ slug }) => owners.releases.has(slug));
+export async function readPublicReleases(owners, root = repoRoot) {
+  const releases = JSON.parse(await readFile(join(root, "release-packages.json"), "utf8"));
+  return releases.filter(({ slug }) => owners.releases.has(slug));
+}
+
+export async function readSharedPackageDirectories(root = repoRoot) {
+  const directories = await readdir(join(root, "packages"), { withFileTypes: true });
+  return directories.filter((entry) => entry.isDirectory()).map(({ name }) => name).sort();
+}
+
+export async function readSharedPythonName(root, directory) {
+  const file = join("packages", directory, "pyproject.toml");
+  const project = await readOptionalText(join(root, file));
+  if (project === null) return null;
+  // Load the CLI module in Node so Vite's config bundle does not inline its shebang.
+  const { pyprojectName } = await import(new URL("../../scripts/verify-owners.mjs", import.meta.url).href);
+  return pyprojectName(project, file);
+}
+
+// Shared manifests can have documentation before their registry releases are registered.
+export async function readSharedManifests(root = repoRoot) {
+  const directories = await readSharedPackageDirectories(root);
+  const packages = await Promise.all(directories.map(async (directory) => {
+    const path = `packages/${directory}`;
+    const manifest = await readOptionalText(join(root, path, "package.json"));
+    const pythonName = await readSharedPythonName(root, directory);
+    const entries = [];
+    if (manifest !== null) {
+      const { name } = JSON.parse(manifest);
+      if (typeof name !== "string" || !name.trim()) throw new Error(`Missing package name in ${path}/package.json`);
+      entries.push({ path, name, registry: "npm" });
+    }
+    if (pythonName !== null) entries.push({ path, name: pythonName, registry: "pypi" });
+    return entries;
+  }));
+  return packages.flat();
 }
 
 export async function readSharedPackages(owners, releases) {
-  // Load the CLI module in Node so Vite's config bundle does not inline its shebang.
-  const { pyprojectName } = await import(new URL("../../scripts/verify-owners.mjs", import.meta.url).href);
-  const directories = await readdir(join(repoRoot, "packages"), { withFileTypes: true });
+  const directories = await readSharedPackageDirectories();
   const byPath = new Map(releases.map((release) => [release.path, release.name]));
-  return Promise.all(directories.filter((entry) => entry.isDirectory()).map(({ name }) => name).sort().map(async (directory) => {
-    const path = `packages/${directory}`;
-    const npm = byPath.get(path);
+  return Promise.all(directories.map(async (directory) => {
+    const npm = byPath.get(`packages/${directory}`);
     if (npm) return { directory, name: npm, registry: "npm" };
 
-    const file = `${path}/pyproject.toml`;
-    const project = await read(file).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-      return null;
-    });
-    if (project !== null) {
-      const name = pyprojectName(project, file);
-      if (name && owners.python.has(pythonKey(name))) return { directory, name, registry: "pypi" };
-    }
+    const name = await readSharedPythonName(repoRoot, directory);
+    if (name && owners.python.has(pythonKey(name))) return { directory, name, registry: "pypi" };
     return { directory };
   }));
 }
@@ -93,10 +126,14 @@ export function publicFunctionSites(products, publicPaths) {
   );
 }
 
-export function assertFunctionCoverage(statuses, sites) {
-  const missing = sites.filter(([slug, product]) =>
-    !statuses.has(slug) && product.directoryVisibility !== "while-listed",
+export function missingFunctionRows(listed, sites) {
+  return sites.filter(([slug, product]) =>
+    !listed.has(slug) && product.directoryVisibility !== "while-listed",
   ).map(([slug]) => slug);
+}
+
+export function assertFunctionCoverage(statuses, sites) {
+  const missing = missingFunctionRows(statuses, sites);
   if (missing.length) {
     throw new Error(`Missing README function rows: ${missing.join(", ")}. Set directoryVisibility to "while-listed" before removing a function with live docs from the README.`);
   }
@@ -109,6 +146,10 @@ export function buildFunctionIndex(statuses, sites) {
   }));
 }
 
+export function hasFunctionDirectory(content) {
+  return content[functionIndexPath]?.includes(functionIndexMarker) ?? false;
+}
+
 function renderFunctionIndex(functions, content) {
   const sections = new Map();
   for (const item of functions) {
@@ -116,15 +157,15 @@ function renderFunctionIndex(functions, content) {
     const primer = ["md", "mdx"].some((extension) =>
       [item.slug, `${item.slug}/index`].some((page) => Object.hasOwn(content, `functions/${page}.${extension}`)));
     const docs = primer
-      ? `[Primer](/docs/functions/${item.slug}) · [Docs](${item.href})`
+      ? `[Primer](/docs/functions/${item.slug})<br>[Docs](${item.href})`
       : `[Docs](${item.href})`;
-    sections.get(item.group).push(`| ${item.name} | ${item.status} | ${item.description} | ${docs} |`);
+    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${docs} |`);
   }
   return [
     `Browse ${functions.length} functions with public documentation.`,
     ...Array.from(sections, ([group, rows]) => [
-      `## ${group}`, "", "| Function | Status | Description | Documentation |",
-      "| --- | --- | --- | --- |", ...rows,
+      `## ${group}`, "", "| Function | Description | Docs |",
+      "| --- | --- | --- |", ...rows,
     ].join("\n")),
   ].join("\n\n");
 }
@@ -187,24 +228,49 @@ function releaseLabel({ url, version, tag, prerelease, noLatest, placeholder }) 
   return version === null ? "Not published" : `[${version}](${url})`;
 }
 
-function packageRenderer({ releases, publicPython, readManifest, fetchRegistry }) {
+function findPackageSource(name, registry, { releases, publicPython, sharedManifests }) {
+  if (registry === "npm") {
+    const release = releases.find((entry) => entry.name === name);
+    if (release) return { path: release.path, registered: true };
+  } else if (registry === "pypi" && publicPython.has(pythonKey(name))) {
+    return { registered: true };
+  }
+
+  const key = packageKey(name, registry);
+  const shared = sharedManifests.find((entry) => packageKey(entry.name, entry.registry) === key);
+  if (shared) return { path: shared.path, registered: false };
+  if (registry === "npm") throw new Error(`Unknown workspace package ${name}`);
+  throw new Error(`Unknown package ${name} on ${registry}`);
+}
+
+export async function readNpmManifest(path, root = repoRoot) {
+  return JSON.parse(await readFile(join(root, path, "package.json"), "utf8"));
+}
+
+export async function resolvePackageSource(name, registry, { readManifest, ...sources }) {
+  const source = findPackageSource(name, registry, sources);
+  if (registry !== "npm") return source;
+
+  const manifest = await readManifest(source.path);
+  if (manifest?.name !== name) throw new Error(`Package manifest does not match ${name}`);
+  return { ...source, manifest };
+}
+
+function packageRenderer({ fetchRegistry, ...sources }) {
   const lookups = new Map();
   return function facts(name, registry) {
     const key = packageKey(name, registry);
     if (!lookups.has(key)) lookups.set(key, (async () => {
+      const { manifest, registered } = await resolvePackageSource(name, registry, sources);
       let exports = [];
-      if (registry === "npm") {
-        const release = releases.find((entry) => entry.name === name);
-        if (!release) throw new Error(`Unknown workspace package ${name}`);
-        const manifest = await readManifest(release.path);
-        if (manifest.name !== name) throw new Error(`Package manifest does not match ${name}`);
+      if (manifest) {
         exports = Object.entries(exportEntries(manifest.exports ?? manifest.main))
           .filter(([, target]) => literalTargets(target).length > 0)
           .map(([entry]) => entry === "." ? name : `${name}/${entry.slice(2)}`);
-      } else if (registry !== "pypi" || !publicPython.has(pythonKey(name))) {
-        throw new Error(`Unknown package ${name} on ${registry}`);
       }
-      return { exports, release: await registryRelease(registry, name, fetchRegistry) };
+      // Registry metadata is authoritative only for names registered to this repository.
+      const release = registered ? await registryRelease(registry, name, fetchRegistry) : { version: null };
+      return { exports, release };
     })());
     return lookups.get(key);
   };
@@ -221,30 +287,43 @@ async function renderPackageMap(sharedPackages, packagePages, publishedFacts) {
   return ["| Directory | Package | Registry | Release |", "| --- | --- | --- | --- |", ...rows].join("\n");
 }
 
-export async function renderDocsContent(content, { functions, sharedPackages = [], ...packages }) {
+export function readPackagePage(path, text) {
+  assertYamlFrontMatter(text, path);
+  const page = matter(text);
+  if (!Object.hasOwn(page.data, "package")) return null;
+  const { package: name, registry = "npm", ...frontmatter } = page.data;
+  if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
+    throw new Error(`Invalid package name in ${path}`);
+  }
+  if (registry !== "npm" && registry !== "pypi") throw new Error(`Invalid package registry in ${path}`);
+  if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
+  return { name, registry, frontmatter, body: page.content };
+}
+
+export async function renderDocsContent(content, {
+  functions, sharedPackages = [], sharedManifests, root = repoRoot,
+  readManifest = (path) => readNpmManifest(path, root), ...packages
+}) {
   const visible = new Set(functions.map(({ slug }) => slug));
-  const publishedFacts = packageRenderer(packages);
+  const publishedFacts = packageRenderer({
+    ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root),
+  });
   const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
     // A function's page, or everything in its folder.
     const primer = /^functions\/([^/]+)(?:\.mdx?$|\/)/.exec(path);
     if (primer && primer[1] !== "index" && !visible.has(primer[1])) return;
-    if (path === "functions/index.md") {
-      if (!text.includes("<!-- functions -->")) throw new Error("Function index must include its directory");
-      const index = text.replace("<!-- functions -->", () => renderFunctionIndex(functions, content));
+    if (path === functionIndexPath) {
+      if (!hasFunctionDirectory(content)) throw new Error("Function index must include its directory");
+      const index = text.replace(functionIndexMarker, () => renderFunctionIndex(functions, content));
       // The deploy check reads the pages before the README's descriptions are in them.
       const [term] = findInternalTerms(index, { site: "superfunctions" });
       if (term) throw new Error(`The function index carries internal text from README.md: "${term.match}" (${term.hint})`);
       return [path, index];
     }
     if (!/\.mdx?$/.test(path)) return [path, text];
-    assertYamlFrontMatter(text, path);
-    const page = matter(text);
-    if (!Object.hasOwn(page.data, "package")) return [path, text];
-    const { package: name, registry = "npm", ...frontmatter } = page.data;
-    if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
-      throw new Error(`Invalid package name in ${path}`);
-    }
-    if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
+    const page = readPackagePage(path, text);
+    if (!page) return [path, text];
+    const { name, registry, frontmatter } = page;
     const { exports, release } = await publishedFacts(name, registry);
     const label = releaseLabel(release);
     const body = [
@@ -255,7 +334,7 @@ export async function renderDocsContent(content, { functions, sharedPackages = [
     const link = buildRoute({
       collection: "docs", sourcePath: stripSourceExtension(path), frontmatter: data, config: docsConfig,
     }).path;
-    return [path, matter.stringify(page.content.replace("<!-- package-facts -->", () => body), data), {
+    return [path, matter.stringify(page.body.replace("<!-- package-facts -->", () => body), data), {
       key: packageKey(name, registry), link,
     }];
   }));
@@ -272,8 +351,8 @@ export async function renderDocsContent(content, { functions, sharedPackages = [
 
 export async function buildDocsContent(directory, watchFile = () => {}) {
   const owners = await readPublicOwners();
-  const [readme, releases, content] = await Promise.all([
-    read("README.md"), readPublicReleases(owners), readDocsContent(directory),
+  const [readme, releases, content, sharedManifests] = await Promise.all([
+    read("README.md"), readPublicReleases(owners), readDocsContent(directory), readSharedManifests(),
   ]);
   const statuses = readStatuses(readme);
   const sites = publicFunctionSites(docsProducts, owners.paths);
@@ -281,12 +360,13 @@ export async function buildDocsContent(directory, watchFile = () => {}) {
   return renderDocsContent(content, {
     functions: buildFunctionIndex(statuses, sites),
     sharedPackages: await readSharedPackages(owners, releases),
+    sharedManifests,
     releases,
     publicPython: owners.python,
     readManifest: async (path) => {
       const manifest = join(path, "package.json");
       watchFile(join(repoRoot, manifest));
-      return JSON.parse(await read(manifest));
+      return readNpmManifest(path);
     },
   });
 }

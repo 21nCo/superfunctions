@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import SelectHarness from './fixtures/SelectHarness.svelte';
 import ComboboxHarness from './fixtures/ComboboxHarness.svelte';
@@ -153,6 +153,32 @@ describe('composed Combobox', () => {
 });
 
 describe('composed Menu', () => {
+  it.each([
+    { custom: false },
+    { custom: true },
+    { custom: true, labelMode: 'image' },
+    { custom: true, labelMode: 'css-hidden' },
+    { custom: true, labelMode: 'reference' },
+  ] as const)('names a menu portaled into a shadow root (%j)', async (props) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' });
+    const { unmount } = render(MenuHarness, { container, ...props });
+    try {
+      await settle();
+      await fireEvent.click(screen.getByRole('button', { name: 'Actions' }));
+      await settle();
+      expect(within(container as unknown as HTMLElement).getByRole('menu', { name: 'Actions' })).toBeTruthy();
+      if ('labelMode' in props && props.labelMode === 'reference') {
+        screen.getByText('Actions').textContent = 'More actions';
+        await settle();
+        expect(within(container as unknown as HTMLElement).getByRole('menu', { name: 'More actions' })).toBeTruthy();
+      }
+    } finally {
+      unmount();
+      host.remove();
+    }
+  });
+
   it('calls onSelect for a clicked item and closes', async () => {
     const onSelect = vi.fn();
     render(MenuHarness, { onSelect });
@@ -292,6 +318,32 @@ describe('composed Tabs', () => {
 });
 
 describe('composed Tooltip', () => {
+  it.each([false, true])('describes the trigger in its own root after portalling (custom: %s)', async (custom) => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const container = host.attachShadow({ mode: 'open' });
+    const description = 'test-copy-target test-copy-format';
+    const props = { custom, description, container };
+    const { unmount, rerender } = render(TooltipHarness, { ...props, open: true });
+    try {
+      await settle();
+      const trigger = screen.getByRole('button', { name: 'Copy link' });
+      expect(trigger.hasAttribute('data-testid')).toBe(custom);
+      const id = container.querySelector('[role="tooltip"]')!.id;
+      expect(trigger.getAttribute('aria-describedby')).toBe(`${description} ${id}`);
+      expect(screen.getByRole('button', { description: 'Project link Plain text Copy project link' })).toBe(trigger);
+      await rerender({ ...props, open: true, text: 'Copy team link' });
+      await settle();
+      expect(screen.getByRole('button', { description: 'Project link Plain text Copy team link' })).toBe(trigger);
+      await rerender({ ...props, open: false });
+      await settle();
+      expect(trigger.getAttribute('aria-describedby')).toBe(description);
+      expect(document.getElementById(id)).toBeNull();
+    } finally {
+      unmount();
+      host.remove();
+    }
+  });
+
   it('describes its trigger with the tooltip content when open', async () => {
     render(TooltipHarness, { open: true });
     await settle();
