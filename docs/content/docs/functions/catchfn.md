@@ -1,9 +1,9 @@
 ---
 title: CatchFn
-description: Collect console, network, breadcrumb, error, and WebSocket evidence events in browsers and Node.js, with limited automatic redaction.
+description: Collect console, network, breadcrumb, and WebSocket evidence events in browsers and Node.js, and uncaught errors in browsers, with limited automatic redaction.
 ---
 
-CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Each collector uses a bounded ring buffer and needs no hosted backend or widget. Automatic redaction is limited: captured network and WebSocket URLs, captured network headers, error filenames, and `addNetwork` URLs have known credential fields redacted. `addNavigation`, `addConsole`, `addUser`, and `add` keep the URLs and text you pass, so remove credentials before recording them, and review evidence before sharing it. Check the [function directory](/docs/functions) for its release status.
+CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Uncaught errors and unhandled rejections are captured in browsers; in plain Node.js, `ErrorCollector` records nothing. Each collector uses a bounded ring buffer and needs no hosted backend or widget. Automatic redaction is limited: captured network and WebSocket URLs, captured network headers, error filenames, and `addNetwork` URLs have known credential fields redacted. `addNavigation`, `addConsole`, `addUser`, and `add` keep the URLs and text you pass, so remove credentials before recording them, and review evidence before sharing it. Check the [function directory](/docs/functions) for its release status.
 
 ## When to use it
 
