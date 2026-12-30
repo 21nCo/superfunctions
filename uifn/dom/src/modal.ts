@@ -1,4 +1,6 @@
 import { createUIFnError } from '@uifn/core/errors';
+import { once } from './once';
+import { composedParent, ownedPopups, popupState } from './popup-ownership';
 import type { UIFnDomRoot, UIFnDomScope } from './scope';
 
 export interface UIFnModalOptions {
@@ -37,9 +39,10 @@ interface ModalRecord {
 
 interface IsolationSnapshot {
   readonly ariaHidden: string | null;
-  readonly hadInertAttribute: boolean;
+  readonly inertAttribute: string | null;
   readonly inert: boolean;
   readonly pointerEvents: string;
+  readonly pointerPriority: string;
 }
 
 interface ScrollSnapshot {
@@ -60,15 +63,6 @@ interface ScrollSnapshot {
   readonly releaseViewport: () => void;
 }
 
-function once(callback: () => void): () => void {
-  let active = true;
-  return () => {
-    if (!active) return;
-    active = false;
-    callback();
-  };
-}
-
 function resolveContent(record: ModalRecord): HTMLElement | null {
   return typeof record.options.content === 'function'
     ? record.options.content()
@@ -80,9 +74,26 @@ function isolationContainer(root: UIFnDomRoot, document: Document): ParentNode &
   return root as ParentNode & Node;
 }
 
-function isProtected(element: Element, protectedElements: readonly Element[]): boolean {
-  return protectedElements.some((allowed) =>
-    element === allowed || element.contains(allowed) || allowed.contains(element));
+// Walk only the paths to the protected surfaces. Where paths meet, neither path
+// is background. A branch inside the dialog must not isolate its other controls.
+function background(container: ParentNode, surfaces: readonly Element[]): Set<Element> {
+  const protectedNodes = new Set<Node>(surfaces);
+  if (protectedNodes.has(container)) return new Set();
+  const parents = new Set<ParentNode>([container]);
+  for (const surface of surfaces) {
+    const ancestors: ParentNode[] = [];
+    let node = composedParent(surface);
+    while (node && !protectedNodes.has(node) && !parents.has(node)) {
+      ancestors.push(node);
+      node = composedParent(node);
+    }
+    if (node && parents.has(node)) ancestors.forEach((ancestor) => parents.add(ancestor));
+  }
+  const result = new Set<Element>();
+  for (const node of parents) {
+    for (const child of node.children) if (!protectedNodes.has(child) && !parents.has(child)) result.add(child);
+  }
+  return result;
 }
 
 function isIOS(window: Window): boolean {
@@ -95,11 +106,11 @@ function isElement(value: unknown): value is Element {
   return !!value && typeof value === 'object' && (value as Node).nodeType === 1;
 }
 
-function touchCanScroll(scope: UIFnDomScope, event: TouchEvent, protectedElements: readonly Element[]): boolean {
+function touchCanScroll(event: TouchEvent, protectedElements: readonly Element[]): boolean {
   const path = event.composedPath();
-  for (const target of path) {
+  const boundary = Math.max(-1, ...protectedElements.map((surface) => path.indexOf(surface)));
+  for (const target of path.slice(0, boundary + 1)) {
     if (!isElement(target)) continue;
-    if (!protectedElements.some((allowed) => allowed === target || allowed.contains(target))) continue;
     const element = target as HTMLElement;
     const style = element.ownerDocument.defaultView?.getComputedStyle(element);
     const overflowY = style?.overflowY ?? '';
@@ -141,15 +152,17 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
 
   const activeProtected = (record: ModalRecord): Element[] => {
     const content = resolveContent(record);
-    return [content, ...record.branches].filter((element): element is Element => !!element);
+    const surfaces = [content, ...record.branches].filter((element): element is Element => !!element);
+    return [...surfaces, ...ownedPopups(scope, surfaces)];
   };
 
   const restoreIsolationElement = (element: Element, snapshot: IsolationSnapshot) => {
     if (snapshot.ariaHidden === null) element.removeAttribute('aria-hidden');
     else element.setAttribute('aria-hidden', snapshot.ariaHidden);
     (element as HTMLElement & { inert: boolean }).inert = snapshot.inert;
-    if (!snapshot.hadInertAttribute) element.removeAttribute('inert');
-    (element as HTMLElement).style.pointerEvents = snapshot.pointerEvents;
+    if (snapshot.inertAttribute === null) element.removeAttribute('inert');
+    else element.setAttribute('inert', snapshot.inertAttribute);
+    (element as HTMLElement).style.setProperty('pointer-events', snapshot.pointerEvents, snapshot.pointerPriority);
   };
 
   const restoreIsolation = () => {
@@ -162,14 +175,14 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
     if (record.options.isolate === false) return;
     const protectedElements = activeProtected(record);
     const container = isolationContainer(scope.root, scope.document);
-    for (const child of Array.from(container.children)) {
-      if (isProtected(child, protectedElements)) continue;
+    for (const child of background(container, protectedElements)) {
       const html = child as HTMLElement;
       isolation.set(child, {
         ariaHidden: child.getAttribute('aria-hidden'),
-        hadInertAttribute: child.hasAttribute('inert'),
+        inertAttribute: child.getAttribute('inert'),
         inert: (html as HTMLElement & { inert: boolean }).inert ?? false,
         pointerEvents: html.style.pointerEvents,
+        pointerPriority: html.style.getPropertyPriority('pointer-events'),
       });
       child.setAttribute('aria-hidden', 'true');
       (html as HTMLElement & { inert: boolean }).inert = true;
@@ -246,7 +259,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         const current = top();
         if (!current) return;
         if (current.options.allowPinchZoom && event.touches.length > 1) return;
-        if (!touchCanScroll(scope, event, activeProtected(current))) event.preventDefault();
+        if (!touchCanScroll(event, activeProtected(current))) event.preventDefault();
       };
       scope.document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
       releaseTouch = scope.track('listener', () => {
@@ -306,6 +319,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         releaseResource: scope.track('modalLock', () => undefined, id),
         destroyed: false,
       };
+      popupState(scope).listeners.add(recompute);
       records.push(record);
       recompute();
       return {
@@ -333,6 +347,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
           record.branches.clear();
           const index = records.indexOf(record);
           if (index >= 0) records.splice(index, 1);
+          if (!records.length) popupState(scope).listeners.delete(recompute);
           record.releaseResource();
           recompute();
         },
@@ -345,6 +360,7 @@ export function createUIFnModalManager(scope: UIFnDomScope): UIFnModalManager {
         record.destroyed = true;
         record.releaseResource();
       }
+      popupState(scope).listeners.delete(recompute);
       records.length = 0;
       restoreIsolation();
       unlockScroll();

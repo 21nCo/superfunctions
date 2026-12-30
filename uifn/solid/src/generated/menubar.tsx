@@ -1,5 +1,5 @@
 import { createContext, type JSX } from 'solid-js';
-import { createMenubarController, type MenubarProps, type MenubarController } from '@uifn/core/primitives/menubar';
+import { createMenuItemSelectHandlers, createMenubarController, type MenubarProps, type MenubarController } from '@uifn/core/primitives/menubar';
 import { createUIFnRovingFocusAdapterBinding, uifnMenubarRovingTarget } from '@uifn/dom';
 import {
   createSolidPrimitiveInstanceId,
@@ -10,6 +10,7 @@ import {
   type SolidPrimitivePartProps,
   type SolidPrimitiveRootProps,
 } from '../internal/compound.jsx';
+import { useSolidItemSelect, type SolidItemSelectProps } from '../internal/item-select.js';
 
 const MenubarContext = createContext<SolidPrimitiveContextValue<MenubarProps>>();
 export const MenubarDefinition: SolidPrimitiveDefinition<MenubarProps> = {
@@ -17,9 +18,10 @@ export const MenubarDefinition: SolidPrimitiveDefinition<MenubarProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["value","defaultValue","loop","dir"],
+  inputNames: ["value","defaultValue","loop","dir","closeOnSelect"],
   context: MenubarContext,
   createController: createMenubarController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding(uifnMenubarRovingTarget)],
 };
 
@@ -91,8 +93,9 @@ function MenubarItemElement(props: JSX.IntrinsicElements['div']): JSX.Element {
   return <div {...props} />;
 }
 
-export type MenubarItemProps = SolidPrimitivePartProps<MenubarController['parts']['item'], 'div', true>;
+export type MenubarItemProps = SolidItemSelectProps<SolidPrimitivePartProps<MenubarController['parts']['item'], 'div', true>>;
 export function MenubarItem(props: MenubarItemProps): JSX.Element {
+  const partProps = useSolidItemSelect(MenubarContext, props);
   return (
     <SolidPrimitivePart
       definition={MenubarDefinition as never}
@@ -100,7 +103,7 @@ export function MenubarItem(props: MenubarItemProps): JSX.Element {
       element="div"
       renderElement={MenubarItemElement as never}
       many={true}
-      props={props as never}
+      props={partProps as never}
     />
   );
 }

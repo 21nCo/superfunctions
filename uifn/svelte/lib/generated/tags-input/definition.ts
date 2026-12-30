@@ -1,7 +1,8 @@
 import { createTagsInputController, type TagsInputProps } from '@uifn/core/primitives/tags-input';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 
-export const TagsInputDefinition: SveltePrimitiveDefinition<TagsInputProps> = {
+export const TagsInputDefinition: SvelteGeneratedDefinition<TagsInputProps> = {
   name: 'TagsInput',
   family: 'selection-collection',
   kind: 'interactive-controller',
@@ -9,4 +10,5 @@ export const TagsInputDefinition: SveltePrimitiveDefinition<TagsInputProps> = {
   inputNames: ["value","defaultValue","allowDuplicates","max","delimiter","name","disabled","readOnly","required"],
   contextKey: Symbol('uifn.TagsInput'),
   createController: createTagsInputController as never,
+  domMount: svelteDomMount,
 };

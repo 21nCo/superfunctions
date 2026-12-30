@@ -1,6 +1,7 @@
 import type { UIFnController } from '@uifn/core';
+import { mountPopup } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
-import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnDeferredPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
 import {
   createUIFnPositioner,
   type UIFnPlacement,
@@ -38,6 +39,8 @@ export interface UIFnPopupDomBindingOptions {
   readonly restoreFocus?: boolean;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
+  /** The environment whose default container applies; the platform scope's when it sets none. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
   /**
@@ -87,6 +90,7 @@ export function createUIFnPopupDomBinding(
   scope.assertAlive('create popup DOM binding');
   let destroyed = false;
   let open = false;
+  let releasePopup: () => void = () => undefined;
   let positioner: UIFnPositioner | null = null;
   let portal: UIFnPortalHandle | null = null;
   let cancelDeferredStart: () => void = () => undefined;
@@ -140,38 +144,46 @@ export function createUIFnPopupDomBinding(
     dismissOnEscape: options.closeOnEscape ?? true,
     onDismiss: () => options.setOpen(false),
   });
-  const portalNode = options.portalNode ?? floatingElement;
-  if (!options.portalDisabled && !options.portalManagedExternally) {
-    portal = createUIFnPortal(scope, {
-      id: `${options.id}-portal`,
-      node: portalNode,
-      target: options.portalTarget,
-      registerBranch(element) {
-        return layer.addBranch(element);
-      },
-    });
-  }
+  try {
+    const portalNode = options.portalNode ?? floatingElement;
+    if (!options.portalDisabled && !options.portalManagedExternally) {
+      portal = createUIFnDeferredPortal(scope, {
+        id: `${options.id}-portal`,
+        node: portalNode,
+        target: options.portalTarget,
+        environment: options.portalEnvironment,
+        registerBranch(element) {
+          return layer.addBranch(element);
+        },
+      });
+    }
 
-  if (reference() && floating()) {
-    positioner = createUIFnPositioner(scope, {
-      reference,
-      floating,
-      placement: options.placement ?? 'bottom-start',
-      strategy: options.strategy ?? 'fixed',
-      sideOffset: options.sideOffset ?? 6,
-      collisionPadding: options.collisionPadding ?? 8,
-      autoUpdate: true,
-      onUpdate(result) {
-        const node = floating();
-        if (!node) return;
-        node.dataset.side = result.placement.split('-')[0] ?? 'bottom';
-        node.dataset.align = result.placement.split('-')[1] ?? 'center';
-        if (options.matchReferenceWidth) {
-          const referenceWidth = reference()?.getBoundingClientRect().width ?? 0;
-          if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth);
-        }
-      },
-    });
+    if (reference() && floating()) {
+      positioner = createUIFnPositioner(scope, {
+        reference,
+        floating,
+        placement: options.placement ?? 'bottom-start',
+        strategy: options.strategy ?? 'fixed',
+        sideOffset: options.sideOffset ?? 6,
+        collisionPadding: options.collisionPadding ?? 8,
+        autoUpdate: true,
+        onUpdate(result) {
+          const node = floating();
+          if (!node) return;
+          node.dataset.side = result.placement.split('-')[0] ?? 'bottom';
+          node.dataset.align = result.placement.split('-')[1] ?? 'center';
+          if (options.matchReferenceWidth) {
+            const referenceWidth = reference()?.getBoundingClientRect().width ?? 0;
+            if (referenceWidth > 0) node.style.minInlineSize = stableWidth(referenceWidth);
+          }
+        },
+      });
+    }
+  } catch (error) {
+    positioner?.destroy();
+    portal?.destroy();
+    layer.destroy();
+    throw error;
   }
 
   const openResources = () => {
@@ -180,6 +192,7 @@ export function createUIFnPopupDomBinding(
     revealPending = true;
     cancelDeferredStart();
     const floatingNode = floating();
+    releasePopup = mountPopup(scope, trigger() ?? reference(), floatingNode);
     if (floatingNode) delete floatingNode.dataset.uifnPositioned;
     // Frameworks publish controller state before committing `hidden=false`.
     // Defer one task so Floating UI measures the visible, portalled surface.
@@ -229,10 +242,20 @@ export function createUIFnPopupDomBinding(
     ) {
       trigger()?.focus({ preventScroll: true });
     }
+    releasePopup();
   };
 
   const sync = () => {
     if (destroyed) return;
+    if (portal && !portal.mounted && !options.portalDisabled && typeof options.portalTarget === 'function') {
+      try {
+        portal.update({});
+      } catch (error) {
+        destroy();
+        throw error;
+      }
+      if (!portal.mounted) return;
+    }
     const nextOpen = options.getOpen(controller.getState());
     layer.update({
       enabled: nextOpen,
@@ -275,11 +298,7 @@ export function createUIFnPopupDomBinding(
   try {
     sync();
   } catch (error) {
-    unsubscribe();
-    releaseKeyDown();
-    positioner?.destroy();
-    portal?.destroy();
-    layer.destroy();
+    destroy();
     throw error;
   }
 
@@ -291,16 +310,17 @@ export function createUIFnPopupDomBinding(
       return destroyed;
     },
     update: sync,
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      cancelDeferredStart();
-      unsubscribe();
-      releaseKeyDown();
-      closeResources();
-      positioner?.destroy();
-      portal?.destroy();
-      layer.destroy();
-    },
+    destroy,
   };
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    unsubscribe();
+    releaseKeyDown();
+    closeResources();
+    positioner?.destroy();
+    portal?.destroy();
+    layer.destroy();
+  }
 }

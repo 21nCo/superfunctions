@@ -13,7 +13,17 @@ export * from './overlay';
 export * from './platform';
 export * from './pointer';
 export * from './popup';
-export * from './portal';
+export {
+  createUIFnPortal,
+  observeUIFnPortalContext,
+  readUIFnPortalContext,
+  resolveUIFnPortalTarget,
+  UIFN_PORTAL_CONTAINER_CAPABILITY,
+  type UIFnPortalEnvironment,
+  type UIFnPortalHandle,
+  type UIFnPortalOptions,
+  type UIFnPortalTarget,
+} from './portal';
 export * from './positioning';
 export * from './presence';
 export * from './scope';

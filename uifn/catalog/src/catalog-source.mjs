@@ -233,7 +233,7 @@ const primitiveDefinitions = [
   define('ContextMenu', {
     family: 'menu-navigation', requirements: ['PRIM-003'],
     anatomy: ['root:div', 'trigger:div', 'positioner:div', 'content:div', 'item:div:many', 'itemIndicator:span:many', 'separator:div:many', 'group:div:many', 'groupLabel:div:many', 'submenuTrigger:div:many', 'submenuContent:div:many'],
-    inputs: ['open:boolean', 'defaultOpen:boolean', 'dir:string', 'loop:boolean'], events: ['CONTEXT_OPEN', 'LONG_PRESS_OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'OPEN_SUBMENU'], states: ['closed', 'open', 'submenu-open'],
+    inputs: ['open:boolean', 'defaultOpen:boolean', 'dir:string', 'loop:boolean', 'closeOnSelect:boolean'], events: ['CONTEXT_OPEN', 'LONG_PRESS_OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'OPEN_SUBMENU'], states: ['closed', 'open', 'submenu-open'],
     controlledModel: controlled('open', 'defaultOpen', 'OPEN_CHANGE'), domServices: [D.root, D.layer, D.focus, D.position, D.portal],
   }),
   define('DateInput', {
@@ -316,12 +316,12 @@ const primitiveDefinitions = [
   }),
   define('Menu', {
     family: 'menu-navigation', requirements: ['PRIM-003'],
-    anatomy: ['root:div', 'trigger:button', 'positioner:div', 'content:div', 'item:div:many', 'itemIndicator:span:many', 'separator:div:many', 'group:div:many', 'groupLabel:div:many', 'submenuTrigger:div:many', 'submenuContent:div:many'], inputs: ['open:boolean', 'defaultOpen:boolean', 'orientation:string', 'loop:boolean', 'dir:string'], events: ['OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'OPEN_SUBMENU', 'CLOSE_SUBMENU'], states: ['closed', 'open', 'submenu-open'],
+    anatomy: ['root:div', 'trigger:button', 'positioner:div', 'content:div', 'item:div:many', 'itemIndicator:span:many', 'separator:div:many', 'group:div:many', 'groupLabel:div:many', 'submenuTrigger:div:many', 'submenuContent:div:many'], inputs: ['open:boolean', 'defaultOpen:boolean', 'orientation:string', 'loop:boolean', 'dir:string', 'closeOnSelect:boolean'], events: ['OPEN', 'CLOSE', 'NAVIGATE', 'TYPEAHEAD', 'SELECT', 'OPEN_SUBMENU', 'CLOSE_SUBMENU'], states: ['closed', 'open', 'submenu-open'],
     controlledModel: controlled('open', 'defaultOpen', 'OPEN_CHANGE'), domServices: [D.root, D.layer, D.focus, D.position, D.portal],
   }),
   define('Menubar', {
     family: 'menu-navigation', requirements: ['PRIM-003'],
-    anatomy: ['root:div', 'menu:div:many', 'trigger:button:many', 'content:div:many', 'item:div:many', 'submenuTrigger:div:many', 'submenuContent:div:many'], inputs: ['value:string', 'defaultValue:string', 'loop:boolean', 'dir:string'], events: ['FOCUS_MENU', 'OPEN_MENU', 'CLOSE_MENU', 'NAVIGATE_MENU', 'NAVIGATE_ITEM', 'TYPEAHEAD', 'SELECT'], states: ['idle', 'focused', 'menu-open', 'submenu-open'],
+    anatomy: ['root:div', 'menu:div:many', 'trigger:button:many', 'content:div:many', 'item:div:many', 'submenuTrigger:div:many', 'submenuContent:div:many'], inputs: ['value:string', 'defaultValue:string', 'loop:boolean', 'dir:string', 'closeOnSelect:boolean'], events: ['FOCUS_MENU', 'OPEN_MENU', 'CLOSE_MENU', 'NAVIGATE_MENU', 'NAVIGATE_ITEM', 'TYPEAHEAD', 'SELECT'], states: ['idle', 'focused', 'menu-open', 'submenu-open'],
     controlledModel: controlled('value', 'defaultValue', 'VALUE_CHANGE'), domServices: [D.root, D.layer, D.focus, D.position, D.portal],
   }),
   define('Meter', {

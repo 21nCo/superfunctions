@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.51
+
+- Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.
+- Regenerate the catalog for this release.
+
 ## 0.0.50
 
 - Regenerate the catalog for the scroll-area scrollbars.

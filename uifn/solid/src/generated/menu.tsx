@@ -1,5 +1,5 @@
 import { createContext, type JSX } from 'solid-js';
-import { createMenuController, type MenuProps, type MenuController } from '@uifn/core/primitives/menu';
+import { createMenuItemSelectHandlers, createMenuController, type MenuProps, type MenuController } from '@uifn/core/primitives/menu';
 import { uifnMenuAdapterBinding } from '@uifn/dom';
 import {
   createSolidPrimitiveInstanceId,
@@ -10,6 +10,7 @@ import {
   type SolidPrimitivePartProps,
   type SolidPrimitiveRootProps,
 } from '../internal/compound.jsx';
+import { useSolidItemSelect, type SolidItemSelectProps } from '../internal/item-select.js';
 
 const MenuContext = createContext<SolidPrimitiveContextValue<MenuProps>>();
 export const MenuDefinition: SolidPrimitiveDefinition<MenuProps> = {
@@ -17,9 +18,10 @@ export const MenuDefinition: SolidPrimitiveDefinition<MenuProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","orientation","loop","dir"],
+  inputNames: ["open","defaultOpen","orientation","loop","dir","closeOnSelect"],
   context: MenuContext,
   createController: createMenuController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [uifnMenuAdapterBinding],
 };
 
@@ -91,8 +93,9 @@ function MenuItemElement(props: JSX.IntrinsicElements['div']): JSX.Element {
   return <div {...props} />;
 }
 
-export type MenuItemProps = SolidPrimitivePartProps<MenuController['parts']['item'], 'div', true>;
+export type MenuItemProps = SolidItemSelectProps<SolidPrimitivePartProps<MenuController['parts']['item'], 'div', true>>;
 export function MenuItem(props: MenuItemProps): JSX.Element {
+  const partProps = useSolidItemSelect(MenuContext, props);
   return (
     <SolidPrimitivePart
       definition={MenuDefinition as never}
@@ -100,7 +103,7 @@ export function MenuItem(props: MenuItemProps): JSX.Element {
       element="div"
       renderElement={MenuItemElement as never}
       many={true}
-      props={props as never}
+      props={partProps as never}
     />
   );
 }
