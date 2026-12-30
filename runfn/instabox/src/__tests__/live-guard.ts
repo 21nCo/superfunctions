@@ -114,17 +114,24 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
   return {
     adapter,
     owned,
+    rememberMachine: (id: string) => { knownIds.add(id); },
     refusal: () => refused,
-    async cleanup() {
+    async cleanup({ immediate = false, watchForLateStart = false } = {}) {
       closing = true;
-      await queue;
-      const failures: unknown[] = [];
+      if (!immediate) await queue;
+      const failures: RunFnError[] = [];
       const ids = new Set(knownIds);
-      try {
-        for (const { id } of await owned()) ids.add(id);
-      } catch {
-        failures.push(new RunFnError("STOP_FAILED"));
-      }
+      const observeUntil = Date.now() + (watchForLateStart ? READBACK_MS : 0);
+      do {
+        try {
+          for (const { id } of await owned()) ids.add(id);
+        } catch {
+          failures.push(new RunFnError("STOP_FAILED"));
+        }
+        for (const id of knownIds) ids.add(id);
+        if (ids.size || Date.now() >= observeUntil) break;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      } while (Date.now() < observeUntil);
       await Promise.allSettled([...ids].map(stop));
       const gone = await verifyGone(ids);
       try {
@@ -132,7 +139,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       } catch {
         failures.push(new RunFnError("STOP_FAILED"));
       }
-      if (uncertain !== undefined) failures.push(new RunFnError("RESULT_UNKNOWN"));
+      if (uncertain !== undefined || (watchForLateStart && !ids.size)) failures.push(new RunFnError("RESULT_UNKNOWN"));
       if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");
     },
   };
