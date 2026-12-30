@@ -92,6 +92,10 @@ function respelledStorageKey(storageKey: string) {
   );
 }
 
+/** Whether two answers for one key show the same object. Without a time of change they do not: an etag may only be a fingerprint of the bytes. */
+const isSameObject = (first: StorageObjectStat, second: StorageObjectStat) =>
+  Boolean(first.lastModifiedAt) && (['key', 'lastModifiedAt', 'etag', 'size'] as const).every((field) => (first[field] ?? null) === (second[field] ?? null));
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -584,11 +588,16 @@ export function createImportObject(deps: ImportObjectDeps) {
       const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
         ? canonical.key
         : await respelledKey(storage, target, request.storageKey, stat.key);
-      if (respelled === null) stat = await statImported(request, target);
-      if (typeof respelled === 'string') {
-        refusal = respelledStorageKey(respelled);
-        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
+      if (typeof respelled === 'string') refusal = respelledStorageKey(respelled);
+      if (respelled === null) {
+        // Private to the adapter, or deleted and put back since the first answer.
+        const again = await statImported(request, target);
+        if (!isSameObject(stat, again)) {
+          refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt)', { field: 'storageKey' });
+        }
+        stat = again;
       }
+      if (refusal && !isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     }
     if (stat.size !== request.size) {
       throw errors.importSizeMismatch(request.storageKey, request.size, stat.size);
