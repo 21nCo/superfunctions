@@ -346,7 +346,7 @@ createApiKeyRateLimitAdmission({ database, apiKeyRateLimit }, {
 });
 ```
 
-`cost` gets what the admission step gets, and nothing the client sent. It returns a whole number from 1 to 1,000,000; anything else fails the check. A cost above 1 needs a store with `incrIfAtMost`: `createSqlAtomicKVStore` has it from `@superfunctions/db` 0.5.0 on, and with an older one every such check fails. One above the limit itself is always refused.
+`cost` gets what the admission step gets, and nothing the client sent. It returns a whole number from 1 to 1,000,000; anything else fails the check. A cost above 1 needs a store with `incrIfAtMost`: `createSqlAtomicKVStore` has it from `@superfunctions/db` 0.5.0 on, and with an older one every such check fails. Install such a version beside the one AuthFn uses, with `npm install sf-atomic-store@npm:@superfunctions/db@0.6.0`, and import the store from `sf-atomic-store/adapters/sql-kv`. One above the limit itself is always refused.
 
 To combine it with a check of your own, call both. The first refusal wins, and what the first step counted stays counted:
 
