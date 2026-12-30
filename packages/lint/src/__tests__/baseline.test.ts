@@ -165,6 +165,7 @@ describe('baseline counts', () => {
 
 describe('version lag in the ratchet', () => {
   const lagRule = 'superfunctions/version-lag';
+  const unknownRule = 'superfunctions/version-lag-unknown';
   const registry = { fetch: async () => Response.json({ latest: '0.10.0' }) };
 
   beforeEach(async () => {
@@ -174,6 +175,7 @@ describe('version lag in the ratchet', () => {
     await write('superfunctions.config.json', JSON.stringify({ lint: {
       adopt: [{ fn: 'authfn', paths: ['src/**'] }, 'uifn'],
       versionLag: { ignore: ['@uifn/*'] },
+      rules: { [unknownRule]: 'error' },
     } }));
   });
 
@@ -186,7 +188,17 @@ describe('version lag in the ratchet', () => {
   it.each([
     ['offline', { offline: true }],
     ['registry unavailable', { fetch: async () => new Response(null, { status: 503 }) }],
-  ] as const)('preserves existing lag debt when %s while writing a verified source decrease', async (_name, unavailable) => {
+    ['missing latest', { fetch: async () => Response.json({ next: '2.0.0' }) }],
+    ['invalid latest', { fetch: async () => Response.json({ latest: 'not-a-version' }) }],
+  ] as const)('keeps %s advisory while comparing and updating other debt', async (_name, unavailable) => {
+    const advisory = {
+      exitCode: 0, increases: [], uncovered: [], refused: [],
+      findings: [expect.objectContaining({ rule: unknownRule, file: 'package.json', severity: 'warn' })],
+    };
+    expect(await lint(allow, [pack], cwd, unavailable)).toMatchObject({ ...advisory, didUpdate: false });
+    await expect(readFile(baselinePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
+
     await write(source, 'legacy();');
     await lint(allow, [pack], cwd, registry);
     const before = JSON.parse(await readFile(baselinePath, 'utf8'));
@@ -194,12 +206,25 @@ describe('version lag in the ratchet', () => {
 
     await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
     await write(source, 'modern();');
-    expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable)).toMatchObject({
-      shrinkBy: 1, didUpdate: true,
-    });
+    expect(await lint({ ratchet: 'all' }, [pack], cwd, unavailable)).toMatchObject(advisory);
+    expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable))
+      .toMatchObject({ ...advisory, shrinkBy: 1, didUpdate: true });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before.counts['package.json'],
     });
+    await write(source, 'legacy();');
+    expect(await lint({}, [pack], cwd, unavailable)).toMatchObject({
+      exitCode: 1, uncovered: [{ rule, file: source }],
+    });
+  });
+
+  it.each([false, true])('counts a missing project version even with offline mode set to %s', async offline => {
+    await write('package.json', JSON.stringify({ dependencies: { authfn: '^0.5.0', '@uifn/core': '0.1.0' } }));
+    const fetch = vi.fn(registry.fetch);
+    const result = await lint({ updateBaseline: true }, [pack], cwd, { offline, fetch });
+    const increase = { rule: unknownRule, file: 'package.json', before: 0, after: 1 };
+    expect(result).toMatchObject({ exitCode: 1, refused: [increase], uncovered: [increase] });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

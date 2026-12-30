@@ -12,6 +12,8 @@ export interface VersionLagCandidate {
 export const VERSION_LAG_RULE = 'superfunctions/version-lag';
 export const UNKNOWN_VERSION_LAG_RULE = 'superfunctions/version-lag-unknown';
 
+type VersionLagFinding = SupplyFinding & { registryUnavailable?: boolean };
+
 const DEFAULT_MAX_MINORS_BEHIND = 2;
 const MAX_CONCURRENT_LOOKUPS = 8;
 const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
@@ -38,7 +40,7 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
     else targets.set(name, [target]);
   }
 
-  const findings: SupplyFinding[] = [];
+  const findings: VersionLagFinding[] = [];
   if (targets.size === 0) return { findings, checked: false };
   const registry = createRegistryClient(registryOptions);
   const groups = [...targets];
@@ -50,14 +52,15 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
         ? await registry.getDistTags(name).catch(() => undefined) : undefined;
       const latest = response?.ok ? response.data.latest : undefined;
       const released = versionCore(latest);
-      return group.flatMap(({ fn, file, version, maxMinorsBehind }): SupplyFinding[] => {
+      return group.flatMap(({ fn, file, version, maxMinorsBehind }): VersionLagFinding[] => {
         const current = versionCore(version);
         const match = version === undefined ? name : `${name}@${version}`;
         if (!current || !released) {
           const reason = registryOptions?.offline ? 'offline mode' : !current ? 'no resolved npm version or exact pin'
             : response?.ok ? 'npm latest is missing or invalid' : response?.error.message ?? 'npm lookup failed';
           return [{ rule: UNKNOWN_VERSION_LAG_RULE, file, fn, match, severity: 'warn',
-            message: `Could not check version lag for ${match} (${reason}).` }];
+            message: `Could not check version lag for ${match} (${reason}).`,
+            registryUnavailable: current !== undefined }];
         }
         const behind = current.major < released.major ||
           (current.major === released.major && released.minor - current.minor > maxMinorsBehind);

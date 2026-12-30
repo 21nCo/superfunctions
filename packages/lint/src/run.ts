@@ -39,6 +39,11 @@ export interface LintOptions {
 
 const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
 const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
+const registryUnknowns = new WeakSet<Finding>();
+
+export function isRegistryUnknown(finding: Finding): boolean {
+  return registryUnknowns.has(finding);
+}
 
 function prepare(pack: Pack, rule: Rule) {
   if (rule.check !== undefined && typeof rule.check !== 'function') throw new Error(`Pack ${pack.id} rule ${rule.id} needs a callable check`);
@@ -103,13 +108,16 @@ export async function runLintWithVersionLag({ project, packs = [], includeTests 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const supply = await checkSupply(project, notes, policy, root, sourcePaths);
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
-  for (const { rule, file, fn, severity, message, match, severityResolved } of [...supply.findings, ...versionLag.findings]) {
+  for (const diagnostic of [...supply.findings, ...versionLag.findings]) {
+    const { rule, file, fn, severity, message, match, severityResolved } = diagnostic;
     const path = relativePath(project.cwd, file);
     const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
-    findings.set(key, { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
+    const finding: Finding = { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
       fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),
-    });
+    };
+    if ('registryUnavailable' in diagnostic && diagnostic.registryUnavailable) registryUnknowns.add(finding);
+    findings.set(key, finding);
   }
   for (const { scope, exception } of policy.expired) {
     const rule = 'superfunctions/stale-exception';

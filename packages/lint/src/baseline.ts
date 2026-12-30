@@ -7,7 +7,7 @@ import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText 
 import { fingerprint } from './fingerprint.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
-import { runLintWithVersionLag, type Finding, type LintOptions } from './run.js';
+import { isRegistryUnknown, runLintWithVersionLag, type Finding, type LintOptions } from './run.js';
 import { createPolicy } from './severity.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
@@ -127,15 +127,24 @@ async function writeBaseline(file: string, entries: Iterable<BaselineEntry>, at:
 
 function countFindings(findings: Finding[]) {
   const counts = new Map<string, BaselineEntry & { fn?: string }>();
-  for (const { file, rule, fingerprint, fn, severity } of findings) {
+  const inconclusive = new Set<string>();
+  for (const finding of findings) {
+    const { file, rule, fn, severity } = finding;
+    if (isRegistryUnknown(finding)) {
+      finding.severity = 'warn';
+      inconclusive.add(key({
+        file, rule: VERSION_LAG_RULE, fingerprint: fingerprint(VERSION_LAG_RULE, file, finding.match),
+      }));
+      continue;
+    }
     if (severity === 'off') continue;
-    const identity = { file, rule, fingerprint };
+    const identity = { file, rule, fingerprint: finding.fingerprint };
     const id = key(identity);
     const entry = counts.get(id);
     if (entry) entry.count++;
     else counts.set(id, { ...identity, count: 1, fn });
   }
-  return counts;
+  return { counts, inconclusive };
 }
 
 /** Compare the engine's findings to the shared baseline for command runners. */
@@ -157,15 +166,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     atBase ? readBaseline(file) : undefined,
   ]);
   const findings = await runLintWithVersionLag(options, registry, changed?.files);
-  const counts = countFindings(findings);
-  const inconclusive = new Set<string>();
-  for (const finding of findings) {
-    if (finding.pack !== 'superfunctions' || finding.rule !== UNKNOWN_VERSION_LAG_RULE) continue;
-    const { file, fn, match } = finding;
-    const severity = policy.forFile(resolve(cwd, file), { ignoreAdoptionPaths: true });
-    if (severity(VERSION_LAG_RULE, fn, 'warn') === 'off') continue;
-    inconclusive.add(key({ file, rule: VERSION_LAG_RULE, fingerprint: fingerprint(VERSION_LAG_RULE, file, match) }));
-  }
+  const { counts, inconclusive } = countFindings(findings);
   const increases: BaselineIncrease[] = [];
   const blocking = new Set<BaselineIncrease>();
   const updated = new Map(previous);
