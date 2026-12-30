@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Align the Core version with the Registry and the UIfn front door.
+
 ## 0.0.51
 
 - Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
