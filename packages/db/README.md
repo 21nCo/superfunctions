@@ -379,6 +379,7 @@ order, SQLite and MySQL put it first. Set `nulls` on an `orderBy` term to choose
 ```typescript
 const tasks = await adapter.findMany({
   model: 'tasks',
+  where: [],
   orderBy: [
     { field: 'dueDate', direction: 'asc', nulls: 'last' },
     { field: 'id', direction: 'asc' },

@@ -143,6 +143,13 @@ it('treats a missing field as NULL in the memory adapter', async () => {
   expect(await findIds(db, [by('a', 'asc', 'last'), by('id', 'desc')])).toEqual(['r1', 'r3', 'r2']);
 });
 
+it('treats a missing field named like an Object property as NULL in the memory adapter', async () => {
+  const db = memoryAdapter();
+  await db.createMany({ model, data: [{ id: 'r1', toString: 'x' }, { id: 'r2' }, { id: 'r3', toString: null }] });
+  expect(await findIds(db, [by('toString', 'asc', 'last'), by('id', 'desc')])).toEqual(['r1', 'r3', 'r2']);
+  expect(await findIds(db, [by('toString', 'asc', 'first'), by('id', 'desc')])).toEqual(['r3', 'r2', 'r1']);
+});
+
 it('compiles to an ISNULL prefix on Drizzle MySQL', async () => {
   const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b') });
   const statements: string[] = [];
@@ -154,7 +161,7 @@ it('compiles to an ISNULL prefix on Drizzle MySQL', async () => {
   expect(adapter.capabilities.operations.orderNullPlacement).toBe(true);
 
   const compiled = async (...orderBy: OrderBy[]) => {
-    await adapter.findMany({ model, orderBy });
+    await adapter.findMany({ model, where: [], orderBy });
     return statements.pop()!.replace(/^.* order by /, '');
   };
   expect(await compiled(by('a', 'asc', 'first'))).toBe('isnull(`items`.`a`) desc, `items`.`a` asc');

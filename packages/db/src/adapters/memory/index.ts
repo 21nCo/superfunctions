@@ -816,9 +816,12 @@ function applyOrdering(results: any[], orderBy: OrderBy[]): any[] {
       const aVal = a[order.field];
       const bVal = b[order.field];
 
-      if (order.nulls && (isNullish(aVal) || isNullish(bVal))) {
-        if (isNullish(aVal) && isNullish(bVal)) continue;
-        return isNullish(aVal) === (order.nulls === 'first') ? -1 : 1;
+      if (order.nulls) {
+        // A missing field is NULL, also when Object.prototype has a property of that name
+        const aNull = !Object.hasOwn(a, order.field) || isNullish(aVal);
+        const bNull = !Object.hasOwn(b, order.field) || isNullish(bVal);
+        if (aNull && bNull) continue;
+        if (aNull || bNull) return aNull === (order.nulls === 'first') ? -1 : 1;
       }
       if (aVal < bVal) {
         return order.direction === 'asc' ? -1 : 1;
