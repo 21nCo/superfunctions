@@ -662,6 +662,7 @@ describe("Instabox files", () => {
         if (call.url.pathname === execPath && JSON.parse(String(call.init.body)).argv[3]?.includes("mv -fT")) {
           if (outcome === "symlink") return sse(exit(73));
           if (outcome === "exit") return sse(exit(1));
+          await (await next()).body?.cancel();
           return sse(frame("stdout", { data: "unexpected" }) + exit());
         }
         return next();
@@ -672,7 +673,10 @@ describe("Instabox files", () => {
           : ["symlink", "wrong upload path"].includes(outcome) ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
         ...(outcome === "acknowledgement" && { mayHaveRun: true }),
       });
-      expect(files.size).toBe(0);
+      if (outcome === "acknowledgement") {
+        expect([...files.keys()]).toEqual([home + "/link"]);
+        expect(new Uint8Array(files.get(home + "/link")!)).toEqual(Uint8Array.of(1));
+      } else expect(files.size).toBe(0);
       expect(stages.size).toBe(0);
     },
   );
@@ -687,17 +691,24 @@ describe("Instabox files", () => {
       await symlink("../missing", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
       let differentMount = false;
-      const { create } = setup(async (call, next) => {
+      let badStagePath = false;
+      let guestErrors = "";
+      const { create, calls } = setup(async (call, next) => {
         if (call.url.pathname === execPath) {
           const { argv, cwd } = JSON.parse(String(call.init.body));
           expect(cwd).toBe(home);
           if (argv[3].includes('mkdir -- "$1"')) expect.soft(argv[3]).toContain("chmod 00700 -- .");
           // Model a denied entry even when the check runner is root.
           argv[3] = 'cd() { [ "$*" != "-P -- ./denied" ] && command cd "$@"; }\n' + argv[3];
+          if (badStagePath) {
+            argv[3] = 'pwd() { case "$PWD" in */.runfn-transfer-*) printf "/unexpected-stage\\n";; *) command pwd "$@";; esac; }\n' +
+              'chmod() { printf "unexpected stage chmod\\n" >&2; command chmod "$@"; }\n' + argv[3];
+          }
           if (differentMount && argv[3].includes("mv -fT")) {
             argv[3] = `awk() { case "$2" in */8) printf '1\\n';; */9) printf '2\\n';; esac; }\n` + argv[3];
           }
           const result = spawnSync(argv[0], argv.slice(1), { cwd: workspace, timeout: 2_000, encoding: "utf8" });
+          if (badStagePath) guestErrors += result.stderr;
           return sse(frame("stdout", { data: result.stdout }) + exit(result.status ?? 1));
         }
         if (call.method !== "PUT") return next();
@@ -719,6 +730,11 @@ describe("Instabox files", () => {
       }
       await expect(machine.files.write("denied/file", Uint8Array.of(1))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
       await expect(machine.files.write("new folder", Uint8Array.of(1))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      const before = calls.length;
+      badStagePath = true;
+      await expect(machine.files.write(target, Uint8Array.of(6))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      expect(guestErrors).not.toContain("unexpected stage chmod");
+      expect(calls.slice(before).some(({ method }) => method === "PUT")).toBe(false);
       expect((await readdir(workspace)).sort()).toEqual(["denied", "link", "new folder", "parent"]);
       expect(await readdir(root)).toEqual(["workspace"]);
     } finally {

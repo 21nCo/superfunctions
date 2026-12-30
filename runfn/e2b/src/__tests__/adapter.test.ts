@@ -151,6 +151,22 @@ describe("create", () => {
     expect(boxes.get(id)?.endAt).toBe(expiresAt - 8_000);
   });
 
+  it("stops an acknowledged renewal that reads back an overrun after the deadline", async () => {
+    const { adapter, boxes, count, state } = setup();
+    const { id, expiresAt } = await adapter.create(request);
+    state.intercept = (call, next) => {
+      const result = next();
+      if (call.method === "setTimeout") {
+        boxes.get(id)!.endAt = expiresAt + MINUTE;
+        vi.setSystemTime(expiresAt + 1);
+      }
+      return result;
+    };
+    await expect(adapter.renew!(id, expiresAt)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(count("kill")).toBe(1);
+    expect(boxes.has(id)).toBe(false);
+  });
+
   it.each(["confirmed", "overdue", "unconfirmed", "already overdue"])(
     "checks the provider deadline on a %s renewal",
     async (outcome) => {
@@ -264,7 +280,7 @@ describe("create", () => {
       { code: "PROVIDER_BUSY", providerCode: "sandbox_capacity_unavailable" }],
     [new E2BResponseError(401), { code: "AUTH_FAILED" }],
     [new E2BResponseError(404), { code: "NOT_FOUND" }],
-  ])("keeps the original body with a separate retry key after a refusal (%#)", async (refusal, expected) => {
+  ])("reuses the original request after a refusal (%#)", async (refusal, expected) => {
     const { calls, count, state, adapter } = setup();
     state.intercept = (call, next) => {
       if (call.method === "create") throw refusal;
@@ -278,74 +294,81 @@ describe("create", () => {
     vi.setSystemTime(Date.now() + 100);
     const machine = await run.machines.create(options);
     const requests = calls.filter(({ method }) => method === "create");
-    const [first, retry] = requests.map(({ args }) => args[1] as { idempotencyKey: string });
-    expect(retry).toEqual({ ...first, idempotencyKey: expect.any(String) });
-    expect(retry.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(requests[1].args[1]).toEqual(requests[0].args[1]);
     await machine.stop();
   });
 
-  it("keeps a refused create retryable after a read failure and fits the original deadline", async () => {
-    const { adapter, state, calls, count } = setup({ intercept: (call, next) => {
-      if (call.method === "create") throw new E2BResponseError(429, 30_000);
+  it("looks for a refused create after the original request no longer fits", async () => {
+    const { adapter, add, state, last, count } = setup({ intercept: (call, next) => {
+      if (call.method === "create") throw new E2BResponseError(429, 30_000, undefined, true);
       return next();
     } });
     const input = { ...request, maxLifeMs: 5 * MINUTE };
     const deadline = Date.now() + input.maxLifeMs;
-    await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY", retryAfterMs: 30_000 });
+    const refusal = { code: "PROVIDER_BUSY", providerCode: "429", retryAfterMs: 30_000 };
+    await expect(adapter.create(input)).rejects.toMatchObject(refusal);
     vi.setSystemTime(Date.now() + 30_000);
     state.intercept = (call, next) => {
       if (call.method === "list") throw new E2BResponseError(500);
       return next();
     };
     await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
-    expect(count("create")).toBe(1);
 
     state.intercept = undefined;
-    await expect(adapter.create(input)).resolves.toMatchObject({ expiresAt: deadline });
-    const [first, second] = calls.filter(({ method }) => method === "create").map(({ args }) => args[1]);
-    expect(first).toMatchObject({ timeoutMs: 284_000 });
-    expect(second).toMatchObject({ timeoutMs: 254_000, metadata: (first as { metadata: unknown }).metadata });
-    expect(second).not.toMatchObject({ idempotencyKey: (first as { idempotencyKey: string }).idempotencyKey });
+    await expect(adapter.create(input)).rejects.toMatchObject(refusal);
+    const { metadata } = last("create")[1] as { metadata: Record<string, string> };
+    const winner = add("base", metadata, MINUTE);
+    await expect(adapter.create(input)).resolves.toMatchObject({ id: winner.id, expiresAt: deadline });
+    expect(count("create")).toBe(1);
   });
 
-  it.each([true, false])("uses one retry key for competing creates and reconciles a mismatch (visible: %s)", async visible => {
-    const refusal = new E2BResponseError(429);
-    const { adapter, connect, boxes, count, state } = setup({ intercept: (call, next) => {
-      if (call.method === "create") throw refusal;
-      return next();
-    } });
-    const other = runfn({ providers: [connect()] });
-    const input = { ...request, maxLifeMs: 5 * MINUTE };
-    await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
-    const options = { provider: "e2b", operationId: input.idempotencyKey, maxLifeMs: input.maxLifeMs };
-    await expect(other.machines.create(options)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
-    vi.setSystemTime(Date.now() + 30_000);
-    let winner: { idempotencyKey?: string; timeoutMs?: number } | undefined;
-    let hide = false;
-    state.intercept = (call, next) => {
-      if (call.method === "list" && hide) {
-        next();
-        hide = !visible;
-        return [];
-      }
-      if (call.method === "create") {
-        const received = call.args[1] as typeof winner;
-        if (winner?.idempotencyKey === received?.idempotencyKey && winner?.timeoutMs !== received?.timeoutMs) {
-          throw new E2BResponseError(409, undefined, "idempotency_request_mismatch");
+  it.each(["before retry", "after retry, hidden", "after retry, visible"])(
+    "reconciles a competing first request %s without creating twice", async order => {
+      const { adapter, connect, boxes, count, state } = setup();
+      const submitted = new Map<string, string>();
+      let hiddenListings = 0;
+      state.intercept = (call, next) => {
+        if (call.method === "list" && hiddenListings > 0) {
+          hiddenListings--;
+          next();
+          return [];
         }
-        winner = received;
+        if (call.method === "create") {
+          const { idempotencyKey, metadata, timeoutMs } = call.args[1] as {
+            idempotencyKey: string; metadata: unknown; timeoutMs: number;
+          };
+          const body = JSON.stringify({ metadata, timeoutMs });
+          if (submitted.has(idempotencyKey) && submitted.get(idempotencyKey) !== body) {
+            throw new E2BResponseError(409, undefined, "idempotency_request_mismatch");
+          }
+          submitted.set(idempotencyKey, body);
+          if (count("create") === 1) throw new E2BResponseError(429, undefined, undefined, true);
+        }
+        return next();
+      };
+      const other = runfn({ providers: [connect()] });
+      const input = { ...request, maxLifeMs: 5 * MINUTE, leaseMs: 2 * MINUTE };
+      const options = {
+        provider: "e2b", operationId: input.idempotencyKey, maxLifeMs: input.maxLifeMs, leaseMs: input.leaseMs,
+      };
+      const unknown = { code: "RESULT_UNKNOWN", operationId: input.idempotencyKey };
+      await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+      vi.setSystemTime(Date.now() + 30_000);
+      if (order === "before retry") await expect(other.machines.create(options)).rejects.toMatchObject(unknown);
+
+      const first = await adapter.create(input);
+      if (order === "after retry, hidden") {
+        hiddenListings = 2;
+        await expect(other.machines.create(options)).rejects.toMatchObject(unknown);
+      } else if (order === "after retry, visible") {
+        hiddenListings = 1;
       }
-      return next();
-    };
-    const first = await adapter.create(input);
-    vi.setSystemTime(Date.now() + 2_000);
-    hide = true;
-    const competing = other.machines.create(options);
-    if (visible) await expect(competing).resolves.toMatchObject({ id: first.id });
-    else await expect(competing).rejects.toMatchObject({ code: "RESULT_UNKNOWN", operationId: input.idempotencyKey });
-    expect(boxes.size).toBe(1);
-    expect(count("create")).toBe(4);
-  });
+      await expect(other.machines.create(options)).resolves.toMatchObject({ id: first.id });
+      expect([...boxes.keys()]).toEqual([first.id]);
+      expect(submitted.size).toBe(1);
+      expect(count("create")).toBe(3);
+    },
+  );
 
   it("keeps an unmatched provider replay inconclusive", async () => {
     const { adapter, count, state } = setup();
@@ -552,12 +575,20 @@ describe("files", () => {
       await mkdir(join(workspace, "denied"));
       await symlink("../outside", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
+      let badStagePath = false;
+      let guestErrors = "";
       state.run = async (command, { onStdout, timeoutMs }) => {
         if (command.includes("cp -P --reflink=auto")) expect(timeoutMs).toBe(0);
         if (command.includes('mkdir -- "$1"')) expect.soft(command).toContain("chmod 00700 -- .");
         // Model a denied entry even when the check runner is root.
-        command = command.replace("'\n", "'\ncd() { [ \"$*\" != \"-P -- ./denied\" ] && command cd \"$@\"; }\n");
+        let overrides = 'cd() { [ "$*" != "-P -- ./denied" ] && command cd "$@"; }\n';
+        if (badStagePath) {
+          overrides += 'pwd() { case "$PWD" in */.runfn-transfer-*) printf "/unexpected-stage\\n";; *) command pwd "$@";; esac; }\n' +
+            'chmod() { printf "unexpected stage chmod\\n" >&2; command chmod "$@"; }\n';
+        }
+        command = command.replace("'\n", "'\n" + overrides);
         const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000, encoding: "utf8" });
+        if (badStagePath) guestErrors += result.stderr;
         await onStdout?.(result.stdout);
         return { exitCode: result.status ?? 1 };
       };
@@ -587,6 +618,11 @@ describe("files", () => {
       }
       await expect.soft(adapter.upload!(id, "denied/file", bytes("sample"))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
       await expect(adapter.download!(id, "denied/file")).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      const writes = count("write");
+      badStagePath = true;
+      await expect(adapter.upload!(id, path, bytes("changed"))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      expect(guestErrors).not.toContain("unexpected stage chmod");
+      expect(count("write")).toBe(writes);
       expect(count("read")).toBe(1);
       expect((await readdir(workspace)).sort()).toEqual(["denied", "link", "new folder", "parent"]);
       await expect(readFile(join(root, "outside"), "utf8")).resolves.toBe("outside");
