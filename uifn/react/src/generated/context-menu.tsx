@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { createContextMenuController, type ContextMenuProps, type ContextMenuController } from '@uifn/core/primitives/context-menu';
+import { createMenuItemSelectHandlers, createContextMenuController, type ContextMenuProps, type ContextMenuController } from '@uifn/core/primitives/context-menu';
 import { uifnMenuAdapterBinding } from '@uifn/dom';
 import {
   ReactPrimitivePart,
@@ -13,6 +13,7 @@ import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
+import { reactItemSelectBehavior, type ReactItemSelectProps } from '../internal/item-select';
 
 const ContextMenuContext = React.createContext<ReactPrimitiveBridge<ContextMenuProps> | null>(null);
 const ContextMenuDefinition: ReactPrimitiveDefinition<ContextMenuProps> = {
@@ -20,9 +21,10 @@ const ContextMenuDefinition: ReactPrimitiveDefinition<ContextMenuProps> = {
   family: 'menu-navigation',
   kind: 'interactive-controller',
   rootPart: 'root',
-  inputNames: ["open","defaultOpen","dir","loop"],
+  inputNames: ["open","defaultOpen","dir","loop","closeOnSelect"],
   context: ContextMenuContext,
   createController: createContextMenuController as never,
+  itemSelect: createMenuItemSelectHandlers,
   domBindings: [uifnMenuAdapterBinding],
 };
 
@@ -50,9 +52,9 @@ export const ContextMenuContent = React.forwardRef<React.ElementRef<'div'>, Cont
 ));
 ContextMenuContent.displayName = 'ContextMenuContent';
 
-export type ContextMenuItemProps = ReactPrimitivePartProps<ContextMenuController['parts']['item'], 'div', true>;
+export type ContextMenuItemProps = ReactItemSelectProps<ReactPrimitivePartProps<ContextMenuController['parts']['item'], 'div', true>>;
 export const ContextMenuItem = React.forwardRef<React.ElementRef<'div'>, ContextMenuItemProps>((props, ref) => (
-  <ReactPrimitivePart definition={ContextMenuDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} />
+  <ReactPrimitivePart definition={ContextMenuDefinition as never} part="item" element="div" many={true} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never} behavior={reactItemSelectBehavior} />
 ));
 ContextMenuItem.displayName = 'ContextMenuItem';
 

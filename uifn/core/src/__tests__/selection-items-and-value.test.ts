@@ -4,6 +4,7 @@ import {
   createComboboxController,
   createListboxController,
   createRadioGroupController,
+  createSegmentGroupController,
   createSelectController,
   type UIFnSelectionValue,
 } from '../primitives';
@@ -239,5 +240,29 @@ describe('an uncontrolled control', () => {
     controller.update({ items: ['paris', 'lyon'], value: 'lyon' });
     expect(controller.state.value).toBe('lyon');
     expect(onValueChange).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ['RadioGroup', createRadioGroupController, 'itemControl'],
+  ['SegmentGroup', createSegmentGroupController, 'item'],
+] as const)('%s with a value the app sets', (_name, create, part) => {
+  const cities = (...keys: string[]) => keys.map((value) => ({ value, label: value }));
+
+  it('has its Tab stop on that choice', () => {
+    const controller = create({ items: cities('berlin', 'paris'), value: 'berlin' }, { scopeId: 'cities' });
+    const parts = controller.parts as unknown as Record<string, { getProps(key: string): { tabIndex?: number } }>;
+    const stops = () => controller.state.items.map((item) => item.id).filter((key) => parts[part]!.getProps(key).tabIndex === 0);
+    expect(stops()).toEqual(['berlin']);
+
+    controller.update({ value: 'paris' });
+    expect(stops()).toEqual(['paris']);
+
+    controller.update({ items: cities('paris', 'lyon', 'nice'), value: 'lyon' });
+    expect(stops()).toEqual(['lyon']);
+
+    controller.update({ value: 'nice' });
+    expect(stops()).toEqual(['nice']);
+    controller.destroy();
   });
 });

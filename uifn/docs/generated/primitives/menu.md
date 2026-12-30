@@ -70,6 +70,7 @@ Root inputs and defaults:
 | `orientation` | `string` | no | yes | `undefined (no public prop override)` | Optional reactive orientation input from the canonical Menu contract. |
 | `loop` | `boolean` | no | yes | `undefined → false` | Optional reactive loop input from the canonical Menu contract. |
 | `dir` | `string` | no | yes | `undefined → "ltr"` | Optional reactive dir input from the canonical Menu contract. |
+| `closeOnSelect` | `boolean` | no | yes | `undefined → true` | Optional reactive closeOnSelect input from the canonical Menu contract. |
 
 ## Controlled and uncontrolled
 
@@ -138,6 +139,7 @@ CSS variables:
 - `--uifn-component-border-strong` (shared)
 - `--uifn-component-border-width` (shared)
 - `--uifn-component-danger` (shared)
+- `--uifn-component-danger-contrast` (shared)
 - `--uifn-component-fg` (shared)
 - `--uifn-component-fg-muted` (shared)
 - `--uifn-component-panel-radius` (shared)
@@ -157,6 +159,7 @@ CSS variables:
 - `--uifn-control-size-sm` (shared)
 - `--uifn-elevation-shadow-lg` (shared)
 - `--uifn-elevation-shadow-md` (shared)
+- `--uifn-selection-font-size-override` (shared)
 - `--uifn-selection-gap-override` (shared)
 - `--uifn-selection-padding-block-override` (shared)
 - `--uifn-selection-padding-inline-override` (shared)
@@ -172,6 +175,9 @@ CSS variables:
 - `--uifn-styled-controls-padding-inline` (shared)
 - `--uifn-styled-controls-size` (shared)
 - `--uifn-typography-family-mono` (shared)
+- `--uifn-typography-size-lg` (shared)
+- `--uifn-typography-size-md` (shared)
+- `--uifn-typography-size-sm` (shared)
 - `--uifn-typography-size-xs` (shared)
 - `--uifn-typography-weight-semibold` (shared)
 
