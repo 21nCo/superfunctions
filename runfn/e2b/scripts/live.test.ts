@@ -3,11 +3,12 @@ import { EventEmitter } from "node:events";
 import { RunFnError } from "@runfn/core";
 import { expect, it, vi } from "vitest";
 import { E2BResponseError } from "../src/sdk.js";
+import * as sdkModule from "../src/sdk.js";
 import { guardLiveE2B, LIFE, LIVE_LABEL } from "../src/__tests__/live-guard.js";
 import { apiKey, MINUTE, setup } from "../src/__tests__/fixture.js";
 import { callerChild } from "./killed-caller.js";
 import { livePoints } from "./points.js";
-import { LiveFailure, MAX_STARTS, PAUSE_LIFE, runPoints, type Point } from "./run.js";
+import { connect, LiveFailure, MAX_STARTS, PAUSE_LIFE, runPoints, type Point } from "./run.js";
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:timers/promises", () => ({
@@ -144,6 +145,69 @@ it("stops at eight allocations across separate guard instances", async () => {
   const labels = creates.map(({ args }) => (args[1] as { metadata: Record<string, string> }).metadata[LIVE_LABEL]);
   expect(new Set(labels).size).toBe(MAX_STARTS);
   expect(provider.boxes.size).toBe(0);
+});
+
+it("checks current ownership at the SDK kill boundary of the manual connection", async () => {
+  const provider = setup();
+  const sdkFactory = vi.spyOn(sdkModule, "createSdkSandbox").mockReturnValue(provider.sdk);
+  try {
+    const { sdk } = connect(apiKey, "test-run", "hobby");
+    const foreign = provider.add("base", { [LIVE_LABEL]: "test-other" }, MINUTE);
+    const own = provider.add("base", { [LIVE_LABEL]: "test-run" }, MINUTE);
+    await expect(sdk.kill(foreign.id)).rejects.toMatchObject({ code: "STOP_FAILED" });
+    await expect(sdk.kill(own.id)).resolves.toBe(true);
+    expect(provider.calls.slice(-2).map(({ method }) => method)).toEqual(["getInfo", "kill"]);
+    expect([...provider.boxes.keys()]).toEqual([foreign.id]);
+  } finally {
+    sdkFactory.mockRestore();
+  }
+});
+
+it("reports an acknowledged stop that is absent from the list but still present by ID", async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = setup();
+    const live = guardLiveE2B(provider.adapter, provider.sdk, "test-run");
+    const { id } = await live.adapter.create(request(LIFE));
+    provider.state.intercept = async ({ method }, next) => {
+      if (method === "kill") return true;
+      const reply = await next();
+      return method === "list" ? [] : reply;
+    };
+    const cleanup = expect(live.cleanup({ verifyRun: true })).rejects.toMatchObject({
+      errors: [{ code: "STOP_FAILED" }],
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await cleanup;
+    expect(live.pendingMachines()).toEqual([id]);
+    expect(provider.count("kill")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("interrupts an active point and cleans up at the 15-minute run limit", async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = setup();
+    const hung: Point = {
+      name: "test-long", maxLifeMs: PAUSE_LIFE, needsPro: true,
+      async execute({ start, signal }) {
+        await start(16 * MINUTE);
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    };
+    const result = expect(runPoints([hung, example("later")], runner(provider))).rejects.toThrow("15-minute run limit reached");
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    await result;
+    expect(provider.count("create")).toBe(1);
+    expect(provider.count("kill")).toBe(1);
+    expect(provider.boxes.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("never submits a second create or exposes provider details after a definite refusal", async () => {
@@ -315,18 +379,22 @@ it("runs both sides of the real killed-caller point with a fake process boundary
 
 it("runs the real transfer point with binary data carried by the fake SDK", async () => {
   let archive: ArrayBuffer | undefined;
-  const provider = setup({ async intercept({ method, args }, next) {
-    if (method === "write") {
-      archive = await new Response(args[1] as ReadableStream<Uint8Array>).arrayBuffer();
-      return { path: args[0] };
-    }
-    if (method === "read") return new Response(archive).body;
-    return next();
-  } });
+  const provider = setup();
+  const create = provider.sdk.create.bind(provider.sdk);
+  const write = vi.fn(async (path: string, source: ReadableStream<Uint8Array>) => {
+    archive = await new Response(source).arrayBuffer();
+    return { path, name: path.split("/").at(-1)! };
+  });
+  const read = vi.fn(async () => new Response(archive).body!);
+  vi.spyOn(provider.sdk, "create").mockImplementation(async (...args) => {
+    const allocation = await create(...args);
+    if (!allocation.guest) throw new Error("Expected the fixture to return a guest.");
+    return { ...allocation, guest: { ...allocation.guest, files: { write, read } } };
+  });
   const options = runner(provider);
   await runPoints(point("transfer"), options);
   expect(archive?.byteLength).toBeGreaterThan(50 * 1024 * 1024);
-  expect(provider.count("write")).toBe(1);
-  expect(provider.count("read")).toBe(1);
+  expect(write).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledOnce();
   expect(options.log).toHaveBeenCalledWith("transfer: 50 MiB round trip matched by path, length and SHA-256.");
 });

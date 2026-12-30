@@ -5,7 +5,7 @@ import { runAdapterSuite } from "@runfn/core/testing";
 import { afterAll, describe, expect, it } from "vitest";
 import { makeAdapter } from "../index.js";
 import { createSdkSandbox, type E2BSandbox } from "../sdk.js";
-import { guardLiveE2B, LIFE } from "./live-guard.js";
+import { guardE2BKill, guardLiveE2B, LIFE } from "./live-guard.js";
 
 // This file starts real, billed sandboxes. It runs only with RUNFN_E2B_LIVE=1.
 const enabled = process.env.RUNFN_E2B_LIVE === "1";
@@ -22,8 +22,9 @@ describe.skipIf(!enabled)("live E2B", () => {
     });
     if (!apiKey) throw new Error("The dedicated E2B test key file is empty.");
     let sdk!: E2BSandbox;
-    const real = makeAdapter({ apiKey, plan: "hobby" }, connection => (sdk = createSdkSandbox(connection)));
-    live = guardLiveE2B(real, sdk, randomUUID());
+    const run = randomUUID();
+    const real = makeAdapter({ apiKey, plan: "hobby" }, connection => (sdk = guardE2BKill(createSdkSandbox(connection), run)));
+    live = guardLiveE2B(real, sdk, run);
     expect(live.adapter.limits.maxLifeMs).toBe(60 * 60_000);
     const suite = await runAdapterSuite(live.adapter, { maxLifeMs: LIFE, leaseMs: LIFE });
     if (!suite.ok) console.error("RunFn adapter suite", suite.reasons);

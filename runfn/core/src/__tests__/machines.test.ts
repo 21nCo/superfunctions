@@ -1252,6 +1252,7 @@ describe("adapter conformance", () => {
   it.each([
     { fault: "missing", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
     { fault: "slow", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
+    { fault: "slow negative", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
     { fault: "duplicate", reason: { total: 2, machineMatches: 1 }, elapsed: 0 },
     { fault: "wrong filter", reason: { otherMetadataMatches: 1 }, elapsed: 0 },
     { fault: "error", reason: { code: "PROVIDER_BUSY" }, elapsed: 0 },
@@ -1262,13 +1263,14 @@ describe("adapter conformance", () => {
       const start = Date.now();
       const list = vi.fn<RunFnAdapter["list"]>(async metadata => {
         if (fault === "error") throw new RunFnError("PROVIDER_BUSY", { providerCode: "test-private-provider-code" });
-        if (fault === "slow") {
+        if (fault === "slow" || (fault === "slow negative" && metadata?.runfnSuite.startsWith("different-"))) {
           await new Promise(resolve => setTimeout(resolve, 20_000));
           return [];
         }
         if (fault === "missing") return [];
         if (fault === "wrong filter") return memory.list();
         const matches = await memory.list(metadata);
+        if (fault === "slow negative") return matches;
         return [...matches, { ...matches[0], id: "test-duplicate-machine" }];
       });
       const suite = runAdapterSuite({ ...memory, list }).then(result => ({ result, elapsed: Date.now() - start }));
@@ -1277,6 +1279,7 @@ describe("adapter conformance", () => {
       expect(result.failed).toEqual(["list by metadata"]);
       expect(result.reasons).toEqual([{ step: "list by metadata", ...reason }]);
       expect(actualElapsed).toBe(elapsed);
+      expect(await memory.list()).toEqual([]);
       if (fault === "error" || fault === "duplicate" || fault === "slow") expect(list).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();

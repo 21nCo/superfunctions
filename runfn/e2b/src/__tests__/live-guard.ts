@@ -7,6 +7,17 @@ const MAX_LIFE = 75 * 60_000;
 export const LIVE_LABEL = "runfnLive";
 const READBACK_MS = 10_000;
 
+export function guardE2BKill(provider: E2BSandbox, run: string): E2BSandbox {
+  return {
+    ...provider,
+    async kill(id, request) {
+      const info = await provider.getInfo(id);
+      if (info?.sandboxId !== id || info.metadata[LIVE_LABEL] !== run) throw new RunFnError("STOP_FAILED");
+      return provider.kill(id, request);
+    },
+  };
+}
+
 export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, maxLifeMs = LIFE) {
   if (!Number.isSafeInteger(maxLifeMs) || maxLifeMs <= 0 || maxLifeMs > MAX_LIFE) {
     throw new RunFnError("INVALID_INPUT");
@@ -18,6 +29,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
   const ambiguousSnapshots = new Set<string>();
   const acknowledgedSnapshots = new Map<string, string>();
   const deletedSnapshots = new Set<string>();
+  const stopped = new Set<string>();
   let queue = Promise.resolve();
   let closing = false;
   let refused: unknown;
@@ -59,10 +71,11 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
   }
 
   async function stop(id: string) {
+    if (stopped.has(id)) return;
     const info = await sdk.getInfo(id);
-    if (info?.sandboxId !== id || info.metadata[LIVE_LABEL] !== run) return false;
+    if (info?.sandboxId !== id || info.metadata[LIVE_LABEL] !== run) return;
     await real.stop(id);
-    return true;
+    stopped.add(id);
   }
 
   const adapter: RunFnAdapter = {
@@ -87,7 +100,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
     stop: (id) => serial(async () => { await stop(id); }),
     createSnapshot: (id, options) => serial(async () => {
       if (closing) throw new RunFnError("ABORTED");
-      if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) || (!createdIds.has(id) && !(await ownedMachines()).has(id)) ||
+      const info = await sdk.getInfo(id);
+      if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) ||
+          info?.sandboxId !== id || info.metadata[LIVE_LABEL] !== run ||
           names.has(options.name) || (await snapshotIds(options.name)).size) throw new RunFnError("INVALID_INPUT");
       names.add(options.name);
       try {
@@ -96,13 +111,13 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
         return snapshot;
       } catch (error) {
         if (error instanceof RunFnError && error.code === "RESULT_UNKNOWN") ambiguousSnapshots.add(options.name);
+        else names.delete(options.name);
         throw error;
       }
     }),
     deleteSnapshot: (id) => serial(async () => {
-      for (const name of names) {
-        const acknowledged = acknowledgedSnapshots.get(name);
-        if (acknowledged !== undefined && acknowledged !== id) continue;
+      for (const [name, acknowledged] of acknowledgedSnapshots) {
+        if (acknowledged !== id) continue;
         const matches = await snapshotIds(name);
         if (matches.size === 1 && matches.has(id)) {
           await real.deleteSnapshot!(id);
@@ -110,10 +125,8 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
           deletedSnapshots.add(name);
           return;
         }
-        if (acknowledged === id) {
-          if (matches.size === 0 && deletedSnapshots.has(name)) return;
-          throw new RunFnError("RESULT_UNKNOWN");
-        }
+        if (matches.size === 0 && deletedSnapshots.has(name)) return;
+        throw new RunFnError("RESULT_UNKNOWN");
       }
     }),
   };
@@ -136,40 +149,31 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
           failures.push(new RunFnError(code));
         }
       }
-      const stopped = new Set<string>();
-      async function stopOnce(id: string) {
-        if (stopped.has(id)) return;
-        if (!(await stop(id))) return;
-        stopped.add(id);
-      }
       const ids = new Set(createdIds);
       for (const id of ids) pendingMachines.add(id);
-      if (verifyRun) {
-        for (const id of ids) await record(() => stopOnce(id));
-      }
+      if (verifyRun) await Promise.allSettled([...ids].map(stop));
       await record(async () => {
         for (const id of await ownedMachines()) {
           ids.add(id);
           pendingMachines.add(id);
         }
       });
-      for (const id of ids) await record(() => stopOnce(id));
+      await Promise.allSettled([...ids].map(stop));
       for (const name of names) {
         await record(async () => {
+          // A name alone cannot distinguish a concurrent creator's snapshot.
+          if (ambiguousSnapshots.has(name)) throw new RunFnError("RESULT_UNKNOWN");
           const matches = await snapshotIds(name);
           const acknowledged = acknowledgedSnapshots.get(name);
           if (acknowledged !== undefined && !matches.has(acknowledged) &&
               (matches.size > 0 || !deletedSnapshots.has(name))) {
             throw new RunFnError("RESULT_UNKNOWN");
           }
-          if (matches.size > 1 || (!matches.size && ambiguousSnapshots.has(name))) {
-            throw new RunFnError("RESULT_UNKNOWN");
-          }
-          for (const id of matches) {
-            await real.deleteSnapshot!(id);
+          if (matches.size > 1) throw new RunFnError("RESULT_UNKNOWN");
+          if (acknowledged !== undefined && matches.has(acknowledged) && !deletedSnapshots.has(name)) {
+            await real.deleteSnapshot!(acknowledged);
             deletedSnapshots.add(name);
           }
-          ambiguousSnapshots.delete(name);
         });
       }
       await record(async () => {
@@ -185,18 +189,24 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
               ids.add(id);
               pendingMachines.add(id);
             }
+            const pending = new Set([...ids].filter(id => !stopped.has(id)));
             if (verifyRun) {
+              // A known machine can already be gone because its lease ended.
+              // Confirm absence by ID as well as by listing.
               const unlisted = [...ids].filter(id => !listed.has(id));
-              const details = await Promise.all(unlisted.map(id => sdk.getInfo(id)));
+              const details = await Promise.allSettled(unlisted.map(id => sdk.getInfo(id)));
               if (!waiting) return false;
-              for (const [index, info] of details.entries()) {
-                if (info) listed.add(unlisted[index]);
+              for (const [index, result] of details.entries()) {
+                const id = unlisted[index];
+                if (result.status === "fulfilled" && result.value === null) pending.delete(id);
+                else pending.add(id);
               }
             }
             pendingMachines.clear();
             for (const id of listed) pendingMachines.add(id);
-            if (!listed.size && Date.now() >= observeUntil) return true;
-            await Promise.all([...listed].map(stopOnce));
+            for (const id of pending) pendingMachines.add(id);
+            if (!pendingMachines.size && Date.now() >= observeUntil) return true;
+            await Promise.allSettled([...pendingMachines].map(stop));
             if (waiting) await new Promise(resolve => setTimeout(resolve, 250));
           }
           return false;
@@ -209,6 +219,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
         if (watchForLateStart && !ids.size) throw new RunFnError("RESULT_UNKNOWN");
       });
       for (const name of names) await record(async () => {
+        if (ambiguousSnapshots.has(name)) return;
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
         if (deletedSnapshots.has(name)) acknowledgedSnapshots.delete(name);
       });

@@ -12,7 +12,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { e2b } from "../index.js";
 import { E2BResponseError, mapError } from "../sdk.js";
-import { apiKey, bytes, HOUR, MINUTE, setup, type RunOptions } from "./fixture.js";
+import { apiKey, bytes, HOUR, MINUTE, setup, trafficToken, type RunOptions } from "./fixture.js";
 
 const request = { idempotencyKey: "Test_Create.1", maxLifeMs: HOUR, leaseMs: 5 * MINUTE };
 const lostAnswer = () => new TypeError("test connection lost");
@@ -60,6 +60,91 @@ describe("create", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_800_000_000_000);
+  });
+
+  it("recovers the acknowledged guest when the first read fails and later reads omit the guest", async () => {
+    const { adapter, count, state } = setup();
+    let reads = 0;
+    state.intercept = async ({ method }, next) => {
+      if (method !== "getInfo") return next();
+      if (++reads === 1) throw lostAnswer();
+      return { ...await next() as object, guest: undefined };
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    const { id } = await adapter.create(request);
+    await expect(adapter.portUrl!(id, 3000, {})).resolves.toMatchObject({
+      headers: { "e2b-traffic-access-token": trafficToken },
+    });
+    expect(count("create")).toBe(1);
+  });
+
+  it.each(["failed lookup", "different ID"])("keeps operation cleanup unresolved after a %s", async fault => {
+    const { adapter, count, state } = setup();
+    await adapter.create(request);
+    state.intercept = async ({ method }, next) => {
+      if (method !== "getInfo") return next();
+      if (fault === "failed lookup") throw lostAnswer();
+      return { ...await next() as object, sandboxId: "test-other-id" };
+    };
+    await expect(adapter.stopByOperation(request.idempotencyKey)).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", mayHaveRun: true,
+    });
+    expect(count("kill")).toBe(0);
+  });
+
+  it.each(["operation", "request"])("does not stop an acknowledged ID with another %s label", async label => {
+    const { adapter, add, boxes, count, state } = setup();
+    const foreign = add("base", {}, HOUR);
+    state.intercept = ({ method }, next) => {
+      if (method !== "create") return next();
+      const own = next() as { sandboxId: string };
+      Object.assign(foreign.metadata, boxes.get(own.sandboxId)!.metadata, { ["runfn." + label]: "other" });
+      return { sandboxId: foreign.id };
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(count("kill")).toBe(0);
+    expect(boxes.get(foreign.id)).toBe(foreign);
+  });
+
+  it("reports an unreadable acknowledged ID as an unknown create", async () => {
+    const { adapter, boxes, count, state } = setup();
+    state.intercept = ({ method }, next) => {
+      const result = next();
+      return method === "create" ? { sandboxId: apiKey } : result;
+    };
+    const { machines } = runfn({ providers: [adapter] });
+    const input = { provider: "e2b", operationId: request.idempotencyKey, maxLifeMs: HOUR };
+    // Hold the recovery listing back until the first result reaches the caller.
+    const intercept = state.intercept;
+    state.intercept = async (call, next) => {
+      const result = await intercept(call, next);
+      return call.method === "list" ? [] : result;
+    };
+    await expect(machines.create(input)).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", operationId: input.operationId, mayHaveRun: true,
+    });
+    state.intercept = undefined;
+    await expect(machines.create(input)).resolves.toMatchObject({ id: [...boxes.keys()][0] });
+    expect(count("create")).toBe(1);
+  });
+
+  it.each([
+    { label: "operation", fresh: false },
+    { label: "request", fresh: false },
+    { label: "request", fresh: true },
+  ])("never stops a stale list match with a different current $label (fresh adapter: $fresh)", async ({ label, fresh }) => {
+    const { adapter, connect, count, state } = setup();
+    const { id } = await adapter.create(request);
+    state.intercept = async ({ method }, next) => {
+      const details = await next();
+      if (method !== "getInfo" || details === null) return details;
+      const current = details as { metadata: Record<string, string> };
+      return { ...current, metadata: { ...current.metadata, ["runfn." + label]: "other" } };
+    };
+    await expect((fresh ? connect() : adapter).stopByOperation(request.idempotencyKey))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(count("kill")).toBe(0);
+    expect(await adapter.get(id)).not.toBeNull();
   });
 
   it("stops the matching allocation when it is still running after the requested deadline", async () => {
@@ -501,6 +586,16 @@ describe("commands", () => {
     await expect(exec(`echo ${apiKey}`)).rejects.toMatchObject({ code: "INVALID_INPUT" });
     expect(count("run")).toBe(0);
   });
+
+  it("refuses a raw argument containing an apostrophe in the credential", async () => {
+    const credential = "test-key'with-quote";
+    const { adapter, count } = setup({ options: { apiKey: credential } });
+    const { id } = await adapter.create(request);
+    await expect(adapter.exec!(id, {
+      command: ["printf", "%s", credential], timeoutMs: 1_000, signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(count("run")).toBe(0);
+  });
 });
 
 describe("files", () => {
@@ -596,6 +691,8 @@ describe("files", () => {
         }
         command = command.replace("'\n", "'\n" + overrides);
         const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000, encoding: "utf8" });
+        expect(result.error).toBeUndefined();
+        expect(result.status).not.toBeNull();
         if (badStagePath) guestErrors += result.stderr;
         await onStdout?.(result.stdout);
         return { exitCode: result.status ?? 1 };
@@ -658,13 +755,63 @@ describe("files", () => {
     const lines = calls.filter(({ method }) => method === "run").map(({ args }) => String(args[0]));
     expect(lines).toHaveLength(3);
     expect(lines[1]).toContain("'app/source'");
+    expect(lines[0]).toContain('mkdir -m 0700 -- "$1"');
+    expect(lines[1]).toContain("target_mount");
     expect(lines[2]).toBe(`'rm' '-rf' '--' '${path.split("/")[0]}'`);
   });
 
+  it("reports a lost folder publication reply as uncertain", async () => {
+    const { adapter, id, state, count } = await start();
+    state.run = async line => {
+      if (line.includes("mv -T")) throw lostAnswer();
+      return { exitCode: 0 };
+    };
+    await expect(adapter.archiveUpload!(id, "app", bytes("test archive"))).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", mayHaveRun: true,
+    });
+    expect(count("run")).toBe(3);
+  });
+
+  it.runIf(process.platform === "linux")("publishes the archive on one mount and refuses a different mount", async () => {
+    const { adapter, id, state } = await start();
+    const workspace = await mkdtemp(join(tmpdir(), "runfn-folder-publish-"));
+    try {
+      await writeFile(join(workspace, "sample.txt"), "fixture");
+      const tar = spawnSync("tar", ["-cf", "-", "sample.txt"], { cwd: workspace, timeout: 2_000 });
+      expect(tar.error).toBeUndefined();
+      expect(tar.status).toBe(0);
+      let differentMount = false;
+      state.run = async command => {
+        if (differentMount && command.includes("mv -T")) {
+          command = command.replace("'\n", "'\nawk() { case \"$2\" in */8) echo 1;; */9) echo 2;; esac; }\n");
+        }
+        const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000 });
+        expect(result.error).toBeUndefined();
+        expect(result.status).not.toBeNull();
+        return { exitCode: result.status! };
+      };
+      state.intercept = async (call, next) => {
+        if (call.method !== "write") return next();
+        const path = String(call.args[0]);
+        expect((await stat(join(workspace, path.split("/")[0]))).mode & 0o777).toBe(0o700);
+        await writeFile(join(workspace, path), tar.stdout);
+        return { path };
+      };
+      await adapter.archiveUpload!(id, "same", bytes("fixture"));
+      expect(await readFile(join(workspace, "same", "sample.txt"), "utf8")).toBe("fixture");
+      differentMount = true;
+      await expect(adapter.archiveUpload!(id, "other", bytes("fixture"))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      expect((await readdir(workspace)).sort()).toEqual(["same", "sample.txt"]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("removes the stage after a failed or finished folder download", async () => {
-    const { adapter, count, id, state } = await start();
+    const { adapter, count, id, state, calls } = await start();
     const archive = await adapter.archiveDownload!(id, "app");
     expect(count("run")).toBe(2);
+    expect(calls.find(({ method }) => method === "run")?.args[0]).toContain('mkdir -m 0700 -- "$1"');
     await new Response(archive).text();
     expect(count("run")).toBe(3);
     state.run = async (line: string) => {
@@ -685,7 +832,7 @@ describe("files", () => {
         const { status } = spawnSync("/bin/sh", ["-c", command], { cwd: root, timeout: 2_000 });
         return { exitCode: status ?? 1 };
       };
-      for (const limits of [{ maxEntries: 0 }, { maxBytes: 3 }, { maxFileBytes: 3 }]) {
+      for (const limits of [{ maxEntries: 0 }, { maxBytes: 3, maxFileBytes: 4 }, { maxFileBytes: 3 }]) {
         await expect(adapter.archiveDownload!(id, "app", limits)).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
       }
       expect(count("read")).toBe(0);

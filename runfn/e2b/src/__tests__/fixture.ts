@@ -144,7 +144,7 @@ export function setup({ options, idempotency = true, intercept }: {
           return await record("read", [path], () => bytes(files.get(path) ?? ""));
         },
         async write(path, source) {
-          return await record("write", [path, source], async () => {
+          return await record("write", [path], async () => {
             files.set(path, await new Response(source).text());
             return { path, name: path.split("/").at(-1)! };
           });

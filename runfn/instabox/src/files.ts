@@ -51,19 +51,23 @@ const publish = `
 `;
 const cleanup = `
   ${checkStage} || exit 1
-  rm -f -- "$1/$2"
+  exec 8<"$1"
+  [ "$(readlink -- /proc/self/fd/8)" = "$(pwd -P)/$1" ] &&
+    [ -O /proc/self/fd/8/. ] && [ "$(stat -c %a -- /proc/self/fd/8/.)" = 700 ] || exit 1
+  rm -f -- "/proc/self/fd/8/$2"
   rmdir -- "$1"
 `;
 
 async function stageCommand(api: Api, machine: string, expected: string, script: string, ...args: string[]) {
   let stdout = "";
-  const { exitCode } = await execute(api, machine, {
+  const { exitCode, timedOut } = await execute(api, machine, {
     command: ["/bin/sh", "-eu", "-c", script, "runfn", ...args],
     cwd: ".", timeoutMs: 10_000, signal: AbortSignal.timeout(10_000),
     onStdout: chunk => {
       if (stdout.length <= expected.length) stdout += Buffer.from(chunk.subarray(0, expected.length + 1)).toString();
     },
   });
+  if (script === publish && timedOut) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
   if (exitCode === 73) throw new RunFnError("PATH_OUTSIDE");
   if (exitCode !== 0) throw new RunFnError("TRANSFER_FAILED");
   if (stdout !== expected) {

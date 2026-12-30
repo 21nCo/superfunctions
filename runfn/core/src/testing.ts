@@ -286,21 +286,24 @@ export async function runAdapterSuite(adapter: RunFnAdapter, options: AdapterSui
         async function waitForMatch() {
           while (waiting) {
             const matching = await machines.list({ provider, metadata });
-            if (matching.length || !waiting) return matching;
+            if (!waiting) break;
+            if (matching.length !== 0) {
+              if (matching.length !== 1 || matching[0]?.id !== ref.id) {
+                return { total: matching.length, machineMatches: matching.filter(({ id }) => id === ref.id).length };
+              }
+              const different = await machines.list({ provider, metadata: { runfnSuite: "different-" + metadata.runfnSuite } });
+              const otherMetadataMatches = different.filter(({ id }) => id === ref.id).length;
+              return otherMetadataMatches === 0 ? true : { otherMetadataMatches };
+            }
             await new Promise(resolve => setTimeout(resolve, 250));
           }
           return [];
         }
-        const matching = await Promise.race([timeout, waitForMatch()]).finally(() => {
+        const result = await Promise.race([timeout, waitForMatch()]).finally(() => {
           waiting = false;
           clearTimeout(timer);
         });
-        if (matching.length !== 1 || matching[0]?.id !== ref.id) {
-          return { total: matching.length, machineMatches: matching.filter(({ id }) => id === ref.id).length };
-        }
-        const different = await machines.list({ provider, metadata: { runfnSuite: "different-" + metadata.runfnSuite } });
-        const otherMetadataMatches = different.filter(({ id }) => id === ref.id).length;
-        return otherMetadataMatches === 0 ? true : { otherMetadataMatches };
+        return Array.isArray(result) ? { total: 0, machineMatches: 0 } : result;
       });
       const attached: { machine?: Machine } = {};
       await check("attach", async () => {

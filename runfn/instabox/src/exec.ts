@@ -5,7 +5,11 @@ import { discard, record, unknownResult, type Api } from "./http.js";
 export const MAX_EXEC_MS = 600_000;
 // Bound one decoded event while allowing a long command to stream many events.
 const MAX_EVENT_CHARS = 8 * 1024 * 1024;
+// Core waits five seconds for termination before falling back to machine deletion.
+const EXIT_GRACE_MS = 2_000;
 const encoder = new TextEncoder();
+
+type Terminal = { exitCode: number; timedOut: boolean };
 
 function output(api: Api, emit: AdapterExecOptions["onStdout"]) {
   const pattern = new RegExp(api.forms.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
@@ -23,13 +27,15 @@ function output(api: Api, emit: AdapterExecOptions["onStdout"]) {
         }
       }
     }
+    const lastReady = text.charCodeAt(text.length - hold - 1);
+    if (!terminal && lastReady >= 0xd800 && lastReady <= 0xdbff) hold++;
     const ready = text.slice(0, text.length - hold);
     pending = text.slice(text.length - hold);
     if (ready) emit?.(encoder.encode(ready));
   };
 }
 
-export async function execute(api: Api, machine: string, input: AdapterExecOptions): Promise<{ exitCode: number }> {
+export async function execute(api: Api, machine: string, input: AdapterExecOptions): Promise<Terminal> {
   const { timeoutMs, signal, command, cwd, env } = input;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RunFnError("INVALID_INPUT");
   if (timeoutMs > MAX_EXEC_MS) throw new RunFnError("UNSUPPORTED");
@@ -40,18 +46,31 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
     Object.entries(env ?? {}).some(([key, value]) => api.containsKey(key) || api.containsKey(value))) {
     throw new RunFnError("INVALID_INPUT");
   }
+  const body = JSON.stringify({
+    argv,
+    ...(cwd !== undefined && { cwd: cwd === "." ? WORKSPACE : workspacePath(api, cwd) }),
+    ...(env !== undefined && { envs: env }),
+    timeoutSeconds: Math.ceil(timeoutMs / 1_000),
+  });
+  const transport = new AbortController();
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  const afterAbort = () => { grace = setTimeout(() => transport.abort(), EXIT_GRACE_MS); };
+  const clearExitGrace = () => {
+    clearTimeout(grace);
+    signal.removeEventListener("abort", afterAbort);
+  };
+  signal.addEventListener("abort", afterAbort, { once: true });
   const response = await api.request(machine + "/exec", {
     method: "POST",
     headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
-    signal,
-    body: JSON.stringify({
-      argv,
-      ...(cwd !== undefined && { cwd: cwd === "." ? WORKSPACE : workspacePath(api, cwd) }),
-      ...(env !== undefined && { envs: env }),
-      timeoutSeconds: Math.ceil(timeoutMs / 1_000),
-    }),
-  }, { uncertain: true });
+    signal: transport.signal,
+    body,
+  }, { uncertain: true }).catch(error => {
+    clearExitGrace();
+    throw error;
+  });
   if (!response.body || response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "text/event-stream") {
+    clearExitGrace();
     discard(response);
     throw unknownResult();
   }
@@ -74,7 +93,7 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
     }
   }
 
-  function readLine(line: string): number | undefined {
+  function readLine(line: string): Terminal | undefined {
     if (line) {
       const delimiter = line.indexOf(":");
       const field = delimiter < 0 ? line : line.slice(0, delimiter);
@@ -84,17 +103,18 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
       return;
     }
     const type = event;
-    const payload = data.join("\n");
+    const payload = data.length ? data.join("\n") : undefined;
     event = "";
     data = [];
     eventChars = 0;
+    if (payload === undefined) return;
     if (type === "error") throw unknownResult();
     if (type === "stdout" || type === "stderr") {
+      if (signal.aborted) return;
       const { data: chunk } = record(JSON.parse(payload));
       if (typeof chunk !== "string") throw unknownResult();
       announceStart();
-      if (signal.aborted) throw unknownResult();
-      (type === "stdout" ? stdout : stderr)(chunk);
+      if (!signal.aborted) (type === "stdout" ? stdout : stderr)(chunk);
     }
     if (type === "exit") {
       const { exitCode, timedOut } = record(JSON.parse(payload));
@@ -102,22 +122,21 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
         throw unknownResult();
       }
       // The API uses the same event when it never started the command.
+      if (signal.aborted) return { exitCode, timedOut };
       if (timedOut) throw unknownResult();
       announceStart();
-      if (signal.aborted) throw unknownResult();
-      stdout("", true);
-      if (signal.aborted) throw unknownResult();
-      stderr("", true);
-      return exitCode;
+      if (!signal.aborted) stdout("", true);
+      if (!signal.aborted) stderr("", true);
+      return { exitCode, timedOut };
     }
   }
 
   const cancel = () => { void reader.cancel().catch(() => {}); };
-  signal.addEventListener("abort", cancel, { once: true });
+  transport.signal.addEventListener("abort", cancel, { once: true });
   try {
-    while (!signal.aborted) {
+    while (!transport.signal.aborted) {
       const chunk = await reader.read();
-      if (signal.aborted) break;
+      if (transport.signal.aborted) break;
       // Only a trailing CR from the previous chunk can become a delimiter.
       endings.lastIndex = Math.max(0, buffer.length - 1);
       buffer += decoder.decode(chunk.value, { stream: !chunk.done });
@@ -129,9 +148,8 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
           eventChars += end - start;
           if (eventChars > MAX_EVENT_CHARS) throw unknownResult();
         }
-        const exitCode = readLine(buffer.slice(start, ending.index));
-        if (exitCode !== undefined) return { exitCode };
-        if (signal.aborted) break;
+        const terminal = readLine(buffer.slice(start, ending.index));
+        if (terminal) return terminal;
         start = end;
       }
       buffer = buffer.slice(start);
@@ -142,7 +160,8 @@ export async function execute(api: Api, machine: string, input: AdapterExecOptio
   } catch {
     throw unknownResult();
   } finally {
-    signal.removeEventListener("abort", cancel);
+    clearExitGrace();
+    transport.signal.removeEventListener("abort", cancel);
     cancel();
     reader.releaseLock();
   }

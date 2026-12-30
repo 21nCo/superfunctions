@@ -3,7 +3,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { RunFnError, type AdapterMachine, type MachineMetadata, type RunFnAdapter } from "@runfn/core";
 import { execute, MAX_EXEC_MS } from "./exec.js";
 import { transfers } from "./files.js";
-import { absent, connect, discard, readJson, record, unknownResult, type InstaboxOptions } from "./http.js";
+import {
+  absent, connect, discard, getMachine, machinePath, MACHINE_ID, readJson, record, unknownResult, type InstaboxOptions,
+} from "./http.js";
 
 export type { InstaboxOptions } from "./http.js";
 
@@ -21,7 +23,6 @@ const RENEW_REQUEST_MS = 5_000;
 const RENEW_RESERVE_MS = 2 * RENEW_REQUEST_MS;
 const LIFE_LABEL = "runfn.maxLifeMs";
 const LEASE_LABEL = "runfn.leaseMs";
-const MACHINE_ID = /^m_[a-z2-7]{26}$/;
 const OPERATION_ID = /^op_[a-zA-Z0-9_-]+$/;
 const METADATA_KEY = /^[a-zA-Z0-9_.-]{1,64}$/;
 
@@ -56,10 +57,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
     return typeof value === "string" && pattern.test(value) && !api.containsKey(value);
   }
 
-  function machineRoute(id: string) {
-    if (!safeId(id, MACHINE_ID)) throw new RunFnError("INVALID_INPUT");
-    return "/v1/machines/" + id;
-  }
+  const machineRoute = (id: string) => machinePath(api, id);
 
   function metadata(value: unknown, code: "INVALID_INPUT" | "PROVIDER_UNAVAILABLE"): MachineMetadata {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new RunFnError(code);
@@ -74,16 +72,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
     return labels;
   }
 
-  async function getRaw(id: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
-    try {
-      const machine = record(await readJson(await api.request(machineRoute(id), { signal })));
-      if (machine.id !== id) throw new RunFnError("PROVIDER_UNAVAILABLE");
-      return machine;
-    } catch (error) {
-      if (absent(error)) return null;
-      throw error;
-    }
-  }
+  const getRaw = (id: string, signal: AbortSignal) => getMachine(api, id, signal);
 
   function describe(machine: Record<string, unknown>): AdapterMachine {
     const { id, state, vault } = machine;
@@ -261,7 +250,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
       const body = JSON.stringify({
         ...(template !== undefined && { templateId: template }),
         ...spec,
-        metadata: stored,
+        metadata: Object.fromEntries(Object.keys(stored).sort().map(key => [key, stored[key]])),
         deleteAfterSeconds,
         vault: false,
       });
@@ -365,7 +354,7 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
       renewals.set(id, next);
       return next.finally(() => { if (renewals.get(id) === next) renewals.delete(id); });
     },
-    exec: (id, input) => execute(api, machineRoute(id), input),
+    exec: (id, input) => execute(api, machineRoute(id), input).then(({ exitCode }) => ({ exitCode })),
     ...transfers(api, machineRoute, Buffer.from(apiKey)),
   };
   Object.defineProperty(adapter, "secrets", { enumerable: false });

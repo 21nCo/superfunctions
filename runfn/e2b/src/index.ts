@@ -61,6 +61,7 @@ interface Creation {
   next: Promise<AdapterMachine>;
   request?: SandboxOpts;
   refusal?: RunFnError;
+  acknowledged?: Awaited<ReturnType<E2BSandbox["create"]>>;
 }
 
 export interface E2BAdapter extends RunFnAdapter {
@@ -196,21 +197,23 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }
   }
 
-  async function findOperation(operation: string, fingerprint?: string): Promise<string | undefined> {
-    let found: string | undefined;
+  async function findOperation(operation: string, fingerprint?: string) {
+    let found: { id: string; fingerprint: string } | undefined;
     for await (const page of listPages({ [META.operation]: operation })) {
       for (const item of page) {
         if (item.metadata[META.operation] !== operation) continue;
-        if (fingerprint !== undefined && item.metadata[META.request] !== fingerprint) throw new RunFnError("INVALID_INPUT");
-        if (found && found !== item.sandboxId) throw unknown();
-        found = item.sandboxId;
+        const request = item.metadata[META.request];
+        if (fingerprint !== undefined && request !== fingerprint) throw new RunFnError("INVALID_INPUT");
+        if (!request || (found && (found.id !== item.sandboxId || found.fingerprint !== request))) throw unknown();
+        found = { id: item.sandboxId, fingerprint: request };
       }
     }
     return found;
   }
 
-  async function recover({ operation, fingerprint }: Creation): Promise<AdapterMachine | null> {
-    const found = await findOperation(operation, fingerprint);
+  async function recover(creation: Creation): Promise<AdapterMachine | null> {
+    const { operation, fingerprint, acknowledged } = creation;
+    const found = (await findOperation(operation, fingerprint))?.id;
     if (found === undefined) return null;
     const details = await lookup(found);
     if (!details) throw new RunFnError("NOT_FOUND");
@@ -226,6 +229,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }
     const machine = fromDetails(details);
     if (!machine) throw new RunFnError("NOT_FOUND");
+    if (details.state === "running" && acknowledged?.sandboxId === found && acknowledged.guest) {
+      handles.set(found, acknowledged.guest);
+    }
+    creation.acknowledged = undefined;
     if (details.state === "running" && !details.guest && !handles.has(found)) throw unknown();
     return machine;
   }
@@ -252,18 +259,20 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       }
       throw wasRefused(error) ? mapError(error) : unknown();
     }
-    const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
-    if (allocation.guest) handles.set(id, allocation.guest);
     try {
+      const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
+      creation.acknowledged = allocation;
       const details = await lookup(id);
-      if (!details) throw unknown();
+      if (!details || details.metadata[META.operation] !== operation ||
+          details.metadata[META.request] !== fingerprint) throw unknown();
       const machine = fromDetails(details);
-      if (details.metadata[META.operation] !== operation || details.metadata[META.request] !== fingerprint ||
-          !machine || details.endAt > machine.expiresAt || details.state !== "running" ||
+      if (!machine || details.endAt > machine.expiresAt || details.state !== "running" ||
           !details.killOnTimeout || details.autoResume || details.publicTraffic !== false) {
         await stopUnsafe(id);
       }
       if (!allocation.guest) throw unknown();
+      handles.set(id, allocation.guest);
+      creation.acknowledged = undefined;
       return machine!;
     } catch {
       // The allocation was acknowledged. The next create may only read back
@@ -275,9 +284,10 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
   async function firstAttempt(creation: Creation, input: AdapterCreateOptions, labels: MachineMetadata,
     leaseMs: number, refusal: RunFnError | undefined, signal?: AbortSignal) {
     const recovered = await invoke(async () => {
-      if (input.snapshot !== undefined) await requireSnapshot(creation.source);
       const found = await recover(creation);
-      if (!found && signal?.aborted) throw new RunFnError("ABORTED");
+      if (found) return found;
+      if (signal?.aborted) throw new RunFnError("ABORTED");
+      if (input.snapshot !== undefined) await requireSnapshot(creation.source);
       return found;
     }).catch(error => {
       // A read-only retry failed before it could submit another create.
@@ -341,6 +351,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       try {
         return await call(sandbox, checked, transferSignal(remaining, user));
       } catch (error) {
+        if (error instanceof RunFnError && error.code === "RESULT_UNKNOWN") throw error;
         if (user?.aborted) throw new RunFnError("ABORTED");
         throw error;
       }
@@ -507,9 +518,13 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
 
     stopByOperation: (operationId) => invoke(async () => {
       const operation = operationKey(operationId);
-      const id = await findOperation(operation, attempts.get(operation)?.fingerprint);
+      const found = await findOperation(operation, attempts.get(operation)?.fingerprint);
       // A delayed allocation can appear after an empty list.
-      if (id === undefined) throw unknown();
+      if (!found) throw unknown();
+      const { id, fingerprint } = found;
+      const details = await lookup(id).catch(() => { throw unknown(); });
+      if (!details || details.metadata[META.operation] !== operation ||
+          details.metadata[META.request] !== fingerprint) throw unknown();
       await adapter.stop(id);
       if (await lookup(id)) throw new RunFnError("STOP_FAILED");
     }, "STOP_FAILED"),

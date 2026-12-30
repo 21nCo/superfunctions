@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { RunFnError, runfn, type Machine, type RunFnAdapter } from "@runfn/core";
 import { makeAdapter } from "../src/index.js";
 import { createSdkSandbox, type E2BSandbox } from "../src/sdk.js";
-import { guardLiveE2B, LIFE, LIVE_LABEL } from "../src/__tests__/live-guard.js";
+import { guardE2BKill, guardLiveE2B, LIFE } from "../src/__tests__/live-guard.js";
 
 export const MINUTE = 60_000;
 export const PAUSE_LIFE = 70 * MINUTE;
@@ -22,18 +22,7 @@ export function diagnostic(error: unknown) {
 export function connect(apiKey: string, run: string, plan: Plan) {
   let sdk!: E2BSandbox;
   const adapter = makeAdapter({ apiKey, plan }, options => {
-    const provider = createSdkSandbox(options);
-    sdk = {
-      ...provider,
-      // The adapter can stop an allocation itself when a verification fails.
-      // Apply the same ownership check to those stops at the SDK boundary.
-      async kill(id, request) {
-        const info = await provider.getInfo(id);
-        if (!info) return false;
-        if (info.sandboxId !== id || info.metadata[LIVE_LABEL] !== run) throw new RunFnError("STOP_FAILED");
-        return provider.kill(id, request);
-      },
-    };
+    sdk = guardE2BKill(createSdkSandbox(options), run);
     return sdk;
   });
   return { adapter, sdk };
@@ -57,13 +46,16 @@ export interface Point {
   execute(context: PointContext): Promise<string>;
 }
 
-export async function runPoints(points: readonly Point[], { plan, signal, log, open }: {
+export async function runPoints(points: readonly Point[], { plan, signal: callerSignal, log, open }: {
   plan: Plan;
   signal: AbortSignal;
   log: (line: string) => void;
   open: (run: string, plan: Plan) => { adapter: RunFnAdapter; sdk: E2BSandbox };
 }) {
   const began = performance.now();
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([callerSignal, deadline.signal]);
+  const timer = setTimeout(() => deadline.abort(new LiveFailure("15-minute run limit reached.")), 15 * MINUTE);
   let starts = 0;
   let reservedMs = 0;
   let confirmed = 0;
@@ -158,6 +150,7 @@ export async function runPoints(points: readonly Point[], { plan, signal, log, o
     if (error instanceof RunFnError) throw new RunFnError(error.code);
     throw new LiveFailure(diagnostic(error));
   } finally {
+    clearTimeout(timer);
     const minutes = (performance.now() - began) / MINUTE;
     const budget = reservedMs / 1000 * BASE_DOLLARS_PER_SECOND;
     log(`Elapsed ${minutes.toFixed(2)} min. ${starts}/${MAX_STARTS} starts. Estimated compute ceiling $${budget.toFixed(3)} at E2B base rates.`);

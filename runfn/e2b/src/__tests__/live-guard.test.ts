@@ -1,10 +1,36 @@
 import { RunFnError } from "@runfn/core";
 import { expect, it, vi } from "vitest";
-import { guardLiveE2B, LIFE } from "./live-guard.js";
-import { HOUR, setup } from "./fixture.js";
+import { guardE2BKill, guardLiveE2B, LIFE } from "./live-guard.js";
+import { makeAdapter } from "../index.js";
+import { E2BResponseError } from "../sdk.js";
+import { apiKey, HOUR, setup } from "./fixture.js";
 
 const run = "test-run";
 const request = (idempotencyKey: string, maxLifeMs = LIFE) => ({ idempotencyKey, maxLifeMs });
+
+it("checks the current run at the SDK boundary, including automatic cleanup", async () => {
+  const { sdk, boxes, count, state } = setup();
+  const guarded = guardE2BKill(sdk, run);
+  const real = makeAdapter({ apiKey }, () => guarded);
+  const live = guardLiveE2B(real, guarded, run);
+  let reads = 0;
+  state.intercept = async ({ method }, next) => {
+    const result = await next();
+    if (method === "create") {
+      [...boxes.values()][0].publicTraffic = true;
+    }
+    if (method === "getInfo" && ++reads === 2) {
+      return { ...result as object, metadata: { runfnLive: "other-run" } };
+    }
+    return result;
+  };
+  await expect(live.adapter.create(request("wrong-run-at-kill"))).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+  expect(count("kill")).toBe(0);
+  expect(boxes.size).toBe(1);
+  state.intercept = undefined;
+  await live.cleanup();
+  expect(boxes.size).toBe(0);
+});
 
 it("admits only two overlapping starts, bounds their timers, and cleans up only labelled machines", async () => {
   const { adapter: real, sdk, add, boxes, count, calls } = setup();
@@ -56,6 +82,19 @@ it("stops a machine only visible in the first cleanup poll", async () => {
   expect(boxes.has(machine.id)).toBe(false);
 });
 
+it("keeps polling after a transient stop failure on a newly listed machine", async () => {
+  let lists = 0;
+  const { adapter, sdk, add, boxes, count } = setup({ intercept: ({ method }, next) => {
+    if (method === "kill" && count("kill") === 1) throw new TypeError("test connection lost");
+    const result = next();
+    return method === "list" && ++lists === 1 ? [] : result;
+  } });
+  const machine = add("base", { runfnLive: run }, HOUR);
+  await guardLiveE2B(adapter, sdk, run).cleanup();
+  expect(count("kill")).toBe(2);
+  expect(boxes.has(machine.id)).toBe(false);
+});
+
 it("retries a listed machine after the first lookup misses it", async () => {
   let lists = 0;
   const { adapter, sdk, add, boxes } = setup({ intercept: ({ method }, next) => {
@@ -66,6 +105,42 @@ it("retries a listed machine after the first lookup misses it", async () => {
   vi.spyOn(sdk, "getInfo").mockResolvedValueOnce(null);
   await guardLiveE2B(adapter, sdk, run).cleanup();
   expect(boxes.has(machine.id)).toBe(false);
+});
+
+it.each(["lookup miss", "stop failure"])("retries an acknowledged ID omitted from listings after %s", async fault => {
+  const { adapter, sdk, boxes, state } = setup();
+  const live = guardLiveE2B(adapter, sdk, run);
+  const machine = await live.adapter.create(request("unlisted"));
+  let failed = false;
+  state.intercept = ({ method }, next) => {
+    if (method === "list") return Promise.resolve(next()).then(() => []);
+    if (!failed && method === (fault === "lookup miss" ? "getInfo" : "kill")) {
+      failed = true;
+      if (fault === "lookup miss") return null;
+      throw new TypeError("test connection lost");
+    }
+    return next();
+  };
+  await live.cleanup();
+  expect(failed).toBe(true);
+  expect(boxes.has(machine.id)).toBe(false);
+});
+
+it("reports a known machine when both read paths keep missing it", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter, sdk, boxes } = setup();
+    const live = guardLiveE2B(adapter, sdk, run);
+    const machine = await live.adapter.create(request("missing-from-both-reads"));
+    vi.spyOn(sdk, "getInfo").mockResolvedValue(null);
+    vi.spyOn(sdk, "list").mockReturnValue({ hasNext: false, nextToken: undefined, nextItems: async () => [] });
+    const check = expect(live.cleanup()).rejects.toMatchObject({ errors: [{ code: "STOP_FAILED" }] });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await check;
+    expect(boxes.has(machine.id)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("reports only a validated RunFn error for a cleanup failure", async () => {
@@ -118,27 +193,26 @@ it.each([
   }
 });
 
-it("recovers an unacknowledged snapshot by exact name and confirms deletion", async () => {
+it.each([false, true])("leaves a foreign exact-name snapshot after a create error (refused: %s)", async refused => {
   const { adapter: real, sdk, snapshots, calls, state } = setup();
   const live = guardLiveE2B(real, sdk, run);
   const machine = await live.adapter.create(request("snapshot-source"));
   const name = "runfn-suite-" + "00000000-0000-4000-8000-000000000001";
-  const neighbour = { snapshotId: "test-unrelated-snapshot", names: [name + "-unrelated"] };
-  snapshots.push(neighbour);
+  const foreign = { snapshotId: "test-other-team/test-unrelated-snapshot:default", names: [name] };
   state.intercept = ({ method }, next) => {
-    const result = next();
-    if (method === "list") return [];
-    if (method === "createSnapshot") throw new TypeError("test connection lost");
-    return result;
+    if (method === "createSnapshot") {
+      snapshots.push(foreign);
+      throw refused ? new E2BResponseError(429) : new TypeError("test connection lost");
+    }
+    return next();
   };
-  await expect(live.adapter.createSnapshot!(machine.id, { name })).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
-  expect(snapshots).toHaveLength(2);
-  await live.adapter.deleteSnapshot!(neighbour.snapshotId);
-  await live.cleanup();
-  expect(snapshots).toEqual([neighbour]);
-  const deletes = calls.filter(({ method }) => method === "deleteSnapshot");
-  expect(deletes.map(({ args }) => args[0])).toEqual([`test-team/${name}:default`]);
-  expect(calls.at(-1)?.method).toBe("listSnapshots");
+  await expect(live.adapter.createSnapshot!(machine.id, { name })).rejects.toMatchObject({
+    code: refused ? "PROVIDER_BUSY" : "RESULT_UNKNOWN",
+  });
+  if (refused) await live.cleanup();
+  else await expect(live.cleanup()).rejects.toMatchObject({ errors: [{ code: "RESULT_UNKNOWN" }] });
+  expect(snapshots).toEqual([foreign]);
+  expect(calls.some(({ method }) => method === "deleteSnapshot")).toBe(false);
 });
 
 it("names an acknowledged snapshot whose listing no longer confirms its name", async () => {
