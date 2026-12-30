@@ -157,15 +157,15 @@ function renderFunctionIndex(functions, content) {
     const primer = ["md", "mdx"].some((extension) =>
       [item.slug, `${item.slug}/index`].some((page) => Object.hasOwn(content, `functions/${page}.${extension}`)));
     const docs = primer
-      ? `[Primer](/docs/functions/${item.slug}) · [Docs](${item.href})`
+      ? `[Primer](/docs/functions/${item.slug})<br>[Docs](${item.href})`
       : `[Docs](${item.href})`;
-    sections.get(item.group).push(`| ${item.name} | ${item.status} | ${item.description} | ${docs} |`);
+    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${docs} |`);
   }
   return [
     `Browse ${functions.length} functions with public documentation.`,
     ...Array.from(sections, ([group, rows]) => [
-      `## ${group}`, "", "| Function | Status | Description | Documentation |",
-      "| --- | --- | --- | --- |", ...rows,
+      `## ${group}`, "", "| Function | Description | Docs |",
+      "| --- | --- | --- |", ...rows,
     ].join("\n")),
   ].join("\n\n");
 }
