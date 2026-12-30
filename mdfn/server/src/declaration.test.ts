@@ -80,3 +80,19 @@ it("checks transaction support only at startup and preserves the legacy error", 
     }));
   }
 });
+
+it("keeps callbacks that an options object inherits and calls them on that object", async () => {
+  class HostOptions implements MdfnServerOptions {
+    readonly database = memoryAdapter();
+    readonly durability = "ephemeral";
+    readonly #ownerId = "test-author";
+    authorize(_action: unknown, principal: { readonly id: string }) { return principal.id === this.#ownerId; }
+    resolvePrincipal() { return { id: this.#ownerId }; }
+    createId() { return "test-document"; }
+  }
+  const { service, router } = mdfn().createServer(new HostOptions());
+  await expect(service.create({ id: "test-author" }, { markdown: "# First" })).resolves.toMatchObject({ id: "test-document" });
+  await expect(service.create({ id: "test-stranger" }, { markdown: "# First" })).rejects.toMatchObject({ code: "MDFN_FORBIDDEN" });
+  const response = await router.handle(new Request("https://example.test/api/mdfn/documents/test-document"));
+  expect(response.status).toBe(200);
+});
