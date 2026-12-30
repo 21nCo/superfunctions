@@ -20,13 +20,15 @@ const job = (id: string, over: Record<string, unknown> = {}): any => ({
 const { webhookDeliveries, syncJobs, syncCheckpoints } = DEFAULT_PLUGFN_STORAGE_MODELS;
 const schemas = getSchema().schemas
   .filter(({ modelName }) => [webhookDeliveries, syncJobs, syncCheckpoints].includes(modelName))
-  .map((table) => table.modelName === syncCheckpoints ? {
-    ...table, fields: { ...table.fields,
-      // MySQL cannot make the unique key from unbounded TEXT.
-      connectionId: { ...table.fields.connectionId!, maxLength: 191 },
-      resource: { ...table.fields.resource!, maxLength: 191 },
-    },
-  } : table);
+  .map((table) => {
+    // MySQL cannot make primary or unique keys from unbounded TEXT.
+    const fields: typeof table.fields = { ...table.fields, id: { ...table.fields.id!, maxLength: 191 } };
+    if (table.modelName === syncCheckpoints) {
+      fields.connectionId = { ...table.fields.connectionId!, maxLength: 191 };
+      fields.resource = { ...table.fields.resource!, maxLength: 191 };
+    }
+    return { ...table, fields };
+  });
 
 for (const entry of liveSqlCases) {
   describe.runIf(entry.available)(`PlugFn on ${entry.name}`, () => {

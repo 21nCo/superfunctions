@@ -7,7 +7,7 @@ const schemas = getSchema().schemas
   .map((table) => {
     // MySQL's unique indexes need bounded strings. Keep the declared column names.
     const fields = { ...table.fields };
-    for (const name of ["documentId", "idempotencyKey"]) {
+    for (const name of ["id", "documentId", "idempotencyKey"]) {
       if (fields[name]) fields[name] = { ...fields[name], maxLength: 191 };
     }
     return { ...table, fields };
