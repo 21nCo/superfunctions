@@ -34,11 +34,12 @@ npx superfunctions validate
 
 The first command writes an ES module, `superfunctions.config.js`, if it is absent. It detects the ORM from `package.json` and defaults to Drizzle. The second checks the configuration structure.
 
-If your project declares `"type": "commonjs"` or omits `type`, run `npx superfunctions init`, then rename the generated file and validate it:
+If your project declares `"type": "commonjs"` or omits `type`, use an `.mjs` config. This sequence reuses an existing `superfunctions.config.mjs` and only runs initialization and renaming if that path is unused:
 
 ```sh
-mv superfunctions.config.js superfunctions.config.mjs
-npx superfunctions validate --config superfunctions.config.mjs
+if [ ! -e superfunctions.config.mjs ] && [ ! -L superfunctions.config.mjs ]; then
+  npx superfunctions init && mv -n superfunctions.config.js superfunctions.config.mjs
+fi && npx superfunctions validate --config superfunctions.config.mjs
 ```
 
 Use `--config superfunctions.config.mjs` with each command that reads the renamed file. Add your library declarations and adapter settings before generating migrations.

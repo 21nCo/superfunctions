@@ -13,7 +13,7 @@ Build the package from the [public source](https://github.com/21nCo/superfunctio
 
 ## Find and read the project configuration
 
-Run this in a directory that has a trusted `superfunctions.config.*` file, such as the one created by [CLI init](/docs/packages/tooling/cli). If your project declares `"type": "commonjs"` or omits `type`, rename the generated file to `superfunctions.config.mjs` first.
+Run this in a directory that has a trusted `superfunctions.config.*` file. Follow the [CLI configuration steps](/docs/packages/tooling/cli#initialize-and-validate-configuration) to set up or reuse an `.mjs` config in a CommonJS project.
 
 ```js
 import { findConfig, loadConfigModule } from "@superfunctions/project";
