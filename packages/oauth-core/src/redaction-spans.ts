@@ -415,6 +415,9 @@ function collectOptions(scan: Scan): void {
   const { text, context } = scan;
   const pattern = new RegExp(OPTION.source, "g");
   const escapedLineEnd = /(?:\\+t[ \t]*)*\\+[nr]/y;
+  const quotes = text.matchAll(/\\+["']?|["']/g);
+  const openQuotes = new Set<string>();
+  let nextQuote: ReturnType<typeof quotes.next> | undefined;
   const quotedValues = scan.spans.filter((span) => span.quoted).sort((left, right) => left.start - right.start);
   let nextQuoted = 0;
   // How far quoted values and option words reach. An option outside a masked
@@ -452,7 +455,19 @@ function collectOptions(scan: Scan): void {
       // The rest of a word that is already masked needs no second scan.
       if (!span && (resumed || value >= wordThrough)) span = optionWord(text, value);
     }
-    if (!span || (!resumed && span.quoted && closesString(text, span.start))) continue;
+    if (!span) continue;
+    if (!resumed && span.quoted && closesString(text, span.start)) {
+      if (!/\s/.test(text[span.start])) continue;
+      nextQuote ??= quotes.next();
+      while (!nextQuote.done && nextQuote.value.index + nextQuote.value[0].length < span.start) {
+        const { 0: quote, index } = nextQuote.value;
+        const apostrophe = quote === "'" && /\w/.test(text[index - 1] ?? "") && /\w/.test(text[index + 1] ?? "");
+        if (!apostrophe && !quote.endsWith("\\") && !openQuotes.delete(quote)) openQuotes.add(quote);
+        nextQuote = quotes.next();
+      }
+      const opening = openingQuote(text, span.start);
+      if (!opening || openQuotes.has(opening) || !text.startsWith(opening, span.end)) continue;
+    }
     scan.spans.push(span);
     if (resumed) resumeAt = span.end;
     if (span.quoted) quotedThrough = Math.max(quotedThrough, span.end);

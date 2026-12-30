@@ -227,6 +227,16 @@ it.each([
   expect(redact(JSON.stringify({ log: input }))).toBe(JSON.stringify({ log: expected }));
 });
 
+it("masks a quoted option beginning with a blank after an escaped line break", () => {
+  const input = JSON.stringify({ log: 'run\n--token " test-token-one" --verbose' });
+  expect(redact(input)).toBe(JSON.stringify({ log: `run\n--token "${MASK}" --verbose` }));
+});
+
+it("keeps the following field when a contraction precedes an option without a value", () => {
+  const input = String.raw`can't parse. msg="Enter:\n--password " ; level="info"`;
+  expect(redact(input)).toBe(input);
+});
+
 it.each(["\n", "\r\n"])("masks a shell word continued across encoded %j", (lineBreak) => {
   const input = JSON.stringify({ log: `run --token test-first\\${lineBreak}test-rest\n--password test-second` });
   const expected = JSON.stringify({ log: `run --token ${MASK} ${MASK}` });
