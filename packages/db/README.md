@@ -391,6 +391,34 @@ still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
 
+### NULL placement in ordering
+
+Databases disagree on where `NULL` sorts: PostgreSQL puts it last in ascending
+order, SQLite and MySQL put it first. Set `nulls` on an `orderBy` term to choose:
+
+```typescript
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [],
+  orderBy: [
+    { field: 'dueDate', direction: 'asc', nulls: 'last' },
+    { field: 'id', direction: 'asc' },
+  ],
+});
+```
+
+- `nulls` is `'first'` or `'last'` and does not depend on `direction`. On an adapter
+  that supports it, any other value throws a `TypeError` before a query runs.
+- Each term has its own setting. A term without `nulls` keeps the adapter's
+  default order.
+- `NULL` values of one field are equal, so the next term orders those rows.
+
+Check `adapter.capabilities.operations.orderNullPlacement === true` before using
+`nulls`. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+it. An adapter without this capability, such as Kysely or Prisma, throws
+`OperationNotSupportedError` before a query runs whenever `nulls` is set, even to an
+invalid value.
+
 ### Namespace Isolation
 
 Scope records by the `namespace` supplied on each operation:
