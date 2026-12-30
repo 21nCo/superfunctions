@@ -38,7 +38,7 @@ For `@superfunctions/queue`, pass the claim's `attempt` to lease extensions, ack
 | Verify and accept | Verify the exact received body before parsing or acting. For Standard Webhooks, validate the timestamp and use the verified event ID to deduplicate deliveries. Return success only after durable acceptance. |
 | Retry or escalate | Treat a successful response as delivered. Retry transient failures with a bounded attempt budget and backoff. Surface permanent or exhausted failures for investigation or deliberate replay. |
 
-For a sender that uses Standard Webhooks, this Node.js helper checks the signature before handing the body to application code. Call it before consuming the request body. The signature verifier checks freshness and uses a timing-safe comparison.
+For a sender that uses Standard Webhooks with a UTF-8 payload, this Node.js helper checks the signature before handing the body to application code. Call it before consuming the request body. The helper preserves a leading byte order mark if present and rejects malformed UTF-8. The signature verifier checks freshness and uses a timing-safe comparison.
 
 ```ts
 import { verifyStandardWebhookSignature } from "@superfunctions/webhooks";
@@ -49,7 +49,13 @@ export async function readVerifiedWebhook(request: Request, secret: string) {
   const signature = request.headers.get("webhook-signature");
   if (!id || !timestamp || !signature) return null;
 
-  const body = await request.text();
+  const bytes = await request.arrayBuffer();
+  let body: string;
+  try {
+    body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
   if (!verifyStandardWebhookSignature(body, { id, timestamp, signature }, secret)) {
     return null;
   }
