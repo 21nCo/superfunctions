@@ -213,6 +213,17 @@ describe("cache.staleTimeMs", () => {
     expect((await comeBack(list)).requests).toBe(1);
   });
 
+  it("needs one read when a second write lands after the first refresh was skipped", async () => {
+    const client = createClient();
+    const list = client.table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    await client.table("note").mutate(insert());
+    // The refresh of the first write comes due while no one reads.
+    await settle();
+    await client.table("note").mutate(insert({ id: "x:2" }));
+    expect((await comeBack(list)).requests).toBe(1);
+  });
+
   it("re-reads after a failed refresh", async () => {
     const list = createClient().table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
@@ -266,6 +277,40 @@ describe("local writes while no one subscribes", () => {
     expect(queried).toEqual([]);
     expect((await comeBack(list)).requests).toBe(1);
     // That read makes the result fresh again.
+    expect((await comeBack(list)).requests).toBe(0);
+  });
+
+  it.each([
+    ["a silent write", (c: any) => c.mutate({ resource: "note", version: 1, ...insert({ silent: true }) })],
+    ["a transaction", (c: any) => c.transact({ steps: [{ mutation: { resource: "note", version: 1, ...insert() } }] })],
+  ])("%s counts from the moment it is called", async (_name, write) => {
+    const client = createClient();
+    const list = client.table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    const writing = write(client);
+    expect((await comeBack(list)).requests).toBe(1);
+    await writing;
+  });
+
+  it("a transaction that fails before it is sent leaves no write running", async () => {
+    const provider = {
+      keyRef: "test-key",
+      encrypt: async () => { throw new Error("no key"); },
+      decrypt: async () => new Uint8Array(),
+    };
+    const client = createClient({
+      e2ee: {
+        enabled: true,
+        provider,
+        plaintextFields: ({ resource }: { resource: string }) => resource === "note" ? ["label"] : [],
+      } as any,
+    });
+    const list = client.table("note").signal({}, fresh);
+    await visit(list);
+    const steps = [{ mutation: { resource: "other", version: 1, ...insert() } }];
+    await expect(client.transact({ steps })).rejects.toThrow();
+    expect(vi.mocked(DefaultHttpTransport.prototype.transact)).not.toHaveBeenCalled();
+    expect((await comeBack(list)).requests).toBe(1);
     expect((await comeBack(list)).requests).toBe(0);
   });
 
