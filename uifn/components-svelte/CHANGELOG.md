@@ -2,7 +2,7 @@
 
 ## 0.0.52
 
-- Update the Svelte adapter pin so a replacement Input or Textarea preserves a user’s empty edit when its reset default changes.
+- Preserve what the user typed or cleared in a styled Input or Textarea when the app replaces its element and later changes the reset default.
 
 ## 0.0.51
 

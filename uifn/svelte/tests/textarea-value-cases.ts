@@ -128,18 +128,18 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
-    it.runIf(drawn).each(['', 'typed'])(
-      'keeps the user edit %j when a swapped field gets a new default',
-      async (text) => {
+    it.runIf(drawn).each([['', ''], ['typed', ''], ['typed', 'typed']])(
+      'keeps the user edit %j when a field swapped in with default %j gets a new default',
+      async (text, swapDefault) => {
         const fieldType = element === 'input' ? { type: 'text' } : {};
         const { setField, swap } = await show({ mode: 'none', field: { ...fieldType, defaultValue: 'start' } });
         const original = field();
         expect(shown()).toBe('start');
         await type(text);
-        await setField({ ...fieldType, defaultValue: '' });
+        await setField({ ...fieldType, defaultValue: swapDefault });
         await swap();
         expect(field()).not.toBe(original);
-        expect(field().defaultValue).toBe('');
+        expect(field().defaultValue).toBe(swapDefault);
         expect([shown(), appText()]).toEqual([text, null]);
 
         await setField({ ...fieldType, defaultValue: 'updated' });
