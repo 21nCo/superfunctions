@@ -102,9 +102,9 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
 
 function npmComparator(comparator: string): string {
   const [, operator, spec] = /^(\^|~|[<>]=?|=)?(.*)$/.exec(comparator)!;
-  if (versionCore(spec)) return (operator ?? '') + spec.replace(/^v/i, '');
+  if (VERSION.test(spec) && versionCore(spec)) return (operator ?? '') + spec;
   if ((spec === '' && !operator) || /^[x*]$/i.test(spec)) return comparator;
-  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[x*]))?(?:\.[x*])?$/i.exec(spec);
+  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.[xX*])?$/.exec(spec);
   if (!partial) throw new Error('Unsupported npm comparator');
 
   // Expand partial lower bounds before comparing a prerelease to the stable boundary.

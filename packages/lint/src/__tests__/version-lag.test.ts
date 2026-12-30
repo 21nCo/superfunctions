@@ -140,6 +140,7 @@ it.each([
   ['authfn', '>0.4 >=0.5.0-beta.1', 'authfn', '0.5.0-beta.2', unknownRule],
   ['authfn', '>=0.4.0-beta.1 <0.5', 'authfn', '0.4.0-beta.2', lagRule],
   ['authfn', '0.4.0+bad..metadata', 'authfn', '0.4.0', unknownRule],
+  ['authfn', '>=V0.4.0 <0.5', 'authfn', '0.4.0', unknownRule],
   ['authfn', '^0.4.0', 'authfn', '0.4.0+bad..metadata', unknownRule],
   ['authfn', '^0.4.0', 'authfn', '0.4.0+valid.01', lagRule],
 ] as const)('checks version evidence for %s at %s with %s %s (%s)', async (name, spec, installedName, version, rule) => {
