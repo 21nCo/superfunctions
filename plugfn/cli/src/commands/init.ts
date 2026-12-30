@@ -62,7 +62,7 @@ export function createPlug(options: Pick<PlugFnConfig, 'database' | 'auth'>) {
   }
 
   // A config from before `createPlug` stays as it is, and the example cannot import from it.
-  const hasCreatePlug = /export (?:async function|function|const) createPlug\b/.test(readFileSync(configPath, 'utf8'));
+  const hasCreatePlug = /^export (?:function|const) createPlug\b/m.test(readFileSync(configPath, 'utf8'));
 
   // Create .env.example
   const envPath = join(directory, '.env.example');
@@ -88,7 +88,7 @@ ENCRYPTION_KEY=replace-with-a-32-byte-hex-key
   // Create example file
   const examplePath = join(directory, 'src/example.ts');
   if (!hasCreatePlug) {
-    console.log('- Skipped src/example.ts: plugfn.config.ts does not export createPlug');
+    console.log('- Skipped src/example.ts: plugfn.config.ts does not export the createPlug function it needs');
   } else if (!existsSync(examplePath)) {
     writeFileSync(
       examplePath,

@@ -22,7 +22,25 @@ import { plugfn } from "plugfn";
 export const plugApp = plugfn();
 ```
 
-List `./plugfn-app.ts` under `libraries` in your Superfunctions config and run `superfunctions generate-schema` to generate the tables. The declaration exposes `getSchema()` without a database, network, or secrets.
+Install the CLI and TypeScript, which it needs to start:
+
+```sh
+npm install --save-dev superfunctions typescript@^5.5.0
+```
+
+List the module under `libraries` in `superfunctions.config.mjs`:
+
+```js
+export default { libraries: ["./plugfn-app.ts"] };
+```
+
+Then generate the tables:
+
+```sh
+npx superfunctions generate-schema --config superfunctions.config.mjs --library plugfn --dialect postgres
+```
+
+The command writes the Drizzle tables to `superfunctions/plugfn-schema.ts`. The declaration exposes `getSchema()` without a database, network, or secrets.
 
 Keep server startup in a server-only module. The following factory accepts the host's durable database and verified session resolver explicitly:
 

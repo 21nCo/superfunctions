@@ -27,8 +27,12 @@ describe('plugfn init', () => {
     expect(output.join('\n')).toContain('Call createPlug() from plugfn.config.ts in your server');
   });
 
-  it('keeps an older config and writes no example that cannot import from it', async () => {
-    const config = "import { plugFn } from 'plugfn';\nexport const plug = plugFn({} as never);\n";
+  it.each([
+    ['no createPlug', 'export const plug = plugFn({} as never);'],
+    ['createPlug only in a comment', '// export function createPlug() {}'],
+    ['an async createPlug', 'export async function createPlug() {}'],
+  ])('keeps an older config with %s and writes no example', async (_case, body) => {
+    const config = `import { plugFn } from 'plugfn';\n${body}\n`;
     writeFileSync(join(directory, 'plugfn.config.ts'), config);
 
     await initCommand({ directory });

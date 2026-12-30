@@ -49,7 +49,8 @@ plug.providers.register(linearProvider);
 const router = createPlugFnRouter(plug);
 ```
 
-List `./plugfn-app.ts` under `libraries` in the Superfunctions config for `superfunctions generate-schema`.
+To generate the tables, run `npm install --save-dev superfunctions typescript@^5.5.0`, list `./plugfn-app.ts`
+under `libraries` in your Superfunctions config and run `npx superfunctions generate-schema --library plugfn`.
 The CLI can load `plugApp.getSchema()` without a database, network, or encryption key. At runtime, await
 `plug.ready` before serving requests so persisted workflow triggers are restored.
 

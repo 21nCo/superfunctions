@@ -66,8 +66,25 @@ plug.providers.register(linearProvider);
 plug.providers.register(notionProvider);
 ```
 
-Add `./plugfn-app.ts` to `libraries` in your Superfunctions config and run `superfunctions generate-schema`
-to generate the tables. The declaration loads without a database, network, or secrets. Start the server only
+Install the CLI and TypeScript, which it needs to start:
+
+```sh
+npm install --save-dev superfunctions typescript@^5.5.0
+```
+
+List the module under `libraries` in `superfunctions.config.mjs`:
+
+```js
+export default { libraries: ["./plugfn-app.ts"] };
+```
+
+Then generate the tables:
+
+```sh
+npx superfunctions generate-schema --config superfunctions.config.mjs --library plugfn --dialect postgres
+```
+
+The command writes the Drizzle tables to `superfunctions/plugfn-schema.ts`. The declaration loads without a database, network, or secrets. Start the server only
 after provisioning its tables and await `plug.ready` before serving requests.
 
 Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to
