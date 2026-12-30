@@ -11,7 +11,6 @@ import {
   getJoinStoreKey,
   getRelationJoinTableName,
   htreeLinkClosesCycle,
-  indexLinkedHtreeChildren,
   linkedHtreeChildren,
   normalizeRelationPayload,
   RELATION_CAPABILITY_FIELD_DEFS,
@@ -252,15 +251,19 @@ async function updateAncestorInactive(
 
 function indexHtreePlacement(relation: DatafnRelationSchema, rows: ReadonlyMap<string, Record<string, unknown>>) {
   const pathField = htreePathField(relation);
+  const fkField = htreeFkField(relation);
   const byPath = new Map<string, Record<string, unknown>[]>();
+  const byParent = new Map<string, Record<string, unknown>[]>();
   for (const row of rows.values()) {
     const path = row[pathField];
-    if (typeof path !== "string") continue;
-    const siblings = byPath.get(path);
+    const index = typeof path === "string" ? byPath : byParent;
+    const key = typeof path === "string" ? path : row[fkField];
+    if (typeof key !== "string") continue;
+    const siblings = index.get(key);
     if (siblings) siblings.push(row);
-    else byPath.set(path, [row]);
+    else index.set(key, [row]);
   }
-  return { byPath, byParent: indexLinkedHtreeChildren(relation, rows.values()) };
+  return { byPath, byParent };
 }
 
 export async function applyInactivePropagation(
@@ -312,7 +315,7 @@ export async function applyInactivePropagation(
         }
         const children = [
           ...(placement.byPath.get(childPath) ?? []),
-          ...(placement.byParent.get(seed.id) ?? []),
+          ...linkedHtreeChildren(relation, placement.byParent.get(seed.id) ?? [], seed.id),
         ];
         for (const child of children) {
           // A previous edge may have updated this row's flag during the pass.

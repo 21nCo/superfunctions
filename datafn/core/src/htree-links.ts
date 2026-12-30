@@ -28,21 +28,6 @@ export function linkedHtreeChildren(
   return rows.filter((row) => row.id !== parentId && linkedHtreeParentId(relation, row) === parentId);
 }
 
-export function indexLinkedHtreeChildren(
-  relation: DatafnRelationSchema,
-  rows: Iterable<Row>,
-): Map<string, Row[]> {
-  const byParent = new Map<string, Row[]>();
-  for (const row of rows) {
-    const parentId = linkedHtreeParentId(relation, row);
-    if (parentId === undefined || parentId === row.id) continue;
-    const siblings = byParent.get(parentId);
-    if (siblings) siblings.push(row);
-    else byParent.set(parentId, [row]);
-  }
-  return byParent;
-}
-
 /**
  * Whether the row names itself as parent or a chain of pathless links leads
  * back to it. Passing inactivity through these links would keep the rows inactive.
@@ -98,7 +83,14 @@ export function selectLinkedHtreeRows(options: {
   const treeFields = [relation.pathField || "parentPath", relationFkFieldForHtree(relation)];
   if (!resource || !canReadFields(schema, resource, treeFields)) return selected;
 
-  const byParent = indexLinkedHtreeChildren(relation, rows);
+  const byParent = new Map<string, Row[]>();
+  for (const row of rows) {
+    const parentId = linkedHtreeParentId(relation, row);
+    if (parentId === undefined || parentId === row.id) continue;
+    const siblings = byParent.get(parentId);
+    if (siblings) siblings.push(row);
+    else byParent.set(parentId, [row]);
+  }
 
   const capabilities = resolveCapabilities(schema.capabilities, resource.capabilities);
   const hidesArchived = metadata?.includeArchived !== true && capabilities.includes("archivable");

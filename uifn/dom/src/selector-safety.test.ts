@@ -209,3 +209,55 @@ describe('menu item lookup by data-value', () => {
     platform.destroy();
   });
 });
+
+describe('Menu DOM setup on a shared platform', () => {
+  function setup() {
+    const platform = createUIFnDomPlatform({ root: document });
+    // The shared layer stack owns its document listeners for the platform's whole lifetime.
+    void platform.layers;
+    const controller = createMenuController({}, { scopeId: 'example-menu' });
+    const trigger = document.createElement('button');
+    const content = document.createElement('div');
+    document.body.append(trigger, content);
+    return { platform, controller, trigger, content };
+  }
+
+  it('waits for an unresolved portal callback without acquiring resources', () => {
+    const fixture = setup();
+    const { platform, controller, content } = fixture;
+    const resources = platform.scope.resources();
+    const portalTarget = vi.fn<() => Element | null>().mockReturnValue(null);
+    try {
+      const binding = createUIFnMenuDomBinding({ ...fixture, portalTarget });
+      expect(platform.scope.resources()).toEqual(resources);
+      const container = document.body.appendChild(document.createElement('section'));
+      portalTarget.mockReturnValue(container);
+      binding.update();
+      expect(content.parentElement).toBe(container);
+      binding.destroy();
+      expect(platform.scope.resources()).toEqual(resources);
+    } finally {
+      controller.destroy();
+      platform.destroy();
+    }
+  });
+
+  it('restores the portal and releases resources when positioning setup throws', () => {
+    const fixture = setup();
+    const { platform, controller, content } = fixture;
+    const resources = platform.scope.resources();
+    const container = document.body.appendChild(document.createElement('section'));
+    const positioner = vi.fn().mockReturnValueOnce(content).mockImplementation(() => {
+      throw new Error('Positioner unavailable');
+    });
+    try {
+      expect(() => createUIFnMenuDomBinding({ ...fixture, positioner, portalTarget: container }))
+        .toThrow('Positioner unavailable');
+      expect(content.parentElement).toBe(document.body);
+      expect(platform.scope.resources()).toEqual(resources);
+    } finally {
+      controller.destroy();
+      platform.destroy();
+    }
+  });
+});

@@ -41,6 +41,10 @@ export function Settings() {
 
 Every primitive supports a root import such as `@uifn/solid/accordion`; `@uifn/solid` exports the complete catalog. Prefer direct subpaths when bundle size is critical.
 
+## Styling
+
+Every rendered part carries `data-scope` (the primitive, such as `tabs`) and `data-part` (the part, such as `trigger`), and its state as `data-state` and flags such as `data-disabled` that are present only while true. Select on those from any CSS. The [theming guide](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md#style-headless-parts) has examples, and the [styling hooks reference](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/reference/styling-hooks.md) lists every part.
+
 ## Composition
 
 Root and part components accept native intrinsic props, `as`, `ref`, children, and a `render` callback. The callback receives reactive accessors for projected props, state, actions, lifecycle counters, and the internal bridge:
@@ -75,7 +79,29 @@ export default {
 
 Use the normal Solid `renderToString`/`hydrate` or SolidStart pipeline. uifn assigns primitive IDs from a render-owner-local sequence, so concurrent server renders and browser hydration reproduce controller IDs without sharing mutable request state. Explicit `environment.scopeId` and `environment.hydrationSeed` remain available for application-controlled identity.
 
-Portals render in place on the server and move through the shared DOM platform after hydration. Native hidden inputs participate in `FormData` and form reset. Disposing the Solid owner synchronously destroys controllers, listeners, portal ownership, and DOM services.
+Portals render in place on the server and move through the shared DOM platform after hydration. Pass `container` (an element, shadow root, selector or function) to a Portal part, or to `Positioner` or `Content` of a popup without one. A Root's `environment` sets the default for its portaled parts: `environment={{ capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } }}`, with the name imported from `@uifn/dom`. The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles. Native hidden inputs participate in `FormData` and form reset. Disposing the Solid owner synchronously destroys controllers, listeners, portal ownership, and DOM services.
+
+When the container is a shadow root and the popups use the styled components, that shadow root needs the UIfn stylesheet inside it, as a `<style>`, a `<link>` or an adopted stylesheet, because styles of the page do not reach into it. When the environment's `mode` is `development`, a shadow root without it is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. With Vite, for example:
+
+```tsx
+import { Popover } from '@uifn/components-solid';
+import styles from '@uifn/components/styles.css?inline';
+
+function overlays() {
+  const host = document.querySelector('#overlays')!;
+  if (host.shadowRoot) return host.shadowRoot;
+  const shadow = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(styles);
+  shadow.adoptedStyleSheets = [sheet];
+  return shadow;
+}
+
+<Popover.Root>
+  <Popover.Trigger>Open</Popover.Trigger>
+  <Popover.Positioner container={overlays}><Popover.Content aria-label="Details">…</Popover.Content></Popover.Positioner>
+</Popover.Root>
+```
 
 ## Generation and verification
 

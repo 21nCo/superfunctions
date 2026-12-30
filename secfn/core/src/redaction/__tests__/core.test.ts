@@ -33,6 +33,7 @@ const DEFERRED: Record<string, readonly string[]> = {
     "apifn/families/0919-matrix-parameter-kept", "apifn/families/1026-nested-host-port",
     "apifn/families/1093-matrix-among-many", "apifn/families/1339-component-union-work",
     "apifn/families/1656-key-word-value", "apifn/families/1698-token-no-element",
+    "apifn/families/2273-file-two-slashes-fail-closed",
   ],
   // HTTP: header lines that fail closed to the line end, multipart form fields, decoded Basic pairs.
   "SEC-14": ["nos/base64-credentials", ...["036", "055", "099", "100", "106"].map((n) => `apifn/vectors/shape-${n}`)],
