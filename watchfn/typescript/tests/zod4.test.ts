@@ -1,6 +1,7 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import { bugReportSchema, type BugReport } from "../src/core/bug-report";
-import type { WatchFnConfig } from "../src/core/types";
+import { WatchFnConfigSchema, type WatchFnConfig } from "../src/core/types";
+import { watchFn } from "../src/core/watch-fn";
 import { LIMITS } from "../src/validation";
 import { bug, runCleanups, setupWithoutDelivery } from "./bug-report-helpers";
 
@@ -63,6 +64,28 @@ it("rejects a report over the byte limit before schema validation", async () => 
   } finally {
     parse.mockRestore();
   }
+});
+
+it.each([
+  ["Date", () => new Date(0)],
+  ["Map", () => new Map()],
+  ["Set", () => new Set()],
+  ["Promise", () => Promise.resolve()],
+] as const)("refuses a %s as the legacy configuration or its auth", (_label, create) => {
+  const decorated = Object.assign(create(), { name: "example" });
+  const config = { name: "example", auth: create() } as WatchFnConfig;
+  expect(() => watchFn(decorated)).toThrow();
+  expect(() => watchFn(config)).toThrow();
+  expect(WatchFnConfigSchema.safeParse(decorated).error?.issues).toMatchObject([{ code: "invalid_type", path: [] }]);
+  expect(WatchFnConfigSchema.safeParse(config).error?.issues).toMatchObject([{ code: "invalid_type", path: ["auth"] }]);
+});
+
+it("accepts the legacy configuration as 0.0.5 did", () => {
+  const config = { name: "example", projectId: "example-project", storage: "memory", auth: { enabled: true, apiKey: "example-api-key" } };
+  expect(WatchFnConfigSchema.parse({ ...config, extra: true })).toEqual(config);
+  expect(WatchFnConfigSchema.parse({ name: "example" })).toEqual({ name: "example" });
+  expect(WatchFnConfigSchema.safeParse({ name: "example", auth: { apiKey: 1 } }).error?.issues)
+    .toMatchObject([{ code: "invalid_type", path: ["auth", "apiKey"] }]);
 });
 
 it("keeps the 0.0.5 types assignable in both directions", () => {
