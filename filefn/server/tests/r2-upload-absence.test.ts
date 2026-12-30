@@ -48,6 +48,8 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
     ['has no closing tag', '<UploadId>test-other'],
     ['has a closing tag with another prefix', '<UploadId>test-other</s3:UploadId>'],
     ['hides another upload behind a nested match', `<Details><UploadId>${uploadId}</UploadId></Details><UploadId>test-other</UploadId>`],
+    ['names another upload only in a nested error', '<Error><UploadId>test-other</UploadId></Error>'],
+    ['names another upload only in a nested element', '<Details><UploadId>test-other</UploadId></Details>'],
     ['has an unclosed quote', '<UploadId note="a>test-other</UploadId>'],
     ['names another upload in a second error', '</Error><Error><UploadId>test-other</UploadId>'],
     ['names two uploads', `<UploadId>${uploadId}</UploadId><UploadId>test-other</UploadId>`],
@@ -70,4 +72,37 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
 
 it.each(['<Code/>', '<Code></Code>'])('keeps the session when the answer has an empty code: %s', async (code) => {
   expect((await sweep(code)).session).toMatchObject({ storageUploadId: uploadId });
+});
+
+const storageKey = 'test-object-key';
+
+/** Deletes a file whose object delete R2 answers with a 404 and `fields`, and returns the objects still recorded. */
+async function recordedAfterDelete(fields: string) {
+  const database = memoryAdapter();
+  const storage = createR2StorageAdapter({
+    accountId: 'test-account', bucket: 'test-bucket', accessKeyId: 'test-access-key', secretAccessKey: 'test-secret-key',
+    fetch: async (_url, { method }) => method === 'DELETE'
+      ? new Response(`<Error>${fields}</Error>`, { status: 404 })
+      : new Response(null, { headers: { 'content-length': '10' } }),
+  });
+  const { files } = createFileFn({ database, storage, policies: [DOCS_POLICY] }).services;
+  const { file } = await files.importObject({
+    storageKey, principalId: 'test-owner', policy: DOCS_POLICY.name, fileName: 'test.txt', mimeType: 'text/plain', size: 10,
+  });
+  await files.deleteFile(file.fileId, { principalId: 'test-owner' });
+  const records = await database.findMany<{ storageKey: string }>({ model: 'fileArtifacts', namespace: 'filefn' });
+  return records.map((record) => record.storageKey);
+}
+
+describe.each([['plain', 'NoSuchKey'], ['CDATA', '<![CDATA[NoSuchKey]]>']])('R2 file deletion with a %s error code', (_kind, code) => {
+  it.each([
+    ['names nothing', '', []],
+    ['names this object', `<Key>${storageKey}</Key>`, []],
+    ['names another object', '<Key>test-other-key</Key>', [storageKey]],
+    ['names another object only in a nested error', '<Error><Key>test-other-key</Key></Error>', [storageKey]],
+    ['names two objects', `<Key>${storageKey}</Key><Key>test-other-key</Key>`, [storageKey]],
+    ['has no closing tag', '<Key>test-other-key', [storageKey]],
+  ])('keeps the record unless this object is gone, when the answer %s', async (_label, fields, recorded) => {
+    expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`)).toEqual(recorded);
+  });
 });

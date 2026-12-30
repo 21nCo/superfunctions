@@ -186,10 +186,11 @@ interface S3Document {
   text(name: string): string | undefined;
   /**
    * What direct children of the `Error` element say `name` is: `undefined`
-   * when there is none, `null` when they are empty, nested or contradictory, or
-   * when the document has elements but no `Error`, breaks off, is malformed or
-   * holds more than one root or `Error`, since another part could name
-   * something else.
+   * when no element has that name, and `null` when they are empty, nested or
+   * contradictory, or only another element holds one. Also `null` when the
+   * document has elements but no `Error`, breaks off, is malformed or holds
+   * more than one root or an `Error` after the first, since another part could
+   * name something else.
    */
   identifier(name: string): string | null | undefined;
 }
@@ -198,6 +199,7 @@ interface S3Document {
 function readS3Document(xml: string): S3Document {
   const anywhere = new Map<string, string>();
   const direct = new Map<string, string | null>();
+  const names = new Set<string>();
   const open: XmlElement[] = [];
   let owner: XmlElement | undefined;
   let ownerClosed = false;
@@ -242,6 +244,7 @@ function readS3Document(xml: string): S3Document {
     if (!opening) return -1;
     const [, tag, name, selfClosing] = opening;
     const element: XmlElement = { tag, name, text: '', hasChildren: false };
+    names.add(name);
     if (parent) parent.hasChildren = true;
     if (ownerClosed && (!parent || name === 'Error')) single = false;
     if (!owner || (name === 'Error' && owner.name !== 'Error')) {
@@ -264,7 +267,10 @@ function readS3Document(xml: string): S3Document {
 
   return {
     text: (name) => direct.get(name) ?? (name === 'Code' && owner?.name === 'Error' ? undefined : anywhere.get(name)),
-    identifier: (name) => (complete && (!owner || owner.name === 'Error') ? direct.get(name) : null),
+    identifier: (name) => {
+      if (!complete || (owner && owner.name !== 'Error')) return null;
+      return direct.has(name) || !names.has(name) ? direct.get(name) : null;
+    },
   };
 }
 

@@ -35,7 +35,10 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'markup inside the value', fields: '<UploadId>test-upload<b/></UploadId>', UploadId: null },
   { label: 'a nested match before another upload', fields: '<Details><UploadId>test-upload</UploadId></Details><UploadId>test-other</UploadId>', UploadId: 'test-other' },
   { label: 'a nested error before another upload', fields: '<Error><UploadId>test-upload</UploadId></Error><UploadId>test-other</UploadId>', UploadId: 'test-other' },
-  { label: 'only nested or commented identifiers', fields: '<Details><UploadId>test-other</UploadId></Details><!--<Key>test-other</Key>-->' },
+  { label: 'only commented identifiers', fields: '<!--<Key>test-other</Key><UploadId>test-other</UploadId>-->' },
+  { label: 'an identifier only in a nested error', fields: '<Error><UploadId>test-other</UploadId></Error>', UploadId: null },
+  { label: 'an identifier only in a nested element', fields: '<Details><Key>test-other</Key></Details>', Key: null },
+  { label: 'an empty identifier only in a nested element', fields: '<Details><UploadId/></Details>', UploadId: null },
   { label: 'no closing tag', fields: '<UploadId>test-other', Key: null, UploadId: null },
   { label: 'a closing tag with another prefix', fields: '<UploadId>test-other</s3:UploadId>', Key: null, UploadId: null },
   { label: 'an unclosed double quote', fields: '<UploadId note="a>test-other</UploadId>', Key: null, UploadId: null },
@@ -68,6 +71,11 @@ describe('S3 error fields', () => {
       '<Response><UploadId>test-upload</UploadId><Error><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Error><RequestId>test-request</RequestId></Response>'
     );
     expect(wrapped).toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other', $metadata: { requestId: 'test-request' } });
+  });
+
+  it('names nothing for certain when only an element around the Error holds an identifier', async () => {
+    expect(await abortError('<Response><UploadId>test-other</UploadId><Error><Code>NoSuchUpload</Code></Error></Response>'))
+      .toMatchObject({ name: 'NoSuchUpload', Key: undefined, UploadId: null });
   });
 
   it.each(codes)('names nothing for certain without an Error element, with a %s code', async (_kind, code) => {
