@@ -396,6 +396,23 @@ describe('download mount version check', () => {
   const signing = { signerGuaranteesSafeHeaders: true, signerEnforcesAttachment: true };
 
   it.each([
+    { label: 'a missing file ID', fileId: undefined },
+    { label: 'an empty file ID', fileId: '' },
+  ])('rejects $label before calling the file source', async ({ fileId }) => {
+    const files = fakeFiles();
+    const { mount, diagnostics } = mountWith(files, signing);
+    const response = await mount.describe({ fileId: fileId as string, versionId: 'ver-2', ctx: OWNER });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'FILEFN_INVALID_FILE_ID', message: 'Invalid file ID' } });
+    expect(files.getFile).not.toHaveBeenCalled();
+    expect(files.getVersion).not.toHaveBeenCalled();
+    expect(files.getDownloadUrl).not.toHaveBeenCalled();
+    expect(diagnostics).toMatchObject([{ operation: 'describe', outcome: 'error', status: 400, fileId: '[REDACTED]' }]);
+  });
+
+  it.each([
     { label: 'a missing version', versionId: 'ver-missing', record: undefined },
     { label: 'a missing current version', versionId: undefined, record: undefined },
     { label: 'a record for another version', versionId: 'ver-1', record: { fileId: 'file-png', versionId: 'ver-other' } },
@@ -414,12 +431,16 @@ describe('download mount version check', () => {
     expect(diagnostics).toMatchObject([{ operation: 'describe', outcome: 'error', status: 404 }]);
   });
 
-  it('rejects an explicitly empty version ID even when the file has a current version', async () => {
+  it.each([
+    { label: 'an empty version ID', versionId: '' },
+    { label: 'a null version ID', versionId: null },
+  ])('rejects $label even when the file has a current version', async ({ versionId }) => {
     const files = fakeFiles();
     const { mount } = mountWith(files, signing);
 
-    expect((await mount.describe({ fileId: 'file-png', versionId: '', ctx: OWNER })).status).toBe(404);
+    expect((await mount.describe({ fileId: 'file-png', versionId: versionId as string, ctx: OWNER })).status).toBe(404);
     expect(files.getFile).not.toHaveBeenCalled();
+    expect(files.getVersion).not.toHaveBeenCalled();
     expect(files.getDownloadUrl).not.toHaveBeenCalled();
   });
 
@@ -472,6 +493,29 @@ describe('download mount version check', () => {
       code: 'FILEFN_DOWNLOAD_UNAVAILABLE',
       message: 'The download is unavailable',
     }]);
+    expect(proxyUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'a missing URL', address: {} },
+    { label: 'an empty URL', address: { url: '' } },
+    { label: 'a whitespace-only URL', address: { url: ' ' } },
+    { label: 'a non-string URL', address: { url: 12 } },
+  ])('refuses a signed descriptor with $label', async ({ address }) => {
+    const files = fakeFiles(async (fileId, versionId) => ({
+      source: 'signed', fileId, versionId, ...address,
+    }) as DownloadMountDescriptor);
+    const proxyUrl = vi.fn(() => '/raw/file-png');
+    const { mount, diagnostics } = mountWith(files, { ...signing, proxyUrl });
+    const response = await mount.describe({ fileId: 'file-png', versionId: 'ver-2', ctx: OWNER });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: 'FILEFN_DOWNLOAD_UNAVAILABLE', message: 'The download is unavailable' },
+    });
+    expect(diagnostics).toMatchObject([{ operation: 'describe', outcome: 'error', reason: 'descriptor-url-invalid' }]);
     expect(proxyUrl).not.toHaveBeenCalled();
   });
 

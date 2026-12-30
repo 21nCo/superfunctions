@@ -398,7 +398,9 @@ export interface DownloadMountOptions<Ctx> {
   /**
    * The host's proxy route for a file or version, e.g.
    * `/files/proxy/files/:fileId/download?disposition=inline`; the host's proxy
-   * applies the disposition.
+   * applies the disposition. An omitted version lets the route resolve the
+   * current version at fetch time. The proxy must authorize the request and
+   * check that the version it resolves can stream.
    */
   proxyUrl(fileId: string, versionId: string | undefined, disposition: 'inline' | 'attachment'): string;
   /**
@@ -527,8 +529,14 @@ async function authorizeDownloadTarget<Ctx>(
   versionId: string | undefined,
   ctx: Ctx,
 ): Promise<DownloadMountVersionRecord> {
-  const targetVersionId = versionId ?? (await files.getFile(fileId, ctx)).currentVersionId;
-  const version = targetVersionId ? await files.getVersion(fileId, targetVersionId, ctx) : undefined;
+  if (typeof fileId !== 'string' || !fileId) {
+    throw new FileFnError(ErrorCodes.INVALID_FILE_ID, 'Invalid file ID', 400);
+  }
+  const targetVersionId = versionId === undefined ? (await files.getFile(fileId, ctx)).currentVersionId : versionId;
+  if (typeof targetVersionId !== 'string' || !targetVersionId) {
+    throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
+  }
+  const version = await files.getVersion(fileId, targetVersionId, ctx);
   if (!version || version.fileId !== fileId || version.versionId !== targetVersionId) {
     throw new FileFnError(ErrorCodes.NOT_FOUND, 'Version not found', 404);
   }
@@ -553,8 +561,9 @@ export interface DownloadMount<Ctx> {
  * - Nothing is signed until the caller is authorised and the requested version
  *   (the current one by default) is found. A signed descriptor must identify
  *   that file and version.
- * - A proxy descriptor is issued only for a version whose storage can stream
- *   it; otherwise the request fails as unavailable.
+ * - A proxy descriptor is issued only if the version checked at describe time
+ *   can stream; otherwise the request fails as unavailable. See `proxyUrl` for
+ *   how the host handles an omitted version when the URL is fetched.
  * - Every `describe` response is sent with `no-store`: a signed URL is a
  *   credential, and so may be the URL the host's `proxyUrl` returns.
  * - Failures answer with the stable FileFn status and code, or a generic 500,
@@ -635,7 +644,11 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
             if (resolved.fileId !== fileId || resolved.versionId !== targetVersionId) {
               return failed('describe', request, undefined, { reason: 'descriptor-target-mismatch', verified });
             }
-            descriptor = { url: resolved.url, ...(resolved.headers ? { headers: resolved.headers } : {}) };
+            const { url, headers } = resolved;
+            if (typeof url !== 'string' || !url.trim()) {
+              return failed('describe', request, undefined, { reason: 'descriptor-url-invalid', verified });
+            }
+            descriptor = { url, ...(headers ? { headers } : {}) };
           } else if (resolved.source === 'proxy') {
             proxyReason = 'storage-cannot-sign';
           } else {
