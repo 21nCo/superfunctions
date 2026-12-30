@@ -107,6 +107,27 @@ describe.each(codes)('identifiers of an S3 error with a %s code', (kind, code) =
   });
 });
 
+describe.each([
+  ['CDATA and a malformed reference', '<![CDATA[NoSuch]]>&#X55;pload'],
+  ['a malformed reference in plain text', 'NoSuch&#X55;pload'],
+])('identifiers of an S3 error whose code is %s', (_kind, code) => {
+  it.each([
+    '<Key>test-key</Key>',
+    '<UploadId>test-upload</UploadId>',
+    '<Key>test-key</Key><UploadId>test-upload</UploadId>',
+    '<Bucket>test-bucket</Bucket>',
+    '<BucketName>test-bucket</BucketName>',
+  ])('names nothing for certain with %s', async (fields) => {
+    expect(await abortError(`<Error><Code>${code}</Code>${fields}</Error>`))
+      .toMatchObject({ name: 'NoSuchUpload', Key: null, UploadId: null });
+  });
+});
+
+it('still counts a malformed plain code when the answer names nothing', async () => {
+  const error = await abortError('<Error><Code>NoSuch&#X55;pload</Code></Error>');
+  expect([error.name, error.Key, error.UploadId]).toStrictEqual(['NoSuchUpload', undefined, undefined]);
+});
+
 describe('S3 error fields', () => {
   it('reads the Error element of a wrapped document', async () => {
     const wrapped = await abortError(

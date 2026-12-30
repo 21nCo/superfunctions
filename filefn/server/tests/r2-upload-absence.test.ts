@@ -79,6 +79,18 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
   });
 });
 
+// `&#X55;` is not a reference XML knows (only a small x is), so these codes have no single reading.
+it.each([
+  ['CDATA', 'the key', '<![CDATA[NoSuch]]>&#X55;pload', '<Key>test-key</Key>'],
+  ['CDATA', 'this upload', '<![CDATA[NoSuch]]>&#X55;pload', `<UploadId>${uploadId}</UploadId>`],
+  ['plain', 'only the key', 'NoSuch&#X55;pload', '<Key>test-key</Key>'],
+  ['plain', 'this upload', 'NoSuch&#X55;pload', `<UploadId>${uploadId}</UploadId>`],
+])('keeps the session when an unreadable %s code comes with %s', async (_kind, _label, code, fields) => {
+  const { deletedSessions, session } = await sweep(`<Code>${code}</Code>${fields}`);
+  expect(deletedSessions).toBe(0);
+  expect(session).toMatchObject({ storageUploadId: uploadId });
+});
+
 it.each(['<Code/>', '<Code></Code>'])('keeps the session when the answer has an empty code: %s', async (code) => {
   expect((await sweep(code)).session).toMatchObject({ storageUploadId: uploadId });
 });
@@ -133,4 +145,13 @@ describe.each([['plain', 'NoSuchKey'], ['CDATA', '<![CDATA[NoSuchKey]]>']])('R2 
   ])('drops the record only for a name with one reading: %s', async (_label, key, fields, gone) => {
     expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`, key)).toEqual(gone ? [] : [key]);
   });
+});
+
+it.each([
+  ['CDATA', 'this object', '<![CDATA[NoSuch]]>&#X4B;ey', `<Key>${escapedKey}</Key>`],
+  ['CDATA', 'only an upload', '<![CDATA[NoSuch]]>&#X4B;ey', `<UploadId>${uploadId}</UploadId>`],
+  ['plain', 'this object', 'NoSuch&#X4B;ey', `<Key>${escapedKey}</Key>`],
+  ['plain', 'only an upload', 'NoSuch&#X4B;ey', `<UploadId>${uploadId}</UploadId>`],
+])('keeps the deletion record when an unreadable %s code comes with %s', async (_kind, _label, code, fields) => {
+  expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`)).toEqual([storageKey]);
 });

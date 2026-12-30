@@ -100,8 +100,9 @@ export interface R2RetryOptions {
  *
  * `Key` and `UploadId` are the object and multipart upload the response names:
  * `undefined` when it names none, and `null` when that is not certain: it
- * cannot be read, the response names another bucket, or it names none and its
- * code is not plain text (for example CDATA). Never take `null` as an answer
+ * cannot be read, the response names another bucket, it names anything while
+ * its code cannot be read, or it names none and its code is not plain text
+ * (for example CDATA). Never take `null` as an answer
  * about the object or upload you asked for.
  */
 export class R2RequestError extends Error {
@@ -554,11 +555,14 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
       const named = document.identifier(name);
       return named !== undefined && named !== bucket;
     });
+    // A code without one reading confirms nothing, so no name in the answer counts, nor a missing one beside it.
+    const isCodeUnclear = document.identifier('Code') === null &&
+      ['Key', 'UploadId', 'Bucket', 'BucketName'].some((name) => document.identifier(name) !== undefined);
     // Without a name, only a plain code speaks for the object or upload of this request.
     const isPlainCode = code === undefined || decodeXml(XML_PLAIN_CODE.exec(text)?.[1] ?? '') === code;
     const identify = (name: string): string | null | undefined => {
       const named = document.identifier(name);
-      return otherBucket || (named === undefined && !isPlainCode) ? null : named;
+      return otherBucket || isCodeUnclear || (named === undefined && !isPlainCode) ? null : named;
     };
     return new R2RequestError(
       operation,
