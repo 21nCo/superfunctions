@@ -24,8 +24,8 @@ const FAKE_USER = 'test-storage-user';
 const FAKE_PASS = 'test-storage-pass';
 const FAKE_PATH_SECRET = 'test-secret-path-segment';
 const FAKE_SIGNATURE = 'test-signature-value';
-const SIGNED_URL = `https://storage.example.test/bucket/object?X-Amz-Signature=${FAKE_SIGNATURE}`;
-const USERINFO_URL = `https://${FAKE_USER}:${FAKE_PASS}@storage.example.test/${FAKE_PATH_SECRET}/object?X-Amz-Signature=${FAKE_SIGNATURE}`;
+const SIGNED_URL = `https://storage.example.test/bucket/object?download-id=${FAKE_SIGNATURE}`;
+const USERINFO_URL = `https://${FAKE_USER}:${FAKE_PASS}@storage.example.test/${FAKE_PATH_SECRET}/object?download-id=${FAKE_SIGNATURE}`;
 const FAKE_BEARER = 'test-bearer-token';
 const FAKE_QUERY_TOKEN = 'test-query-token';
 
