@@ -9,8 +9,14 @@ export function mdfn(config: MdfnConfig = {}) {
     config,
     getSchema,
     createServer(options: MdfnServerOptions) {
-      const { extensions, markdown } = config;
-      const server = createMdfnServer({ ...options, extensions, markdown });
+      // Inherit from options instead of copying them: a class instance keeps its methods on the prototype.
+      const runtime: MdfnServerConfig = Object.create(options, {
+        extensions: { value: config.extensions },
+        markdown: { value: config.markdown },
+        authorize: { value: (...args: Parameters<MdfnServerOptions["authorize"]>) => options.authorize(...args) },
+        resolvePrincipal: { value: options.resolvePrincipal?.bind(options) },
+      });
+      const server = createMdfnServer(runtime);
       return Object.assign(server, { getSchema });
     },
   };
