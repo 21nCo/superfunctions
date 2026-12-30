@@ -1,4 +1,5 @@
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
+import { z } from "zod";
 import { bugReportSchema, type BugReport } from "../src/core/bug-report";
 import { WatchFnConfigSchema, type WatchFnConfig } from "../src/core/types";
 import { WatchFn, watchFn } from "../src/core/watch-fn";
@@ -111,6 +112,40 @@ it("keeps the legacy configuration schema composable, with the same refusals", (
     for (const value of [new Date(0), new Map(), new Set(), Promise.resolve()]) {
       expect(schema.safeParse(value).error?.issues).toMatchObject([{ code: "invalid_type", path: [] }]);
     }
+  }
+});
+
+it("keeps the legacy configuration refusals when zod/compile is loaded first", async () => {
+  const zodConfig = z.config();
+  const { postProcessor } = zodConfig;
+  try {
+    await import("zod/compile");
+    vi.resetModules();
+    const { WatchFnConfigSchema: schema } = await import("../src/core/types");
+    expect(schema).not.toBe(WatchFnConfigSchema);
+    // The compiler is active: a plain object schema gets a compiled parser on its first use.
+    const plain = z.object({ name: z.string() });
+    plain.parse({ name: "example" });
+    expect(plain._zod.bag.fallbackRun).toBeTypeOf("function");
+
+    const config = { name: "example", storage: "memory", auth: { apiKey: "example-api-key" } };
+    const parent = z.object({ config: schema });
+    for (const each of [schema, schema.extend({}), schema.partial(), z.compile(schema)]) {
+      expect(each.parse({ ...config, extra: true })).toEqual(config);
+      for (const create of [() => new Date(0), () => new Map(), () => new Set(), () => Promise.resolve()]) {
+        const decorated = Object.assign(create(), { name: "example" });
+        expect(each.safeParse(decorated).error?.issues).toMatchObject([{ code: "invalid_type", path: [] }]);
+        expect(each.safeParse({ name: "example", auth: create() }).error?.issues)
+          .toMatchObject([{ code: "invalid_type", path: ["auth"] }]);
+        expect(parent.safeParse({ config: decorated }).error?.issues)
+          .toMatchObject([{ code: "invalid_type", path: ["config"] }]);
+      }
+    }
+    expect(parent.parse({ config })).toEqual({ config });
+    expect(schema.safeParse({}).error?.issues).toMatchObject([{ code: "invalid_type", path: ["name"] }]);
+  } finally {
+    zodConfig.postProcessor = postProcessor;
+    vi.resetModules();
   }
 });
 

@@ -8,6 +8,8 @@
 // Third-party packages (better-sqlite3, drizzle-orm, @types/node) come from
 // the npm cache or registry; better-sqlite3 runs its install script to fetch
 // or build its native binding. `--keep` keeps the temp directory.
+// The bare package runs this script with `--bare` from its own directory, as its lint task: that packs the package in
+// the working directory with the same tarballs and checks a consumer of it instead.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +20,9 @@ const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const repoRoot = path.resolve(packageDir, "../..");
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "watchfn-packed-")));
 const keep = process.argv.includes("--keep");
+const bareDir = process.argv.includes("--bare") ? process.cwd() : null;
+const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
+const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
 
 function run(command, args, cwd) {
   console.log(`$ ${command} ${args.join(" ")}  (cwd: ${cwd})`);
@@ -217,6 +222,13 @@ try {
     }
   }
 
+  if (bareDir) checkBareConsumer(tarballs);
+  else checkCoreConsumer(tarballs);
+} finally {
+  if (!keep) rmSync(workdir, { recursive: true, force: true });
+}
+
+function checkCoreConsumer(tarballs) {
   const consumer = path.join(workdir, "consumer");
   mkdirSync(path.join(consumer, "src"), { recursive: true });
   writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ name: "watchfn-consumer", private: true, version: "0.0.0", type: "module" }));
@@ -257,8 +269,6 @@ try {
   console.log(run("node", ["main.cjs"], consumer).trim());
 
   writeFileSync(path.join(consumer, "src/typed.ts"), typedConsumer);
-  const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
-  const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
   writeFileSync(path.join(consumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["src"] }));
   run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
   rmSync(path.join(consumer, "node_modules/@superfunctions/db"), { recursive: true, force: true });
@@ -269,8 +279,9 @@ try {
   writeFileSync(path.join(consumer, "without-db.mjs"), withoutDbConsumer);
   console.log(run("node", ["without-db.mjs"], consumer).trim());
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);
+}
 
-  const bareDir = path.join(repoRoot, "watchfn/bare");
+function checkBareConsumer(tarballs) {
   const [bare] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", workdir], bareDir));
   const bareConsumer = path.join(workdir, "bare-consumer");
   mkdirSync(bareConsumer);
@@ -289,6 +300,4 @@ export const watch: Watch = createWatch({ storage: createMemoryStorage() });`);
   writeFileSync(path.join(bareConsumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["typed.ts"] }));
   run(process.execPath, [tsc, "-p", "tsconfig.json"], bareConsumer);
   console.log(`PACKED_CONSUMER_OK ${bare.filename} in ${bareConsumer}`);
-} finally {
-  if (!keep) rmSync(workdir, { recursive: true, force: true });
 }

@@ -15,6 +15,9 @@ function isBuiltIn(value: unknown): boolean {
  * constructor and refuse them too.
  */
 const ConfigObject = z.core.$constructor<z.ZodObject>("WatchFnConfigObject", (schema, definition) => {
+  // zod/compile builds its parser from the definition alone and would skip the refusal below. It leaves
+  // every schema marked as coercing to the parser set here; z.object() itself does not read the mark.
+  (definition as { coerce?: boolean }).coerce = true;
   z.ZodObject.init(schema, definition);
   const parse = schema._zod.parse;
   schema._zod.parse = (payload, context) => {

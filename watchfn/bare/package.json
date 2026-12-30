@@ -17,6 +17,7 @@
   ],
   "scripts": {
     "build": "node --check index.js",
+    "lint": "node ../typescript/scripts/verify-packed.mjs --bare",
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
