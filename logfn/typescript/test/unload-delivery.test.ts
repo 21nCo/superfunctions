@@ -368,12 +368,19 @@ describe("memory queue of a hidden or closing page", () => {
 
     replies[0].resolve(unavailable);
     await settle();
+    if (method === "flush") {
+      // The page is still hidden, so the event stays queued.
+      expect(settled).toBe(true);
+      expect(seen()).toHaveLength(1);
+      expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+      return;
+    }
     expect(seen()).toHaveLength(2);
     expect(settled).toBe(false);
     replies[1].resolve(ok);
     await done;
     expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
-    expect(removed).toHaveBeenCalledTimes(method === "close" ? 2 : 0);
+    expect(removed).toHaveBeenCalledTimes(2);
   });
 
   it("starts no ordinary request for what another sink's fetch logs before this sink hears of the hidden page", async () => {
@@ -531,19 +538,20 @@ describe("memory queue of a hidden or closing page", () => {
     expect(browser.attachFlushHooks).not.toBe(lib.attachFlushHooks);
     browser.attachFlushHooks(lib.createLogger({ name: "test", sinks: [sink] }));
     sink([eventOf("a", LIMIT + 1)]);
-    hide();
+    // The page is still visible: only the mark of the hook tells the sink.
+    unload();
     await settle();
     expect(requests).toEqual([]);
     expect(sink.stats()).toMatchObject({ queued: 1 });
   });
 
-  it.each(["flush", "close"] as const)("%s() of the app still sends or drops everything on a hidden page", async (method) => {
+  it("close() still sends or drops everything on a hidden page", async () => {
     const { fetch, replies, seen } = openFetch();
     const sink = http(fetch, { batch: 1 });
     hide();
     sink([eventOf("a", LIMIT + 1)]);
     sink([eventOf("b", LIMIT + 1)]);
-    const done = sink[method]().then(() => sink.stats());
+    const done = sink.close().then(() => sink.stats());
     await settle();
     replies[0].resolve(unavailable);
     await settle();
@@ -552,17 +560,117 @@ describe("memory queue of a hidden or closing page", () => {
     expect(seen()).toEqual([["a", false], ["b", false]]);
   });
 
-  it("flush() waits for a handover and sends its events again when it fails", async () => {
+  it("flush() on a hidden page hands over what fits, waits for it, and resolves with the rest still queued", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch, { batch: 1 });
+    hide();
+    sink([event("a")]);
+    sink([eventOf("b", LIMIT + 1)]);
+    sink([event("c")]);
+    let settled = false;
+    const done = sink.flush().then(() => { settled = true; });
+    expect(seen()).toEqual([["a", true], ["c", true]]);
+    replies[0].resolve(ok);
+    await settle();
+    expect(settled).toBe(false);
+    replies[1].resolve(unavailable);
+    await done;
+    expect(seen()).toHaveLength(2);
+    expect(sink.stats()).toMatchObject({ queued: 2, inFlight: 0, sent: 1, dropped: 0, failedBatches: 0 });
+  });
+
+  it("flush() that is running when the page is hidden starts no further ordinary request", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch, { batch: 1 });
+    sink([eventOf("a", LIMIT + 1)]);
+    sink([eventOf("b", LIMIT + 1)]);
+    const done = sink.flush();
+    hide();
+    replies[0].resolve(unavailable);
+    await done;
+    expect(seen()).toEqual([["a", false]]);
+    expect(sink.stats()).toMatchObject({ queued: 2, inFlight: 0, sent: 0, dropped: 0 });
+  });
+
+  it("flush() waits for a failed handover's events when the page is visible again", async () => {
     const { fetch, replies, seen } = openFetch();
     const sink = http(fetch);
     sink([event("a")]);
     hide();
     const done = sink.flush().then(() => sink.stats());
+    show();
     replies[0].resolve(unavailable);
     await settle();
     expect(seen()).toEqual([["a", true], ["a", true]]);
     replies[1].resolve(ok);
     expect(await done).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+  });
+
+  it("starts no ordinary request when a sink wrapper forwards the hook's flush after an await", async () => {
+    const first = openFetch();
+    const second = openFetch();
+    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
+    const sink = http(second.fetch);
+    const flushed = vi.fn();
+    const wrapper = Object.assign((batch: LogEvent[]) => sink(batch), {
+      async flush() {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await sink.flush();
+        flushed();
+      },
+    });
+    lib.attachFlushHooks(lib.createLogger({ name: "test", sinks: [wrapper] }));
+    wrapper([eventOf("b", 30_000)]);
+    hide();
+    await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(second.requests).toEqual([]);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
+
+    show();
+    expect(second.seen()).toEqual([["b", false]]);
+    second.replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, sent: 1, dropped: 0 });
+  });
+
+  it.each([
+    ["the ordinary request", 0, "is answered"], ["the ordinary request", 0, "reaches its timeout"],
+    ["the handover", 1, "is answered"], ["the handover", 1, "reaches its timeout"],
+  ] as const)("flush() and close() wait for both requests with an event, %s confirmed first, until the other %s", async (_name, index, end) => {
+    const { fetch, replies, seen } = openFetch();
+    const removed = vi.spyOn(page, "removeEventListener");
+    // Two sinks, as close() of one would change what its flush() does.
+    const closing = http(fetch, { batch: 1 });
+    const flushing = http(fetch, { batch: 1 });
+    // Fills the limit, so that the requests before the hide are ordinary ones.
+    const filler = http(fetch, { batch: 1 });
+    filler([eventOf("x", LIMIT)]);
+    closing([event("a")]);
+    flushing([event("b")]);
+    const settled: string[] = [];
+    void closing.close().then(() => settled.push("close"));
+    replies[0].resolve(ok);
+    await settle();
+    hide();
+    // In the order of the requests: ordinary "a" and "b", then their handovers.
+    expect(seen().slice(1)).toEqual([["a", false], ["b", false], ["a", true], ["b", true]]);
+    const [confirmed, open] = index === 0 ? [[1, 2], [3, 4]] : [[3, 4], [1, 2]];
+    for (const reply of confirmed) replies[reply].resolve(ok);
+    await settle();
+    void flushing.flush().then(() => settled.push("flush"));
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS - 1);
+    expect(settled).toEqual([]);
+    expect(removed).not.toHaveBeenCalled();
+
+    if (end === "is answered") for (const reply of open) replies[reply].resolve(unavailable);
+    await vi.advanceTimersByTimeAsync(end === "is answered" ? 0 : 1);
+    expect(settled.sort()).toEqual(["close", "flush"]);
+    expect(removed).toHaveBeenCalledTimes(2);
+    for (const sink of [closing, flushing]) {
+      expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0, failedBatches: 0 });
+    }
+    expect(seen()).toHaveLength(5);
   });
 
   it("stays within maxQueue when a failed handover returns, dropping the oldest", async () => {

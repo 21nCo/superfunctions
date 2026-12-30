@@ -1,6 +1,7 @@
 /**
- * Tells a flush that attachFlushHooks starts from one the app asks for: only
- * the latter may start ordinary requests of a sinkHttp memory queue.
+ * Tells a flush that attachFlushHooks starts at beforeunload from any other. The
+ * page can still be visible then, and only another flush may start ordinary
+ * requests of a sinkHttp memory queue. A hidden page needs no such mark.
  */
 
 // Registered, as the hook, the logger and the sink can come from different
@@ -8,7 +9,7 @@
 const PAGE_FLUSH = Symbol.for("@logfn/core:page-flush");
 const scope = globalThis as { [PAGE_FLUSH]?: boolean };
 
-/** Whether the running synchronous call belongs to a flush of attachFlushHooks */
+/** Whether the running synchronous call belongs to a beforeunload flush of attachFlushHooks */
 export function isPageFlush(): boolean {
   return scope[PAGE_FLUSH] === true;
 }

@@ -64,7 +64,7 @@ export function attachFlushHooks(logger: Logger): () => void {
 
   const visibilityHandler = () => {
     if (document.visibilityState === "hidden") {
-      withPageFlush(true, () => logger.flush()).catch(() => {
+      logger.flush().catch(() => {
         console.error("[logfn] Failed to flush on visibility change");
       });
     }

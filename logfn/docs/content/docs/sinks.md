@@ -31,7 +31,8 @@ Posts `{"events": [...]}` to `url` in batches.
   the body and credentials cannot reach another origin.
 - Calling the sink never throws or waits. `flush()` resolves once every event
   accepted before the call is sent or dropped, across as many batches and
-  retries as that takes, and never rejects; events logged while it waits keep
+  retries as that takes, and never rejects (on a hidden browser page events can
+  stay queued, see below); events logged while it waits keep
   their interval timer. `close()` drops later events and settles everything
   accepted before it. `stats()` returns
   `{ queued, inFlight, sent, dropped, droppedByReason, failedBatches }`; `onDrop(count, reason)`
@@ -50,16 +51,18 @@ Posts `{"events": [...]}` to `url` in batches.
   memory queue hands its undelivered events to the browser at once, as
   `keepalive` requests with the usual headers, cookies and redirect rule, as
   far as they fit in what is left of those 60,000 bytes. They count as sent
-  only once the collector confirms them. What does not fit, is not confirmed
-  or fails stays queued, and `attachFlushHooks` starts no other request for it.
+  only once the collector confirms them. What does not fit, is not confirmed or
+  fails stays queued, and `attachFlushHooks` starts no other request for it.
   While the page is hidden, the sink sends only what fits in this way, also of
   events logged meanwhile, and the rest goes out when the page is visible
-  again. On a page that stays open after all, the usual delivery goes on. A
-  `flush()` or `close()` that you call still sends or drops everything. Events
-  can still be lost when the page closes, and an event can arrive twice. A
-  configured `fetch` that ignores its abort `signal` may still deliver an event
-  after `timeoutMs`, even one already counted as dropped. The sink listens for
-  these page events until `close()`, so close a sink you no longer use.
+  again. A `flush()` on a hidden page keeps to this too: it waits for the
+  requests that are open and resolves with the rest still queued. Only
+  `close()` still sends or drops everything. On a page that stays open after
+  all, the usual delivery goes on. Events can still be lost when the page
+  closes, and an event can arrive twice. A configured `fetch` that ignores its
+  abort `signal` may still deliver an event after `timeoutMs`, even one already
+  counted as dropped. The sink listens for these page events until `close()`,
+  so close a sink you no longer use.
 - `fetch` can be supplied; by default `globalThis.fetch` is used per request.
   An instrumented `fetch`, `onDrop` or `onError` may log to the same sink or
   call its `flush()`/`close()`: those calls join the running delivery and
