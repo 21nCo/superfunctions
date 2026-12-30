@@ -5,7 +5,7 @@ import { hydrate, unmount, type Component } from 'svelte';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, afterEach, beforeAll, expect, vi } from 'vitest';
 
-const fixtureRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * Register the hooks for a server-render-then-hydrate test of one harness.
@@ -19,18 +19,15 @@ export function useSsrHarness(entry: string, exportName: string, harness: Compon
 
   beforeAll(async () => {
     server = await createServer({
-      root: process.cwd(),
+      root,
       configFile: false,
       appType: 'custom',
       logLevel: 'error',
       plugins: [svelte()],
-      resolve: { dedupe: ['@uifn/adapter-kit', '@uifn/core', '@uifn/dom', 'svelte'] },
-      // Resolve the renderer and its development flags under the same SSR conditions as the compiled fixtures.
-      ssr: { noExternal: ['@uifn/svelte', 'svelte', 'esm-env'], optimizeDeps: { exclude: ['svelte', 'esm-env'] } },
+      ssr: { noExternal: ['@uifn/svelte'] },
       server: { middlewareMode: true, hmr: false },
     });
-    const modulePath = entry.startsWith('/tests/') ? path.join(fixtureRoot, entry) : entry;
-    renderServerModule = (await server.ssrLoadModule(modulePath))[exportName];
+    renderServerModule = (await server.ssrLoadModule(entry))[exportName];
   }, 60_000);
 
   afterAll(async () => {
