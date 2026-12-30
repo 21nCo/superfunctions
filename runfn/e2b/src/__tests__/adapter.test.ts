@@ -547,10 +547,14 @@ describe("files", () => {
       await writeFile(join(root, "outside"), "outside");
       const workspace = join(root, "workspace");
       await chmod(workspace, 0o2755);
+      await mkdir(join(workspace, "denied"));
       await symlink("../outside", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
       state.run = async (command, { onStdout, timeoutMs }) => {
         if (command.includes("cp -P --reflink=auto")) expect(timeoutMs).toBe(0);
+        if (command.includes('mkdir -- "$1"')) expect.soft(command).toContain("chmod 00700 -- .");
+        // Model a denied entry even when the check runner is root.
+        command = command.replace("'\n", "'\ncd() { [ \"$*\" != \"-P -- ./denied\" ] && command cd \"$@\"; }\n");
         const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000, encoding: "utf8" });
         await onStdout?.(result.stdout);
         return { exitCode: result.status ?? 1 };
@@ -579,8 +583,10 @@ describe("files", () => {
         await expect(adapter.upload!(id, linked, bytes("sample"))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
         await expect(adapter.download!(id, linked)).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
       }
+      await expect.soft(adapter.upload!(id, "denied/file", bytes("sample"))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      await expect(adapter.download!(id, "denied/file")).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
       expect(count("read")).toBe(1);
-      expect((await readdir(workspace)).sort()).toEqual(["link", "new folder", "parent"]);
+      expect((await readdir(workspace)).sort()).toEqual(["denied", "link", "new folder", "parent"]);
       await expect(readFile(join(root, "outside"), "utf8")).resolves.toBe("outside");
     } finally {
       await rm(root, { recursive: true, force: true });

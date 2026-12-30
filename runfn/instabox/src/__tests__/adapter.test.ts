@@ -683,6 +683,7 @@ describe("Instabox files", () => {
       const workspace = join(root, "workspace");
       await mkdir(workspace);
       await chmod(workspace, 0o2755);
+      await mkdir(join(workspace, "denied"));
       await symlink("../missing", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
       let differentMount = false;
@@ -690,6 +691,9 @@ describe("Instabox files", () => {
         if (call.url.pathname === execPath) {
           const { argv, cwd } = JSON.parse(String(call.init.body));
           expect(cwd).toBe(home);
+          if (argv[3].includes('mkdir -- "$1"')) expect.soft(argv[3]).toContain("chmod 00700 -- .");
+          // Model a denied entry even when the check runner is root.
+          argv[3] = 'cd() { [ "$*" != "-P -- ./denied" ] && command cd "$@"; }\n' + argv[3];
           if (differentMount && argv[3].includes("mv -fT")) {
             argv[3] = `awk() { case "$2" in */8) printf '1\\n';; */9) printf '2\\n';; esac; }\n` + argv[3];
           }
@@ -713,8 +717,9 @@ describe("Instabox files", () => {
       for (const linked of ["link", "parent/missing"]) {
         await expect(machine.files.write(linked, Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
       }
+      await expect(machine.files.write("denied/file", Uint8Array.of(1))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
       await expect(machine.files.write("new folder", Uint8Array.of(1))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
-      expect((await readdir(workspace)).sort()).toEqual(["link", "new folder", "parent"]);
+      expect((await readdir(workspace)).sort()).toEqual(["denied", "link", "new folder", "parent"]);
       expect(await readdir(root)).toEqual(["workspace"]);
     } finally {
       await rm(root, { recursive: true, force: true });
