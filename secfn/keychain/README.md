@@ -51,10 +51,13 @@ The library gives no error codes, only texts, so some situations cannot be told 
 - **macOS in an app with translations** (an app bundle with its own language folders, such as some Electron apps)
   translates the texts. When it does not run in English, `refused` and a missing keychain can come back as `failed`.
   A normal `node` process always gets the English texts.
+- **Linux** reports a closed window and a window that could not be shown in the same way. A locked store in a session
+  without a display is therefore `refused`, except in `names()`, which opens no window and answers `locked`.
 - **Windows** opens no window for these entries, so `refused` and a locked store do not occur.
 
 `available()` never writes, never throws and opens no window: it asks for an entry that cannot exist. macOS and Linux
-answer that question for a locked store too, so `{ ok: true }` means that there is a store, not that it is unlocked.
+answer that question for a locked store too, so `{ ok: true }` means that there is a store, not that it is unlocked. On Linux a
+provider that has no default collection yet also answers `{ ok: true }`, and `set` is then `failed`.
 
 ### Time limit
 
