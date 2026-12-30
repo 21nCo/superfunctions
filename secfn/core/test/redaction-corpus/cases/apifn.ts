@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { apifnFamilyPart2Cases } from "./apifn-families-part2.js";
 import { apifnFamilyCases } from "./apifn-families.js";
+import { apifnReportCases } from "./apifn-report.js";
 import { fake, type CaseContext, type CaseEntry, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
 
-/** The ApiFn redactor runs from `dev` (unreleased `@apifn/core` 0.4.1: `linear/api-60` at `93b96d34b` with the API-80 repairs). */
+/** The source cases are pinned here. The recorded floor identifies the dev implementation used for replay. */
 const CORE = { repository: "21nCo/superfunctions", ref: "linear/api-60@93b96d34b" } as const;
 const VECTORS_FILE = "apifn/collections/__tests__/fixtures/redaction-vectors.json";
 const CAPTURE_FILE = "apifn/core/__tests__/redact-capture.test.ts";
@@ -193,5 +195,6 @@ const repairCases = [
 ];
 
 export const apifnCases: RedactionCase[] = [
-  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases, ...repairCases, ...apifnFamilyCases,
+  ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases, ...repairCases,
+  ...apifnFamilyCases, ...apifnFamilyPart2Cases, ...apifnReportCases,
 ];

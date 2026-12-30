@@ -6,3 +6,4 @@ export type { Entry } from './lexer.js';
 export type { Matcher } from './match.js';
 export { ENGINE_VERSION, type CheckContext, type LintProject, type Pack, type Rule } from './pack.js';
 export { runLint, type Finding, type LintOptions } from './run.js';
+export { LintConfigurationError } from './severity.js';
