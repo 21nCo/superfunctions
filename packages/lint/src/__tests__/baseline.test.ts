@@ -37,6 +37,13 @@ async function lint(flags?: RatchetOptions, packs = [pack], root = cwd) {
   return runLintRatchet({ project: await loadProject({ cwd: root }), packs }, flags);
 }
 
+async function installFixture(directory: string) {
+  const name = '@uifn/core';
+  const version = '0.1.0';
+  await write(join(directory, 'package.json'), JSON.stringify({ dependencies: { [name]: version } }));
+  await write(join(directory, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+}
+
 function git(...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=Lint Test', '-c', 'user.email=lint-test@example.test',
     '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
@@ -54,6 +61,8 @@ beforeEach(async () => {
   baselinePath = join(cwd, DEFAULT_BASELINE);
   vi.stubEnv('GITHUB_EVENT_PATH', undefined);
   vi.mocked(rename).mockClear();
+  await write('.gitignore', 'node_modules/\n');
+  await installFixture('.');
   await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['uifn'] } }));
 });
 
@@ -205,6 +214,7 @@ describe('changed files and exception evidence', () => {
 
   it('removes deleted-file debt and preserves untouched entries for a subproject', async () => {
     const root = join(cwd, 'app');
+    await installFixture('app');
     await write('app/superfunctions.config.json', JSON.stringify({ lint: { adopt: ['uifn'] } }));
     await write(`app/${source}`, 'legacy();');
     await write('app/src/other.ts', 'legacy();');
