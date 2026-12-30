@@ -1487,13 +1487,13 @@ const fileFn = createFileFn({
 });
 ```
 
-`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. Proxy downloads use that checksum for their `ETag` when the version also has a recorded storage target (`fileVersions.storageTarget`).
+`dedup.enabled` stays valid, so you do not have to change your configuration. It has no effect on storage. The server logs one warning about it when it starts. With the option on, FileFn still reads each completed upload once and records its SHA-256 checksum in `fileVersions.checksumSha256Base64`. The storage adapter has to support streaming downloads (`openDownloadStream`), or the completion fails. Proxy downloads use that checksum for their `ETag` when the version also has a recorded storage target (`fileVersions.storageTarget`).
 
 ## Copies shared by an earlier version
 
 Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3) before the server starts.
 
-To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
+To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store; this is only for looking, not for deciding what to delete. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
 
 ## Storage use
 
@@ -3616,10 +3616,9 @@ With the option off, which is the default, no checksum is computed.
 
 ## Cleanup
 
-`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files. If your own code deletes stored objects, first make sure that nothing else uses the object:
+`deleteFile` and the expiry cleanup look for other users of a stored object before they delete it. That also covers objects an earlier version shared between files.
 
-- No other `fileVersions` or `fileArtifacts` row has the same `storageKey` in the same store.
-- No upload that is still being finished names it: check the `storageKey` in `completionPublication` of every `uploadSessions` row with the status `publishing`. Such an upload can use an object before any `fileVersions` row names it.
+Do not delete stored objects with your own code. Use `deleteFile` and the scheduled cleanup calls: only they can see every use of an object, including uploads and imports that are still being finished.
 
 
 ---
