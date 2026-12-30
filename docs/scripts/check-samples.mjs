@@ -70,6 +70,7 @@ function diagnosticsFor(samples) {
     moduleDetection: ts.ModuleDetectionKind.Force,
     jsx: ts.JsxEmit.ReactJSX,
     strict: true,
+    noUncheckedSideEffectImports: true,
     skipLibCheck: true,
     noEmit: true,
     types: ["node"],
