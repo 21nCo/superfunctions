@@ -133,17 +133,34 @@ it('returns an unknown warning for an uninstalled range without guessing its ver
 });
 
 it.each([
-  ['authfn', '^0.4.0', 'authfn', '0.10.0'],
-  ['authfn', 'next', 'authfn', '0.10.0'],
-  ['oldMcp', 'npm:@mcpfn/core@^0.3.0', 'authfn', '0.3.0'],
-] as const)('warns when the install for %s cannot verify %s', async (name, spec, installedName, version) => {
+  ['authfn', '^0.4.0', 'authfn', '0.10.0', unknownRule],
+  ['authfn', 'next', 'authfn', '0.10.0', unknownRule],
+  ['oldMcp', 'npm:@mcpfn/core@^0.3.0', 'authfn', '0.3.0', unknownRule],
+  ['authfn', '>=0.4 >=0.4.0-beta.1', 'authfn', '0.4.0-beta.2', unknownRule],
+  ['authfn', '>0.4 >=0.5.0-beta.1', 'authfn', '0.5.0-beta.2', unknownRule],
+  ['authfn', '>=0.4.0-beta.1 <0.5', 'authfn', '0.4.0-beta.2', lagRule],
+  ['authfn', '0.4.0+bad..metadata', 'authfn', '0.4.0', unknownRule],
+  ['authfn', '^0.4.0', 'authfn', '0.4.0+bad..metadata', unknownRule],
+  ['authfn', '^0.4.0', 'authfn', '0.4.0+valid.01', lagRule],
+] as const)('checks version evidence for %s at %s with %s %s (%s)', async (name, spec, installedName, version, rule) => {
   await fixture({ [name]: spec });
   const installed = join(cwd, 'node_modules', name);
   await mkdir(installed, { recursive: true });
   await writeFile(join(installed, 'package.json'), JSON.stringify({ name: installedName, version }));
-  const fetch = registry(version);
+  const fetch = registry('0.10.0');
   expect(await check({ fetch })).toEqual([
-    expect.objectContaining({ rule: unknownRule, severity: 'warn', message: expect.stringContaining('no resolved npm version') }),
+    expect.objectContaining({ rule, severity: 'warn',
+      message: expect.stringContaining(rule === unknownRule ? 'no resolved npm version' : 'behind npm latest') }),
+  ]);
+  expect(fetch).toHaveBeenCalledTimes(rule === unknownRule ? 0 : 1);
+});
+
+it.each([false, true])('warns for an unresolved Superfunctions catalog (offline: %s)', async offline => {
+  await fixture({ authfn: 'catalog:', example: 'catalog:' });
+  const fetch = registry('0.10.0');
+  expect(await check({ offline, fetch })).toEqual([
+    expect.objectContaining({ rule: unknownRule, severity: 'warn', match: 'authfn',
+      message: expect.stringContaining(offline ? 'offline mode' : 'no resolved npm version') }),
   ]);
   expect(fetch).not.toHaveBeenCalled();
 });

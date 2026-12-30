@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
-import type { VersionLagCandidate } from './lag.js';
+import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
 
@@ -100,15 +100,36 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
   return result;
 }
 
+function npmComparator(comparator: string): string {
+  const [, operator, spec] = /^(\^|~|[<>]=?|=)?(.*)$/.exec(comparator)!;
+  if (versionCore(spec)) return (operator ?? '') + spec.replace(/^v/i, '');
+  if ((spec === '' && !operator) || /^[x*]$/i.test(spec)) return comparator;
+  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[x*]))?(?:\.[x*])?$/i.exec(spec);
+  if (!partial) throw new Error('Unsupported npm comparator');
+
+  // Expand partial lower bounds before comparing a prerelease to the stable boundary.
+  if (operator !== '>' && operator !== '>=') return comparator;
+  const major = Number(partial[1]);
+  const hasMinor = /^\d+$/.test(partial[2] ?? '');
+  const minor = hasMinor ? Number(partial[2]) : 0;
+  const lower = operator === '>=' ? [major, minor, 0] : hasMinor ? [major, minor + 1, 0] : [major + 1, 0, 0];
+  if (!lower.every(Number.isSafeInteger)) throw new Error('Unsupported npm comparator');
+  return '>=' + lower.join('.');
+}
+
 /** An unsupported range provides no evidence about the installed version. */
-function matchesRange(version: string, range: string): boolean | undefined {
-  const exact = exactVersion(range.replace(/^=\s*/, ''));
+function matchesRange(version: string, range: string, verifyNpm = false): boolean | undefined {
+  const pin = range.replace(/^=\s*/, '');
+  const exact = !verifyNpm || versionCore(pin) ? exactVersion(pin) : undefined;
   if (exact) return version === exact;
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
-    return range.split('||').some(branch => {
+    const branches = range.split('||').map(branch => {
       const comparators = branch.trim().replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2')
         .replace(/([<>=~^]+)\s+/g, '$1').split(/\s+/);
+      return verifyNpm ? comparators.map(npmComparator) : comparators;
+    });
+    return branches.some(comparators => {
       let allowsPrerelease = !prerelease;
       const matches = comparators.map(comparator => {
         const [, operator, spec] = /^([<>=~^]*)(.*)$/.exec(comparator)!;
@@ -251,9 +272,13 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       recordVersion(target, fn, file, 'declared', declaredVersion);
       recordVersion(target, fn, file, 'installed', installedVersion);
       if (source.kind === 'npm' || source.kind === 'alias') {
-        const version = declaredVersion ?? (installedVersion && installed?.manifest.name === target &&
-          matchesRange(installedVersion, source.range) === true ? installedVersion : undefined);
+        const pin = source.range.replace(/^=\s*/, '');
+        const version = versionCore(pin) ? declaredVersion
+          : installedVersion && versionCore(installed?.manifest.version) && installed?.manifest.name === target &&
+            matchesRange(installedVersion, source.range, true) === true ? installedVersion : undefined;
         versionCandidates.push({ name: target, fn, file, version });
+      } else if (source.kind === 'catalog') {
+        versionCandidates.push({ name: target, fn, file });
       }
     }
   }
