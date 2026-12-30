@@ -22,7 +22,14 @@ import { readFile } from "node:fs/promises";
 import { validateEvidenceRecord } from "@superfunctions/evidence";
 
 const [file, expectedCommit] = process.argv.slice(2);
-const record = JSON.parse(await readFile(file, "utf8"));
+const contents = await readFile(file, "utf8");
+let record;
+try {
+  record = JSON.parse(contents);
+} catch {
+  console.error("Evidence record contains invalid JSON.");
+  process.exit(1);
+}
 const result = validateEvidenceRecord(record, {
   expectedCommit,
   now: new Date(),

@@ -32,6 +32,6 @@ console.log("Loaded configuration from", configPath);
 - `findConfig` and `loadConfigModule` locate and read configuration. Use `loadProject` to inspect workspace members and their dependencies together.
 - `discoverSuperfunctionsPackages` reads package metadata. `discoverLibraryConfigs` finds library config files.
 - `parseInitCalls` finds library initialization calls in a source file. It requires TypeScript 5.5 or later, below 7, for the compiler API.
-- `loadSource` from `@superfunctions/project/source` loads lower-level source analysis helpers.
+- `loadSource` from `@superfunctions/project/source` loads lower-level source analysis helpers. It also requires TypeScript 5.5 or later, below 7, and returns `typescript-unavailable` when the compiler API cannot be loaded.
 
 See the [Project README](https://github.com/21nCo/superfunctions/tree/dev/packages/project#readme) for config loader differences and optional dependencies.
