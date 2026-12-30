@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { loadProject } from '@superfunctions/project';
+import { loadProject, type RegistryOptions } from '@superfunctions/project';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BASELINE, runLintRatchet, type RatchetOptions } from '../baseline.js';
 import { formatExceptionCoverage } from '../exceptions.js';
@@ -33,8 +33,8 @@ async function write(file: string, content: string) {
   await writeFile(path, content);
 }
 
-async function lint(flags?: RatchetOptions, packs = [pack], root = cwd) {
-  return runLintRatchet({ project: await loadProject({ cwd: root }), packs }, flags);
+async function lint(flags?: RatchetOptions, packs = [pack], root = cwd, registry?: RegistryOptions) {
+  return runLintRatchet({ project: await loadProject({ cwd: root }), packs }, flags, registry);
 }
 
 async function installFixture(directory: string) {
@@ -163,8 +163,76 @@ describe('baseline counts', () => {
   });
 });
 
+describe('version lag in the ratchet', () => {
+  const lagRule = 'superfunctions/version-lag';
+  const unknownRule = 'superfunctions/version-lag-unknown';
+  const registry = { fetch: async () => Response.json({ latest: '0.10.0' }) };
+
+  beforeEach(async () => {
+    vi.stubEnv('SFS_LINT_CACHE', join(cwd, 'registry-cache'));
+    await write('package.json', JSON.stringify({ dependencies: { authfn: '0.4.0', '@uifn/core': '0.1.0' } }));
+    await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: [{ fn: 'authfn', paths: ['src/**'] }, 'uifn'],
+      versionLag: { ignore: ['@uifn/*'] },
+    } }));
+  });
+
+  it('fails for an adopted dependency even when its manifest is outside the adopted source paths', async () => {
+    expect(await lint({}, [pack], cwd, registry)).toMatchObject({
+      exitCode: 1, uncovered: [{ rule: lagRule, file: 'package.json' }],
+    });
+  });
+
+  it.each([
+    ['offline', { offline: true }],
+    ['registry unavailable', { fetch: async () => new Response(null, { status: 503 }) }],
+  ] as const)('preserves existing lag debt when %s while writing a verified source decrease', async (_name, unavailable) => {
+    await write(source, 'legacy();');
+    await lint(allow, [pack], cwd, registry);
+    const before = JSON.parse(await readFile(baselinePath, 'utf8'));
+    expect(before.counts['package.json'][lagRule]).toBeDefined();
+
+    await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
+    await write(source, 'modern();');
+    expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable)).toMatchObject({
+      shrinkBy: 1, didUpdate: true, refused: [{ rule: unknownRule }],
+    });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
+      'package.json': before.counts['package.json'],
+    });
+  });
+});
+
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
+
+  it('checks new occurrences against the merge-base baseline even when the current branch raises its count', async () => {
+    await write(source, 'legacy();');
+    await lint(allow);
+    const base = commit('Base with baseline');
+    await write(source, 'legacy(); legacy();');
+    await lint(allow);
+    commit('Raise the baseline');
+
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 1, uncovered: [{ before: 1, after: 2 }], coverage: [],
+    });
+    commit('Record exception', `adoption-exception: ${issue} ${rule}`);
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 0, coverage: [{ issue, increases: [{ before: 1, after: 2 }] }],
+    });
+  });
+
+  it('includes unstaged new files while skipping ignored files', async () => {
+    await write('.gitignore', 'node_modules/\nignored.ts\n');
+    const base = commit('Base');
+    await write(source, 'legacy();');
+    await write('ignored.ts', 'legacy();');
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 1, findings: [{ file: source }], uncovered: [{ file: source, before: 0, after: 1 }],
+    });
+  });
 
   it('limits findings to the merge-base diff and reports what each commit key covered', async () => {
     const unchanged = 'src/untouched.ts';

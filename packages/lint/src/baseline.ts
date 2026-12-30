@@ -4,9 +4,11 @@ import { dirname, resolve } from 'node:path';
 import type { RegistryOptions } from '@superfunctions/project';
 import { changedSince } from './changed.js';
 import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText } from './exceptions.js';
+import { fingerprint } from './fingerprint.js';
+import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
 import { runLintWithVersionLag, type Finding, type LintOptions } from './run.js';
-import { createPolicy } from './severity.js';
+import { contains, createPolicy } from './severity.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
 
@@ -80,11 +82,13 @@ function parseBaseline(text: string): BaselineEntry[] {
   return entries;
 }
 
-async function readBaseline(file: string): Promise<Map<string, BaselineEntry>> {
+async function readBaseline(file: string, atBase?: (file: string) => Promise<string | undefined>) {
   try {
-    return new Map(parseBaseline(await readFile(file, 'utf8')).map(entry => [key(entry), entry]));
+    const source = atBase ? await atBase(file) : await readFile(file, 'utf8');
+    const entries = source === undefined ? [] : parseBaseline(source);
+    return new Map(entries.map(entry => [key(entry), entry]));
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return new Map();
+    if (!atBase && (cause as NodeJS.ErrnoException).code === 'ENOENT') return new Map<string, BaselineEntry>();
     throw new Error(`Could not read lint baseline ${file}. ${(cause as Error).message}`, { cause });
   }
 }
@@ -142,19 +146,30 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const policy = createPolicy(project, at.slice(0, 10));
   const mode = flags.ratchet ?? policy.ratchet?.scope ?? 'adopted';
   const file = resolve(cwd, flags.baseline ?? policy.ratchet?.baseline ?? DEFAULT_BASELINE);
-  const [previous, changed, exceptionText] = await Promise.all([
-    readBaseline(file),
+  const [changed, exceptionText] = await Promise.all([
     flags.changedSince === undefined ? undefined : changedSince(cwd, flags.changedSince),
     readExceptionText(cwd, flags.exceptionText),
   ]);
+  // A change under review cannot raise its own allowance. Updates still modify the local baseline.
+  const atBase = changed && !flags.updateBaseline && contains(changed.repository, file)
+    ? changed.readBaseFile : undefined;
+  const previous = await readBaseline(file, atBase);
   const findings = await runLintWithVersionLag(options, registry, changed?.files);
   const counts = countFindings(findings);
+  const inconclusive = new Set<string>();
+  for (const finding of findings) {
+    if (finding.pack !== 'superfunctions' || finding.rule !== UNKNOWN_VERSION_LAG_RULE) continue;
+    const { file, fn, match } = finding;
+    const severity = policy.forFile(resolve(cwd, file), { ignoreAdoptionPaths: true });
+    if (severity(VERSION_LAG_RULE, fn, 'warn') === 'off') continue;
+    inconclusive.add(key({ file, rule: VERSION_LAG_RULE, fingerprint: fingerprint(VERSION_LAG_RULE, file, match) }));
+  }
   const increases: BaselineIncrease[] = [];
   const blocking = new Set<BaselineIncrease>();
   const updated = new Map(previous);
   let shrinkBy = 0;
   for (const [id, entry] of previous) {
-    if (changed && !changed.files.has(entry.file)) continue;
+    if (inconclusive.has(id) || (changed && !changed.files.has(entry.file))) continue;
     const count = counts.get(id)?.count ?? 0;
     if (count >= entry.count) continue;
     shrinkBy += entry.count - count;
@@ -168,7 +183,8 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (after <= before) continue;
     const increase = { file, rule, fingerprint, before, after };
     increases.push(increase);
-    if (mode === 'all' || (fn && policy.isAdopted(resolve(cwd, file), fn))) blocking.add(increase);
+    const ignoreAdoptionPaths = rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE;
+    if (mode === 'all' || (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
     if (approvedIssue) updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at });
   }
   const exceptions = parseAdoptionExceptions(`${changed?.messages ?? ''}\n${exceptionText}`);

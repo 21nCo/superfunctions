@@ -81,9 +81,9 @@ export function createPolicy(project: LintProject, today: string) {
     return { declined: false, adopted: matchesAdoption && inScope, inScope };
   }
 
-  function isAdopted(file: string, fn: string): boolean {
+  function isAdopted(file: string, fn: string, { ignoreAdoptionPaths = false } = {}): boolean {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
-    return adoptionFor(ancestors, file, fn).adopted;
+    return adoptionFor(ancestors, file, fn, ignoreAdoptionPaths).adopted;
   }
 
   function forFile(file: string, { ignoreAdoptionPaths = false } = {}) {
