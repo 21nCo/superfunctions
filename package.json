@@ -79,7 +79,7 @@
     "lint": "turbo run lint",
     "readmes:bare": "node scripts/bare-readme.mjs",
     "test": "node scripts/run-tests.mjs",
-    "test:filefn-server-contract": "npm exec --yes --package=vitest@3.2.4 vitest --run filefn/server/tests/client-contract.test.ts",
+    "test:filefn-server-contract": "npm exec --yes --package=vitest@3.2.7 vitest --run filefn/server/tests/client-contract.test.ts",
     "test:filefn-swift": "swift test --package-path filefn/swift",
     "test:filefn-swift-bridge-host": "swift test --package-path filefn/swift --filter FileFnWebViewBridgeHostTests",
     "test:filefn-swift-bridge": "npm --workspace filefn/swift-bridge test",
@@ -171,10 +171,10 @@
     "@cloudflare/vitest-pool-workers": "^0.10.4",
     "@superfunctions/evidence": "*",
     "@types/node": "^20.0.0",
-    "@vitest/expect": "3.2.4",
-    "@vitest/spy": "3.2.4",
+    "@vitest/expect": "3.2.7",
+    "@vitest/spy": "3.2.7",
     "@vitest/ui": "^3.2.4",
-    "@vitest/utils": "3.2.4",
+    "@vitest/utils": "3.2.7",
     "esbuild": "0.21.5",
     "jsdom": "27.4.0",
     "mdast-util-from-markdown": "2.0.3",
@@ -182,16 +182,16 @@
     "micromark-extension-mdxjs": "3.0.0",
     "miniflare": "4.20251113.0",
     "msw": "^2.11.6",
-    "parse5": "8.0.0",
+    "parse5": "8.1.1",
     "prettier": "^3.0.0",
     "svelte": "5.59.2",
-    "turbo": "^2.0.0",
+    "turbo": "^2.11.18",
     "typescript": "^5.3.0",
     "vitest": "^3.2.4",
     "zod": "3.25.76"
   },
   "overrides": {
-    "fast-uri": "3.1.9",
+    "fast-uri@3": "3.1.9",
     "nanoid": "3.3.18",
     "vinxi": {
       "h3": "1.15.11"
@@ -203,6 +203,12 @@
     "seroval": "1.9.9",
     "seroval-plugins": "1.9.1",
     "undici@6.21.3": "6.29.2",
+    "next": {
+      "postcss": "8.5.23"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "9.0.9"
+    },
     "ioredis": "6.0.0"
   },
   "engines": {

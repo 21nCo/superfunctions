@@ -17,7 +17,7 @@ const command = isFileFnServerContractRun
       [
         "exec",
         "--yes",
-        "--package=vitest@3.2.4",
+        "--package=vitest@3.2.7",
         "vitest",
         "--run",
         "filefn/server/tests/client-contract.test.ts",
