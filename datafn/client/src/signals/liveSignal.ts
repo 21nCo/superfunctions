@@ -9,7 +9,7 @@
 
 import type { DatafnSignal, DatafnError } from "@datafn/core";
 import { dfqlKey } from "@datafn/core";
-import { cancelIdleWait, isValueDropped, timezoneKeyOf } from "./derived.js";
+import { cancelIdleWait, isValueDropped, timezoneKeyOf, type BatchSignal } from "./derived.js";
 import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./options.js";
 
 type SignalFactory<T> = () => DatafnSignal<T>;
@@ -59,6 +59,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     private removeFromRegistry: () => void,
     private cacheOptions?: DatafnSignalCacheOptions,
     private onSubscriberChange?: LiveSignalChangeHandler<T>,
+    private checkTimezones?: () => void,
   ) {
     this.bindRaw();
   }
@@ -92,7 +93,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     if (!this.raw || this.rawUnsub) return;
     let attaching = true;
     let detachOnceAttached = false;
-    const unsub = this.raw.subscribe((value) => {
+    const onValue = (value: T) => {
       if (this.isSettling()) return;
       this.carriedTimezones = undefined;
       this.withheld = false;
@@ -109,7 +110,11 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         if (attaching) detachOnceAttached = true;
         else this.detachRaw();
       }
-    });
+    };
+    const raw = this.raw as DatafnSignal<T> & Partial<BatchSignal<T>>;
+    const unsub = this.supportsStaleTime
+      ? raw.subscribe(onValue, this.staleTimeMs ?? 0)
+      : raw.subscribe(onValue);
     attaching = false;
     this.rawUnsub = unsub;
     if (detachOnceAttached && this.canDetachIdle()) this.detachRaw();
@@ -265,8 +270,12 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 
   subscribe(handler: (value: T) => void): () => void {
+    // The device may be in another timezone than at the last read. Without a
+    // stale time, the read below finds out.
+    if (!this.disposed && this.isIdle && (this.staleTimeMs ?? 0) > 0) this.checkTimezones?.();
     if (this.disposed) return () => {};
     const wasIdle = this.subscribers.size === 0;
+    const readAlreadyRunning = (this.raw as any)?.fullReadRunning === true;
     this.touch();
     this.readersLeft = false;
     const hadValue = this.lastValue !== undefined;
@@ -283,8 +292,11 @@ export class LiveSignal<T> implements DatafnSignal<T> {
         // while idle). A re-read of changed records only is not enough.
         const raw = this.raw as any;
         const reading = raw?.fullReadRunning ?? (raw?.refreshing || raw?.loading);
-        if (!this.disposed && this.subscribers.size > 0 && !reading) {
-          void raw?.refresh?.();
+        const staleTimeMs = this.cacheOptions?.staleTimeMs ?? 0;
+        const fresh = raw?.isFresh?.(staleTimeMs) === true;
+        const readNeedsRetry = staleTimeMs > 0 && readAlreadyRunning && raw?.hasReadInvalidation?.();
+        if (!this.disposed && this.subscribers.size > 0 && (!reading || readNeedsRetry) && !fresh) {
+          void raw?.refresh?.(staleTimeMs > 0);
         }
       });
     }
@@ -311,6 +323,8 @@ export class LiveSignal<T> implements DatafnSignal<T> {
     this.cacheOptions = {
       ...this.cacheOptions,
       ...options,
+      // Undefined means not set, on every lookup: keep the client's default.
+      staleTimeMs: options.staleTimeMs ?? this.cacheOptions?.staleTimeMs,
     };
   }
 
@@ -332,6 +346,15 @@ export class LiveSignal<T> implements DatafnSignal<T> {
 
   get idleTtlMs(): number | undefined {
     return this.cacheOptions?.idleTtlMs;
+  }
+
+  get staleTimeMs(): number | undefined {
+    return this.cacheOptions?.staleTimeMs;
+  }
+
+  get supportsStaleTime(): boolean {
+    const raw = this.raw as (Partial<BatchSignal<T>> & { isFresh?: unknown }) | null;
+    return raw?.forwardsStaleTime === true || typeof raw?.isFresh === "function";
   }
 
   get loading(): boolean {
@@ -379,15 +402,28 @@ export class LiveSignal<T> implements DatafnSignal<T> {
   }
 }
 
+/** Bundlers replace `process.env.NODE_ENV`; without one, `process` may not exist. */
+function isProduction(): boolean {
+  try {
+    return process.env.NODE_ENV === "production";
+  } catch {
+    return false;
+  }
+}
+
 export class LiveSignalRegistry {
   private signals = new Map<string, LiveSignal<any>>();
+  private warnedStaleTime = false;
   private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private scope = { changes: 0 };
 
   constructor(
     private options: {
       defaultIdleTtlMs?: number;
+      defaultStaleTimeMs?: number;
       maxIdleSignals?: number;
+      /** Lets go of results whose dates now count in another timezone. */
+      checkTimezones?: () => void;
     } = {},
   ) {}
 
@@ -408,8 +444,9 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(key),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(key, signal),
+      this.options.checkTimezones,
     );
     this.trackSignal(key, signal);
     return signal;
@@ -430,7 +467,7 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(registryKey),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(registryKey, signal),
     );
     this.trackSignal(registryKey, signal);
@@ -452,14 +489,20 @@ export class LiveSignalRegistry {
     signal = new LiveSignal<T>(
       factory,
       () => this.removeSignal(registryKey),
-      options?.cache,
+      this.withStaleTimeDefault(options?.cache),
       () => this.handleSubscriberChange(registryKey, signal),
+      this.options.checkTimezones,
     );
     this.trackSignal(registryKey, signal);
     return signal;
   }
 
+  private withStaleTimeDefault(cache?: DatafnSignalCacheOptions): DatafnSignalCacheOptions {
+    return { ...cache, staleTimeMs: cache?.staleTimeMs ?? this.options.defaultStaleTimeMs };
+  }
+
   private trackSignal(key: string, signal: LiveSignal<any>): void {
+    this.warnIfDroppedWhileFresh(signal);
     signal.scope = this.scope;
     this.signals.set(key, signal);
     this.scheduleIdleEviction(key, signal);
@@ -472,6 +515,7 @@ export class LiveSignalRegistry {
     cacheOptions?: DatafnSignalCacheOptions,
   ): void {
     signal.updateCacheOptions(cacheOptions);
+    this.warnIfDroppedWhileFresh(signal);
     signal.touch();
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
@@ -480,6 +524,24 @@ export class LiveSignalRegistry {
   private handleSubscriberChange(key: string, signal: LiveSignal<any>): void {
     this.scheduleIdleEviction(key, signal);
     this.evictOverflowIdleSignals();
+  }
+
+  private idleTtlOf(signal: LiveSignal<any>): number {
+    return signal.idleTtlMs ?? this.options.defaultIdleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+  }
+
+  /** Warns, once per client, when a signal is dropped before its result goes stale. */
+  private warnIfDroppedWhileFresh(signal: LiveSignal<any>): void {
+    const staleTimeMs = signal.staleTimeMs ?? 0;
+    const idleTtlMs = this.idleTtlOf(signal);
+    if (this.warnedStaleTime || !signal.supportsStaleTime || signal.keepAlive || staleTimeMs <= idleTtlMs) return;
+    if (isProduction()) return;
+    this.warnedStaleTime = true;
+    console.warn(
+      `[datafn] A signal's cache.staleTimeMs (${staleTimeMs}) is longer than its idleTtlMs (${idleTtlMs}): ` +
+        "an unsubscribed signal is dropped after idleTtlMs, so its readers may read again before the result " +
+        "goes stale. Raise cache.idleTtlMs to at least staleTimeMs.",
+    );
   }
 
   private clearIdleTimer(key: string): void {
@@ -496,7 +558,7 @@ export class LiveSignalRegistry {
       return;
     }
 
-    const ttl = signal.idleTtlMs ?? this.options.defaultIdleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+    const ttl = this.idleTtlOf(signal);
     if (ttl <= 0) {
       signal.dispose();
       return;
