@@ -16,7 +16,7 @@
     },
     "test": {
       "dependsOn": ["^build", "build"],
-      "env": ["CI"],
+      "env": ["CI", "SUPERFUNCTIONS_TEST_MYSQL_URL", "SUPERFUNCTIONS_TEST_POSTGRES_URL", "SUPERFUNCTIONS_TEST_PRISMA_CLI"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
