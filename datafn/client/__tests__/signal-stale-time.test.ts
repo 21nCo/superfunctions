@@ -296,7 +296,6 @@ describe("local writes while no one subscribes", () => {
       schema: [{ name: "other", version: 1 }],
       resources: { other: [{ id: "other:a", label: "a" }] },
     })],
-    ["a key-value merge", (c: any) => c.kv.merge("example-key", { a: 1 })],
     ["discarding held edits", (c: any) => c.sync.resolveHeldEdits("discard")],
   ])("%s counts from the moment it is called", async (_name, write) => {
     const client = createClient({
@@ -309,6 +308,27 @@ describe("local writes while no one subscribes", () => {
     const writing = write(client);
     expect((await comeBack(list)).requests).toBe(1);
     await writing;
+  });
+
+  it("a key-value merge counts while it still reads the old value", async () => {
+    const storage = new MemoryStorageAdapter();
+    const client = createClient({
+      schema: remoteNoteSchema, storage, sync: { remote: "http://example.com", offlinability: true },
+    });
+    const list = client.table("note").signal({ sort: ["label"] }, fresh);
+    await visit(list);
+    let answer!: () => void;
+    const reading = vi.spyOn(storage, "getRecord").mockReturnValueOnce(
+      new Promise((resolve) => { answer = () => resolve(null); }));
+    const merging = client.kv.merge("example-key", { a: 1 });
+    try {
+      await settle();
+      expect(reading).toHaveBeenCalledOnce();
+      expect((await comeBack(list)).requests).toBe(1);
+    } finally {
+      answer();
+      await merging;
+    }
   });
 
   it("a transaction that fails before it is sent leaves no write running", async () => {
@@ -642,8 +662,8 @@ it("invalidates freshness before the outbox push hook finishes", async () => {
 });
 
 it.each([
-  ["after the repair", false],
-  ["while the repair reads the server, and after it", true],
+  ["once the rows are stored", false],
+  ["while the repair reads the server, and once the rows are stored", true],
 ])("shows the server's row after a held edit is discarded to a reader who returns %s", async (_name, returnsEarly) => {
   const storage = new MemoryStorageAdapter();
   for (const { name } of schema.resources) {
@@ -673,6 +693,14 @@ it.each([
       result: { ok: true, completePage: true, data: { [table]: rows[table] }, joins: { [store]: [edge] }, cursors: { [table]: "1" }, next: {} },
     } as any;
   });
+  // Keeps the repair from ending, and from announcing itself, after it has stored the server's rows.
+  let finish!: () => void;
+  const stored = new Promise<void>((resolve) => { finish = resolve; });
+  const update = storage.changelogUpdate.bind(storage);
+  vi.spyOn(storage, "changelogUpdate").mockImplementation(async (...args) => {
+    await update(...args);
+    if ((await storage.getRecord("tag", "tag:a"))?.label === "server") await stored;
+  });
   const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
   const list = client.table("note").relation("tags").signal("note:a", {}, fresh);
   try {
@@ -682,13 +710,16 @@ it.each([
     await settle();
     expect(clone).toHaveBeenCalled();
     if (returnsEarly) await comeBack(list);
+    answer();
+    await settle();
+    expect(await storage.getRecord("tag", "tag:a")).toMatchObject({ label: "server" });
+    await comeBack(list);
+    expect(list.get()).toMatchObject([{ id: "tag:a", label: "server" }]);
   } finally {
     answer();
+    finish();
+    await settle();
   }
-  await settle();
-  expect(await storage.getRecord("tag", "tag:a")).toMatchObject({ label: "server" });
-  await comeBack(list);
-  expect(list.get()).toMatchObject([{ id: "tag:a", label: "server" }]);
 });
 
 it("refreshes a subscribed query after a pull with an empty record bucket", async () => {
