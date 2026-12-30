@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAdapterSuite } from "@runfn/core/testing";
@@ -342,6 +342,26 @@ describe("Instabox lease renewal", () => {
     expect(patches().map(({ init }) => JSON.parse(String(init.body)).deleteAfterSeconds)).toEqual([85, 65]);
   });
 
+  it.each([1, 2])("keeps an acknowledged renewal running after %i failed reads", async failures => {
+    let renewed = false;
+    let reads = 0;
+    const { adapter, calls, patches } = leased((call, next) => {
+      if (call.method === "PATCH") renewed = true;
+      if (renewed && call.method === "GET" && call.url.pathname === machinePath && ++reads <= failures) {
+        return new Response(null, { status: 503 });
+      }
+      return next();
+    });
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    const renewal = adapter.renew!(machineId, seconds(80));
+    if (failures === 1) await expect(renewal).resolves.toBe(seconds(80));
+    else await expect(renewal).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(patches()).toHaveLength(1);
+    expect(calls.some(({ method }) => method === "DELETE")).toBe(false);
+    await expect(adapter.get(machineId)).resolves.toMatchObject({ leaseExpiresAt: seconds(80) });
+  });
+
   it("stops when a lost renewal response leaves the previous deadline in place", async () => {
     const { adapter } = leased((call, next) => {
       if (call.method === "PATCH") throw new Error("test lost response");
@@ -660,6 +680,7 @@ describe("Instabox files", () => {
     try {
       const workspace = join(root, "workspace");
       await mkdir(workspace);
+      await chmod(workspace, 0o2755);
       await symlink("../missing", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
       const { create } = setup(async (call, next) => {
@@ -672,7 +693,7 @@ describe("Instabox files", () => {
         if (call.method !== "PUT") return next();
         const path = call.url.searchParams.get("path")!;
         const [, stage, name] = path.slice(home.length).split("/");
-        expect((await stat(join(workspace, stage))).mode & 0o777).toBe(0o700);
+        expect((await stat(join(workspace, stage))).mode & 0o7777).toBe(0o700);
         await writeFile(join(workspace, stage, name), new Uint8Array(await new Response(call.init.body).arrayBuffer()));
         return Response.json({ path }, { status: 201 });
       });

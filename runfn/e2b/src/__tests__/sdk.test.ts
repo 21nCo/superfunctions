@@ -1,19 +1,29 @@
+import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSdkSandbox, type SandboxHandle } from "../sdk.js";
-import { apiKey } from "./fixture.js";
+import { apiKey, bytes } from "./fixture.js";
 
-const { register, post, get } = vi.hoisted(() => ({ register: vi.fn(), post: vi.fn(), get: vi.fn() }));
-vi.mock("e2b", async (load) => ({
-  ...await load<typeof import("e2b")>(),
-  ApiClient: class {
-    api = { use: register, POST: post, GET: get };
-  },
+const { register, post, get, guestTransport } = vi.hoisted(() => ({
+  register: vi.fn(), post: vi.fn(), get: vi.fn(), guestTransport: { real: false },
 }));
+vi.mock("e2b", async (load) => {
+  const sdk = await load<typeof import("e2b")>();
+  return {
+    ...sdk,
+    ApiClient: class {
+      api = { use: register, POST: post, GET: get };
+      constructor(...args: ConstructorParameters<typeof sdk.ApiClient>) {
+        if (guestTransport.real && args[1]?.requireApiKey === false) this.api = new sdk.ApiClient(...args).api as never;
+      }
+    },
+  };
+});
 
 const connection = { apiKey, domain: "e2b.example.test", debug: false };
 const data = { sandboxID: "test-sandbox", domain: "e2b.example.test", envdVersion: "0.5.0" };
 
 afterEach(() => {
+  guestTransport.real = false;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -71,6 +81,39 @@ it("requires the guest file transport to refuse redirects at the sandbox origin"
   expect(await middleware.onRequest({ request: allowed })).toMatchObject({ redirect: "error" });
   const other = new Request("https://redirect.example.test/files");
   expect(() => middleware.onRequest({ request: other })).toThrow();
+});
+
+it("refuses redirects on both a guest file read and a streamed file write", async () => {
+  // Resolve the same optional Node transport as the pinned SDK.
+  const require = createRequire(import.meta.url);
+  const { Agent, MockAgent } = createRequire(require.resolve("e2b"))("undici");
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  const dispatch = vi.spyOn(Agent.prototype, "dispatch").mockImplementation(agent.dispatch.bind(agent));
+  try {
+    guestTransport.real = true;
+    const sdk = createSdkSandbox({ ...connection, retries: 0 });
+    const envdAccessToken = ["test", "guest", "key"].join("-");
+    post.mockResolvedValue({ data: { ...data, envdVersion: "0.5.7", envdAccessToken } });
+    const { guest } = await sdk.create("base", { timeoutMs: 60_000 });
+    const origin = "https://49983-test-sandbox.e2b.example.test";
+    const path = "/home/user/test-file";
+    const pool = agent.get(origin);
+    for (const method of ["GET", "POST"]) {
+      pool.intercept({ path: "/files", method, query: { path }, headers: { "X-Access-Token": envdAccessToken } })
+        .reply(307, "", { headers: { location: "https://redirect.example.test/files" } });
+    }
+    pool.intercept({ path: "/health", method: "GET" }).reply(200, {}).persist();
+    await expect(guest!.files.read(path, { format: "stream" })).rejects.toThrow();
+    await expect(guest!.files.write(path, bytes("fixture"), { useOctetStream: true })).rejects.toThrow();
+    agent.assertNoPendingInterceptors();
+    const requests = dispatch.mock.calls.map(([request]) => request as { origin: string; path: string; headers: unknown });
+    expect(requests.every(request => String(request.origin) === origin)).toBe(true);
+    expect(JSON.stringify(requests)).not.toContain(apiKey);
+  } finally {
+    dispatch.mockRestore();
+    await agent.close();
+  }
 });
 
 it("reads both the running timer and the paused expiry from the provider's reply", async () => {

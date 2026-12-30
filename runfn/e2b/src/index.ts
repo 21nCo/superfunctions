@@ -258,26 +258,36 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
 
   async function firstAttempt(creation: Creation, input: AdapterCreateOptions, labels: MachineMetadata,
     leaseMs: number, signal?: AbortSignal) {
-    if (input.snapshot !== undefined) await invoke(() => requireSnapshot(creation.source));
-    const recovered = await invoke(() => recover(creation));
+    const recovered = await invoke(async () => {
+      if (input.snapshot !== undefined) await requireSnapshot(creation.source);
+      const found = await recover(creation);
+      if (!found && signal?.aborted) throw new RunFnError("ABORTED");
+      return found;
+    }).catch(error => {
+      // A read-only retry failed before it could submit another create.
+      if (creation.request && error.code !== "RESULT_UNKNOWN") creation.refused = true;
+      throw error;
+    });
     if (recovered) return recovered;
-    if (signal?.aborted) throw new RunFnError("ABORTED");
     // Reserve time for the relative create request and its verification.
     const requestTimeoutMs = Math.min(CONTROL_TIMEOUT, Math.max(1, Math.floor(input.maxLifeMs / 8)));
-    const timeoutMs = wholeSeconds(Math.min(leaseMs, creation.deadline - Date.now() - 2 * requestTimeoutMs));
-    if (timeoutMs <= 0) throw new RunFnError("UNSUPPORTED");
-    creation.request ??= {
-      idempotencyKey: creation.operation,
-      metadata: {
-        ...labels, [META.operation]: creation.operation, [META.request]: creation.fingerprint,
-        [META.deadline]: safeText(String(creation.deadline)), [META.lease]: safeText(String(leaseMs)),
-      },
-      requestTimeoutMs, timeoutMs,
-      network: { allowPublicTraffic: false },
-      lifecycle: { onTimeout: "kill", autoResume: false },
-    };
-    if (creation.request.timeoutMs! + requestTimeoutMs > creation.deadline - Date.now()) {
-      throw new RunFnError("UNSUPPORTED");
+    const remaining = creation.deadline - Date.now();
+    if (!creation.request || creation.request.timeoutMs! + requestTimeoutMs > remaining) {
+      const timeoutMs = wholeSeconds(Math.min(leaseMs, remaining - 2 * requestTimeoutMs));
+      if (timeoutMs <= 0) throw new RunFnError("UNSUPPORTED");
+      // Only a definite refusal allows a new body. Keep the original operation
+      // label and deadline, and give the shorter timer its own provider key.
+      const idempotencyKey = creation.request ? operationKey(`${creation.operation}:${timeoutMs}`) : creation.operation;
+      creation.request = {
+        idempotencyKey,
+        metadata: {
+          ...labels, [META.operation]: creation.operation, [META.request]: creation.fingerprint,
+          [META.deadline]: safeText(String(creation.deadline)), [META.lease]: safeText(String(leaseMs)),
+        },
+        requestTimeoutMs, timeoutMs,
+        network: { allowPublicTraffic: false },
+        lifecycle: { onTimeout: "kill", autoResume: false },
+      };
     }
     try {
       return await allocate(creation, creation.request, signal);
@@ -320,15 +330,17 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     }, "TRANSFER_FAILED");
   }
 
-  async function transition<T>(id: string, previousRetention: number | null, change: () => Promise<T>): Promise<T> {
+  async function transition<T>(id: string, previousRetention: number, change: () => Promise<T>): Promise<T> {
     const request = { requestTimeoutMs: TRANSITION_TIMEOUT };
     await commit(() => sdk.setPausedRetention(id, MIN_PAUSED_RETENTION, request));
     try {
       return await change();
     } catch (error) {
       if (!wasRefused(error)) throw unknown();
-      try { await sdk.setPausedRetention(id, previousRetention, request); }
-      catch { throw unknown(); }
+      if (previousRetention !== MIN_PAUSED_RETENTION) {
+        try { await sdk.setPausedRetention(id, previousRetention, request); }
+        catch { throw unknown(); }
+      }
       throw mapError(error);
     }
   }
@@ -339,7 +351,9 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       const cutoff = Math.min(deadline, machine.expiresAt);
       if (!positive(cutoff) || cutoff - Date.now() < PAUSED_RESERVE) throw new RunFnError("UNSUPPORTED");
       // Without a retention E2B keeps a paused sandbox until someone deletes it.
-      await transition(id, details.pausedRetentionMs ?? null, () =>
+      // A refused pause leaves retention bounded even if another client paused it.
+      if (details.endAt > cutoff - MIN_PAUSED_RETENTION - PAUSED_CLEANUP_ALLOWANCE) throw new RunFnError("UNSUPPORTED");
+      await transition(id, details.pausedRetentionMs ?? MIN_PAUSED_RETENTION, () =>
         sdk.pause(id, { mode: "full", strict: true, requestTimeoutMs: TRANSITION_TIMEOUT }));
       handles.delete(id);
       let paused = await observe(id, "paused");

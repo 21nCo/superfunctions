@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runfn } from "@runfn/core";
@@ -242,6 +242,30 @@ describe("create", () => {
     await machine.stop();
   });
 
+  it("keeps a refused create retryable after a read failure and fits the original deadline", async () => {
+    const { adapter, state, calls, count } = setup({ intercept: (call, next) => {
+      if (call.method === "create") throw new E2BResponseError(429, 30_000);
+      return next();
+    } });
+    const input = { ...request, maxLifeMs: 5 * MINUTE };
+    const deadline = Date.now() + input.maxLifeMs;
+    await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_BUSY", retryAfterMs: 30_000 });
+    vi.setSystemTime(Date.now() + 30_000);
+    state.intercept = (call, next) => {
+      if (call.method === "list") throw new E2BResponseError(500);
+      return next();
+    };
+    await expect(adapter.create(input)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(count("create")).toBe(1);
+
+    state.intercept = undefined;
+    await expect(adapter.create(input)).resolves.toMatchObject({ expiresAt: deadline });
+    const [first, second] = calls.filter(({ method }) => method === "create").map(({ args }) => args[1]);
+    expect(first).toMatchObject({ timeoutMs: 284_000 });
+    expect(second).toMatchObject({ timeoutMs: 254_000, metadata: (first as { metadata: unknown }).metadata });
+    expect(second).not.toMatchObject({ idempotencyKey: (first as { idempotencyKey: string }).idempotencyKey });
+  });
+
   it("keeps an unmatched provider replay inconclusive", async () => {
     const { adapter, count, state } = setup();
     state.intercept = ({ method }, next) => {
@@ -406,22 +430,30 @@ describe("files", () => {
     expect(source.locked).toBe(false);
   });
 
-  it.each(["bad path", "missing acknowledgement"])("cleans up an upload with %s", async outcome => {
+  it("cleans up after the SDK reports a different path", async () => {
     const { adapter, id, files, state } = await start();
-    if (outcome === "bad path") {
-      state.intercept = async (call, next) => {
-        const result = await next();
-        return call.method === "write" ? { path: "/elsewhere" } : result;
-      };
-    } else {
-      const run = state.run;
-      state.run = (line, options) => line.includes("mv -fT")
-        ? Promise.resolve({ exitCode: 0 }) : run(line, options);
-    }
-    await expect(adapter.upload!(id, "file", bytes("test"))).rejects.toMatchObject({
-      code: outcome === "bad path" ? "PATH_OUTSIDE" : "TRANSFER_FAILED",
-    });
+    state.intercept = async (call, next) => {
+      const result = await next();
+      return call.method === "write" ? { path: "/elsewhere" } : result;
+    };
+    await expect(adapter.upload!(id, "file", bytes("test"))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
     expect(files.size).toBe(0);
+  });
+
+  it.each(["missing stdout", "lost response"])("reports unknown when publication completes with %s", async failure => {
+    const { adapter, id, files, state, calls } = await start();
+    const run = state.run;
+    state.run = async (line, options) => {
+      if (!line.includes("mv -fT")) return run(line, options);
+      const result = await run(line, { ...options, onStdout: undefined });
+      if (failure === "lost response") throw lostAnswer();
+      return result;
+    };
+    await expect(adapter.upload!(id, "file", bytes("test"))).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", mayHaveRun: true,
+    });
+    expect([...files]).toEqual([["file", "test"]]);
+    expect(calls.some(({ method, args }) => method === "run" && String(args[0]).includes('rmdir -- "$1"'))).toBe(true);
   });
 
   it.runIf(process.platform === "linux")("publishes and stages reads from regular files and refuses linked paths", async () => {
@@ -431,9 +463,11 @@ describe("files", () => {
       await mkdir(join(root, "workspace"));
       await writeFile(join(root, "outside"), "outside");
       const workspace = join(root, "workspace");
+      await chmod(workspace, 0o2755);
       await symlink("../outside", join(workspace, "link"));
       await symlink("..", join(workspace, "parent"));
-      state.run = async (command, { onStdout }) => {
+      state.run = async (command, { onStdout, timeoutMs }) => {
+        if (command.includes("cp -P --reflink=auto")) expect(timeoutMs).toBe(0);
         const result = spawnSync("/bin/sh", ["-c", command], { cwd: workspace, timeout: 2_000, encoding: "utf8" });
         await onStdout?.(result.stdout);
         return { exitCode: result.status ?? 1 };
@@ -442,6 +476,7 @@ describe("files", () => {
         const path = String(call.args[0]);
         if (call.method === "write") {
           const [stage] = path.slice(workspace.length + 1).split("/");
+          expect((await stat(join(workspace, stage))).mode & 0o7777).toBe(0o700);
           expect(await readdir(join(workspace, stage))).toEqual([]);
           // The SDK sends the stream to this staged path. Supply fixture bytes.
           await writeFile(path, "sample");
@@ -454,6 +489,9 @@ describe("files", () => {
       await adapter.upload!(id, path, bytes("sample"));
       await expect(readFile(join(workspace, path), "utf8")).resolves.toBe("sample");
       await expect(new Response(await adapter.download!(id, path)).text()).resolves.toBe("sample");
+      for (const missing of ["missing/file", "new folder/missing"]) {
+        await expect(adapter.download!(id, missing)).rejects.toMatchObject({ code: "NOT_FOUND" });
+      }
       for (const linked of ["link", "parent/outside"]) {
         await expect(adapter.upload!(id, linked, bytes("sample"))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
         await expect(adapter.download!(id, linked)).rejects.toMatchObject({ code: "PATH_OUTSIDE" });

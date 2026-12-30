@@ -31,7 +31,7 @@ Every sandbox starts with the lease as its E2B timeout, the action "kill" and au
 
 RunFn reads the lease end back from E2B after renewal and stops the sandbox if it cannot confirm a timer within the life limit. Two programs that renew the same machine overwrite each other's lease, and the last one counts.
 
-A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available.
+A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available. After a definite refusal, a retry keeps the original deadline and can request a shorter timer.
 
 ## Commands and files
 
@@ -39,7 +39,7 @@ Commands run in a login Bash shell. Relative paths belong to the home directory 
 
 Output is text. E2B replaces bytes that are not valid UTF-8.
 
-Single-file transfers need `/bin/sh` and GNU `stat`, `mv` and `cp`. Uploads stage a file privately and move it into place on the same filesystem. Downloads stage a copy of the regular file inside the workspace before streaming it, so they need free guest disk space. Both refuse symlinks along the requested path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
+Single-file transfers need `/bin/sh` and GNU `stat`, `mv` and `cp`. Uploads also need `awk` and Linux `/proc/self/fdinfo`. They stage a file privately and move it into place on the same mount. A lost publication acknowledgement reports `RESULT_UNKNOWN`. Downloads stage a copy of the regular file inside the workspace before streaming it, so they need free guest disk space. Both refuse symlinks along the requested path. Processes running as the sandbox user can still change the workspace and staging files during a transfer.
 
 `copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records. The target of `copyIn` must not exist.
 
@@ -52,6 +52,7 @@ Snapshots hold files and memory. They outlive the machine and cost storage until
 E2B keeps a paused sandbox for at least one hour, and applies the same retention after a resumed run ends. To stay within the original deadline:
 
 - pausing or resuming needs at least 67 minutes before the deadline, otherwise it is `UNSUPPORTED`;
+- pausing also needs the current running timer to leave 65 minutes for retention and cleanup before the deadline;
 - a paused machine is deleted about six minutes before the deadline;
 - after a resume, renewals stop 65 minutes before the deadline.
 

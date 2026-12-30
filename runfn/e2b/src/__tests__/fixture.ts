@@ -76,6 +76,7 @@ export function setup({ options, idempotency = true, intercept }: {
   let sequence = 0;
   const state = {
     intercept,
+    includeExpiredPaused: false,
     async run(line: string, { onStdout }: RunOptions) {
       if (line === "exec -- 'printf' '%s' 'runfn suite'") await onStdout?.("runfn suite");
       const args = [...line.matchAll(/'([^']*)'/g)].map(match => match[1]);
@@ -106,6 +107,7 @@ export function setup({ options, idempotency = true, intercept }: {
 
   function alive(id: string): Box | undefined {
     const box = boxes.get(id);
+    if (state.includeExpiredPaused && box?.state === "paused") return box;
     if (box && (box.state === "paused" ? box.pausedExpiresAt ?? Infinity : box.endAt) > Date.now()) return box;
     boxes.delete(id);
     return undefined;
@@ -132,8 +134,7 @@ export function setup({ options, idempotency = true, intercept }: {
       commands: commands as unknown as SandboxHandle["commands"],
       files: {
         async read(path) {
-          await record("read", [path], () => {});
-          return bytes(files.get(path) ?? "");
+          return await record("read", [path], () => bytes(files.get(path) ?? ""));
         },
         async write(path, source) {
           return await record("write", [path], async () => {
@@ -172,14 +173,22 @@ export function setup({ options, idempotency = true, intercept }: {
       return box ? detail(box) : null;
     }),
     list(request) {
-      calls.push({ method: "list", args: [request] });
+      const call = { method: "list", args: [request] };
+      calls.push(call);
       const terms = Object.entries(request?.query?.metadata ?? {});
       const items = [...boxes.keys()].map(alive).filter((box): box is Box =>
         box !== undefined && terms.every(([key, value]) => box.metadata[key] === value));
-      return pager(items.map(box => ({
+      const pages = pager(items.map(box => ({
         sandboxId: box.id, metadata: box.metadata, state: box.state, endAt: new Date(box.endAt),
         pausedExpiresAt: box.pausedExpiresAt === undefined ? undefined : new Date(box.pausedExpiresAt),
       }) as SandboxInfo));
+      return {
+        get hasNext() { return pages.hasNext; },
+        get nextToken() { return pages.nextToken; },
+        async nextItems() {
+          return await (state.intercept ? state.intercept(call, pages.nextItems) : pages.nextItems()) as SandboxInfo[];
+        },
+      };
     },
     kill: (id) => record("kill", [id], () => boxes.delete(id)),
     setTimeout: (id, ms, request) => record("setTimeout", [id, ms, request], () => {

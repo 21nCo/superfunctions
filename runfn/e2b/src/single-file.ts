@@ -5,14 +5,15 @@ import { quoteArgs, RunFnError } from "@runfn/core";
 import type { SandboxHandle } from "./sdk.js";
 import { guardedStream, uploadTransfer } from "./transfer.js";
 
-const checkStage = `
-  [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
-    [ "$(stat -c %a -- "$1")" = 700 ] || exit 1
-`;
+const checkStage = `[ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
+  [ "$(stat -c %a -- "$1")" = 700 ]`;
 const prepare = `
   umask 077
   mkdir -- "$1"
-  ${checkStage}
+  if ! { chmod 00700 -- "$1" && ${checkStage}; }; then
+    rmdir -- "$1"
+    exit 1
+  fi
   pwd -P
 `;
 // Traverse one component at a time. -P anchors each subsequent operation
@@ -25,28 +26,35 @@ const walk = `
     remaining=\${remaining#*/}
     [ ! -L "$part" ] || exit 73
     if [ "$4" = write ] && [ ! -d "$part" ]; then mkdir -- "$part" || [ -d "$part" ]; fi
+    [ -e "$part" ] || exit 74
     [ ! -L "$part" ] && [ -d "$part" ] || exit 73
     before=$(pwd -P)
-    cd -P -- "$part"
+    cd -P -- "$part" || exit 73
     [ "$(pwd -P)" = "\${before%/}/\${part#./}" ] || exit 73
   done
   leaf=./$remaining
   [ ! -L "$leaf" ] || exit 73
 `;
 const publish = `
-  ${checkStage}
-  source=$(pwd -P)/$1/$2
+  ${checkStage} || exit 1
+  exec 8<"$1"
+  source=/proc/self/fd/8/$2
   [ ! -L "$source" ] && [ -f "$source" ] && [ -O "$source" ] || exit 1
   ${walk}
   if [ -e "$leaf" ] && [ ! -f "$leaf" ]; then exit 1; fi
-  [ "$(stat -c %d -- "$source")" = "$(stat -c %d -- .)" ]
+  exec 9<.
+  # Compare mount IDs so mv cannot fall back to copying across bind mounts.
+  stage_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/8)
+  target_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/9)
+  [ -n "$stage_mount" ] && [ "$stage_mount" = "$target_mount" ] || exit 1
   mv -fT -- "$source" "$leaf"
   printf 'runfn published\\n'
 `;
 const extract = `
-  ${checkStage}
+  ${checkStage} || exit 1
   staged=$(pwd -P)/$1/$2
   ${walk}
+  [ -e "$leaf" ] || exit 74
   [ -f "$leaf" ] && [ ! -e "$staged" ] && [ ! -L "$staged" ] || exit 1
   umask 077
   cp -P --reflink=auto -- "$leaf" "$staged"
@@ -54,7 +62,7 @@ const extract = `
   printf 'runfn staged\\n'
 `;
 const remove = `
-  ${checkStage}
+  ${checkStage} || exit 1
   rm -f -- "$1/$2"
   rmdir -- "$1"
 `;
@@ -65,14 +73,18 @@ export function singleFile(sandbox: SandboxHandle, credential: Buffer, signal: A
 
   async function command(script: string, options: { signal: AbortSignal }, ...args: string[]) {
     let stdout = "";
+    options.signal.throwIfAborted();
     const { exitCode } = await sandbox.commands.run(quoteArgs(["/bin/sh", "-eu", "-c", script, "runfn", stage, name, ...args]), {
-      ...options, shell: ["/bin/sh", "-c"], timeoutMs: 10_000, requestTimeoutMs: 10_000, retainOutput: false,
+      ...options, shell: ["/bin/sh", "-c"], timeoutMs: script === extract ? 0 : 10_000,
+      requestTimeoutMs: 10_000, retainOutput: false,
       onStdout: chunk => { if (stdout.length <= 4096) stdout += chunk.slice(0, 4097); },
     }).catch(error => {
       if (error instanceof CommandExitError) return { exitCode: error.exitCode };
+      if (script === publish) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
       throw error;
     });
     if (exitCode === 73) throw new RunFnError("PATH_OUTSIDE");
+    if (exitCode === 74) throw new RunFnError("NOT_FOUND");
     if (exitCode !== 0) throw new RunFnError("TRANSFER_FAILED");
     return stdout;
   }
@@ -94,7 +106,7 @@ export function singleFile(sandbox: SandboxHandle, credential: Buffer, signal: A
         const written = await uploadTransfer(sandbox, staged, source, credential, signal);
         if (written?.path !== staged) throw new RunFnError("PATH_OUTSIDE");
         if (await command(publish, { signal }, path, "write") !== "runfn published\n") {
-          throw new RunFnError("TRANSFER_FAILED");
+          throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
         }
       } finally {
         await cleanup();

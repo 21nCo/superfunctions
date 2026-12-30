@@ -214,10 +214,13 @@ export function instabox(options: InstaboxOptions): RunFnAdapter {
 
     const acknowledged = await moveDeadline(id, seconds);
     // Another instance may have changed the timer since this PATCH.
-    const confirmed = await getRaw(id, AbortSignal.timeout(RENEW_REQUEST_MS)).then(updated => {
+    const readDeadline = async () => {
+      const updated = await getRaw(id, AbortSignal.timeout(RENEW_REQUEST_MS));
       if (!updated || updated.state === "deleted" || updated.state === "deleting") return null;
       return updated.deleteAt == null ? Infinity : timestamp(updated.deleteAt);
-    }).catch(async () => {
+    };
+    const confirmed = await readDeadline().catch(async () => {
+      if (acknowledged) return readDeadline().catch(() => { throw unknownResult(); });
       await stopOrUnknown(id);
       throw new RunFnError("MACHINE_LOST");
     });

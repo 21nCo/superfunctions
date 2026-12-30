@@ -4,42 +4,47 @@ import { execute } from "./exec.js";
 import { discard, readJson, record, type Api } from "./http.js";
 import { WORKSPACE, workspacePath } from "./workspace.js";
 
-const checkStage = `
-  [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
-    [ "$(stat -c %a -- "$1")" = 700 ] || exit 1
-`;
+const checkStage = `[ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] &&
+  [ "$(stat -c %a -- "$1")" = 700 ]`;
 const prepare = `
   umask 077
   mkdir -- "$1"
-  ${checkStage}
+  if ! { chmod 00700 -- "$1" && ${checkStage}; }; then
+    rmdir -- "$1"
+    exit 1
+  fi
   printf 'runfn ready\\n'
 `;
 const publish = `
-  ${checkStage}
-  root=$(pwd -P)
-  source=$root/$1/$2
+  ${checkStage} || exit 1
+  exec 8<"$1"
+  source=/proc/self/fd/8/$2
   [ ! -L "$source" ] && [ -f "$source" ] && [ -O "$source" ] || exit 1
-  parent=.
+  unset CDPATH
   remaining=$3
   while [ "\${remaining#*/}" != "$remaining" ]; do
-    parent=$parent/\${remaining%%/*}
+    part=./\${remaining%%/*}
     remaining=\${remaining#*/}
-    [ ! -L "$parent" ] || exit 73
-    if [ ! -d "$parent" ]; then mkdir -- "$parent" || [ -d "$parent" ]; fi
-    [ ! -L "$parent" ] && [ -d "$parent" ] || exit 73
+    [ ! -L "$part" ] || exit 73
+    if [ ! -d "$part" ]; then mkdir -- "$part" || [ -d "$part" ]; fi
+    [ ! -L "$part" ] && [ -d "$part" ] || exit 73
+    before=$(pwd -P)
+    cd -P -- "$part" || exit 73
+    [ "$(pwd -P)" = "\${before%/}/\${part#./}" ] || exit 73
   done
-  unset CDPATH
-  cd -P -- "$parent"
-  [ "$(pwd -P)" = "$root\${parent#.}" ] || exit 73
   target=./$remaining
   [ ! -L "$target" ] || exit 73
   if [ -e "$target" ] && [ ! -f "$target" ]; then exit 1; fi
-  [ "$(stat -c %d -- "$source")" = "$(stat -c %d -- .)" ]
+  exec 9<.
+  # Compare mount IDs so mv cannot fall back to copying across bind mounts.
+  stage_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/8)
+  target_mount=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/9)
+  [ -n "$stage_mount" ] && [ "$stage_mount" = "$target_mount" ] || exit 1
   mv -fT -- "$source" "$target"
   printf 'runfn published\\n'
 `;
 const cleanup = `
-  ${checkStage}
+  ${checkStage} || exit 1
   rm -f -- "$1/$2"
   rmdir -- "$1"
 `;
