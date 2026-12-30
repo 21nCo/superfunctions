@@ -78,7 +78,7 @@
     }
   },
   "devDependencies": {
-    "@superfunctions/db": "0.6.0",
+    "@superfunctions/db": "0.6.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.0.0",
     "better-sqlite3": "^12.5.0",
