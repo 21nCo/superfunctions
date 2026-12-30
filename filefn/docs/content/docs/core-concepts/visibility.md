@@ -109,4 +109,4 @@ The diagram shows the built-in download rules. Supply an `Authorizer` to add rul
 - User-uploaded content the user later shares with one or two others → `shared` + grants.
 - User-uploaded content that's strictly personal → `private`.
 
-You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice — dedup handles the storage cost.
+You can change a file's visibility after upload (via grants), but not its policy. If you need the same content under different policies, upload it twice.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -865,6 +865,115 @@ async function localRegistry(t) {
   };
 }
 
+function commitPackFixture(root) {
+  mkdirSync(path.join(root, 'scripts'));
+  for (const file of ['pack-release-package.mjs', 'resolve-release-tag.mjs', 'owners.mjs', 'assert-bare-release.mjs', 'bare-cli-shim.mjs', 'bare-front-door-test.mjs']) {
+    cpSync(path.join(import.meta.dirname, file), path.join(root, 'scripts', file));
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'fixture');
+}
+
+function packFixture(root, overrides, interrupt) {
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [path.join(root, 'scripts/pack-release-package.mjs'), 'fixture-v1.2.3'], {
+      cwd: root,
+      env: { ...env, GITHUB_OUTPUT: '', ...overrides },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+      if (interrupt && stdout.includes('fixture check ready')) {
+        child.kill(interrupt);
+        interrupt = undefined;
+      }
+    });
+    child.stderr.on('data', chunk => (stderr += chunk));
+    child.on('close', status => resolve({ status, stdout, stderr }));
+  });
+}
+
+test('pack: isolated checks share their install with sibling sources only while checks run', async t => {
+  const root = tempDir(t, 'isolated-release-');
+  const family = path.join(root, 'family');
+  const packageDir = path.join(family, 'lib');
+  const rootModules = path.join(root, 'node_modules');
+  const familyModules = path.join(family, 'node_modules');
+  const check = 'node ../sibling/check.mjs';
+  writeJson(path.join(root, 'release-packages.json'), [{ slug: 'fixture', path: 'family/lib', name: 'fixture' }]);
+  writeJson(path.join(packageDir, 'package.json'), {
+    name: 'fixture', version: '1.2.3', files: ['index.js'],
+    scripts: { 'generate:check': check, build: check, typecheck: check, test: check, prepack: 'node prepack.mjs' },
+  });
+  writeFileSync(path.join(packageDir, 'index.js'), 'exports.answer = 42;\n');
+  mkdirSync(path.join(family, 'sibling'));
+  writeFileSync(path.join(family, 'sibling/check.mjs'), `
+    import assert from 'node:assert/strict';
+    import { lstatSync } from 'node:fs';
+    import fromRoot from 'fixture-check';
+    assert.equal(fromRoot, process.env.EXISTING_MODULES ? 'root' : 'package');
+    const familyModules = new URL('../node_modules', import.meta.url);
+    const rootModules = new URL('../../node_modules', import.meta.url);
+    if (process.env.EXISTING_MODULES) {
+      assert.ok(lstatSync(rootModules).isDirectory());
+      assert.throws(() => lstatSync(familyModules), { code: 'ENOENT' });
+    } else {
+      assert.throws(() => lstatSync(rootModules), { code: 'ENOENT' });
+      assert.ok(lstatSync(familyModules).isSymbolicLink());
+    }
+    if (process.env.FAIL_CHECK && process.env.npm_lifecycle_event === 'test') throw new Error('fixture check failed');
+    if (process.env.INTERRUPT_CHECK && process.env.npm_lifecycle_event === 'test') {
+      console.log('fixture check ready');
+      setInterval(() => {}, 1000);
+    }
+  `);
+  writeFileSync(path.join(packageDir, 'prepack.mjs'), `
+    import assert from 'node:assert/strict';
+    import { lstatSync } from 'node:fs';
+    assert.throws(() => lstatSync('../node_modules'), { code: 'ENOENT' });
+  `);
+  commitPackFixture(root);
+  const install = (directory, origin) => {
+    const file = path.join(directory, 'fixture-check/index.js');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `module.exports = ${JSON.stringify(origin)};\n`);
+  };
+  install(path.join(packageDir, 'node_modules'), 'package');
+  const pack = (overrides, interrupt) => packFixture(root, {
+    TMPDIR: tempDir(t, 'isolated-release-pack-'), ...overrides,
+  }, interrupt);
+  const integrity = result => {
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return JSON.parse(result.stdout.slice(result.stdout.lastIndexOf('\n{'))).integrity;
+  };
+
+  const isolated = integrity(await pack());
+  assert.throws(() => lstatSync(familyModules), { code: 'ENOENT' });
+
+  const failed = await pack({ FAIL_CHECK: '1' });
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /fixture check failed/);
+  assert.throws(() => lstatSync(familyModules), { code: 'ENOENT' });
+
+  for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    await t.test(`cleans up after ${signal}`, { skip: process.platform === 'win32' }, async () => {
+      const stopped = await pack({ INTERRUPT_CHECK: '1' }, signal);
+      assert.equal(stopped.status, status, stopped.stdout + stopped.stderr);
+      assert.throws(() => lstatSync(familyModules), { code: 'ENOENT' });
+    });
+  }
+
+  install(rootModules, 'root');
+  const rootInstall = lstatSync(rootModules);
+  assert.equal(integrity(await pack({ EXISTING_MODULES: '1' })), isolated);
+  assert.equal(lstatSync(rootModules).ino, rootInstall.ino);
+});
+
 test('pack: a bare release runs the committed front-door test in a fresh folder and checks the tarball', async t => {
   // The test script is replaced, as an install hook could; the packer still runs the front-door test directly.
   const root = product(t, { overrides: { scripts: { build: 'node -e 0', test: 'node -e 0' } } });
@@ -883,28 +992,9 @@ test('pack: a bare release runs the committed front-door test in a fresh folder 
   writeFileSync(path.join(cliDir, 'cli.mjs'), "if (process.argv.includes('--version')) console.log('1.2.3');\n");
   registry.publish(cliDir);
 
-  mkdirSync(path.join(root, 'scripts'));
-  for (const file of ['pack-release-package.mjs', 'resolve-release-tag.mjs', 'owners.mjs', 'assert-bare-release.mjs', 'bare-cli-shim.mjs', 'bare-front-door-test.mjs']) {
-    cpSync(path.join(import.meta.dirname, file), path.join(root, 'scripts', file));
-  }
-  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
-  git('init', '-q');
-  git('add', '-A');
-  git('-c', 'user.name=test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'fixture');
-  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  commitPackFixture(root);
   // spawn, not spawnSync: the registry answers from this process while the packer runs.
-  const pack = () => new Promise(resolve => {
-    const child = spawn(process.execPath, [path.join(root, 'scripts/pack-release-package.mjs'), 'fixture-v1.2.3'], {
-      cwd: root,
-      env: { ...env, GITHUB_OUTPUT: '', npm_config_registry: registry.url, npm_config_cache: tempDir(t, 'bare-release-cache-') },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', chunk => (stdout += chunk));
-    child.stderr.on('data', chunk => (stderr += chunk));
-    child.on('close', status => resolve({ status, stdout, stderr }));
-  });
+  const pack = () => packFixture(root, { npm_config_registry: registry.url, npm_config_cache: tempDir(t, 'bare-release-cache-') });
   const frontDoorFolders = () => readdirSync(tmpdir()).filter(name => name.startsWith('bare-front-door-')).length;
   const foldersBefore = frontDoorFolders();
 

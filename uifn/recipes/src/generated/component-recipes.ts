@@ -2998,7 +2998,9 @@ export const COMPONENT_RECIPES = {
       "danger-outline",
       "destructive",
       "success",
-      "link"
+      "link",
+      "warning",
+      "info"
     ],
     "sizes": [
       "sm",

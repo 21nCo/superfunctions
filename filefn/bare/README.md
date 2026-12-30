@@ -4,7 +4,7 @@
 
 FileFn is a self-hosted file kernel you mount on the stack you already have: configure storage and a database
 adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile and Python backends.
-Uploads, versions, storage policies, share links and grants are built in; processing, deduplication, quotas and rate
+Uploads, versions, storage policies, share links and grants are built in; processing, quotas and rate
 limits are switched on in configuration. There is no vendor SDK, no per-GB egress markup and no lock-in.
 
 ## Install
@@ -77,9 +77,10 @@ For an existing one-step setup, `createFileFn({ namespace, database, storage, ..
 Its `db` alias is deprecated too. If both `database` and `db` are provided, they must be the same adapter instance.
 
 Share-link routes are on by default; `shares: { enabled: false }` removes them. The grant, processing, policy and quota
-routes are always mounted; only a file's owner can create, list or revoke its grants. Deduplication runs only with `dedup.enabled`,
-processing only with `processing.enabled`, a host quota only with `quota`, and per-route rate limits only with
-`rateLimit`. The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](https://github.com/21nCo/superfunctions/blob/dev/filefn/server/contracts/filefn-client-v1.openapi.json).
+routes are always mounted; only a file's owner can create, list or revoke its grants. Processing runs only
+with `processing.enabled`, a host quota only with `quota`, and per-route rate limits only with
+`rateLimit`. Every upload keeps its own stored copy; in this version `dedup.enabled` only records checksums.
+The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](https://github.com/21nCo/superfunctions/blob/dev/filefn/server/contracts/filefn-client-v1.openapi.json).
 
 ## Schema generation
 
@@ -94,7 +95,7 @@ declaration to get the adapter schema and start the server.
 - [Quickstarts](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/quickstart/index.md) for Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask
   and Swift
 - [Features](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/features/index.md): uploads, downloads, versions, policies, share links, grants,
-  quotas, rate limiting, deduplication, processing and offline uploads
+  quotas, rate limiting, processing and offline uploads
 - [Adapters](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/adapters/index.md) for storage, databases and processors
 - [SDKs](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/sdk/index.md)
 

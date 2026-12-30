@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.1
+
+The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
+SQLite and MySQL, reported by `operations.whereGroups`. Reads, counts,
+`updateMany` and `deleteMany` support groups on all three databases. In SQL,
+`not` around a comparison with a value leaves out rows where the compared field
+is `NULL`. `upsert` and `deleteManyReturning` still throw
+`OperationNotSupportedError` for groups.
+
+A grouped single-row `update` throws `OperationNotSupportedError` before any SQL
+runs. A grouped single-row `delete` uses one statement on MySQL and throws the
+same error before any SQL runs on PostgreSQL and SQLite. A single-row `update`
+or `delete` whose filter is only an empty group that selects every row is
+refused before any SQL runs, with `OperationNotSupportedError` or with the plain
+"requires a non-empty where clause" error.
+
+On Cloudflare D1, `operations.whereGroups` is `false`, and any filter containing
+a group throws `OperationNotSupportedError` before a query is sent. Flat filters
+select the same rows as before.
+
+A single-row `update` on Drizzle keeps its own copy of the filter. If the caller
+changes the list while the write runs, the row read back on MySQL and the filter
+in `NotFoundError` still match the write. `upsert` keeps a copy in the same way for
+the row it reads back.
+
+Add `sweepExpired({ prefix, limit })` to the PostgreSQL and SQLite/D1 SQL KV
+store. It removes a bounded batch of expired rows for a literal key prefix.
+Apply the optional `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` migration for indexed sweeps.
+
 ## 0.6.0
 
 Add `postgresTransaction(tx)` under `@superfunctions/db/adapters/drizzle` for
