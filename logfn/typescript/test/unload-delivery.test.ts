@@ -1,6 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HttpSinkFetch, HttpSinkOptions, HttpSinkRequest, HttpSinkResponse, HttpSinkStats, LogEvent } from "../src/index.js";
+import type { HttpSinkFetch, HttpSinkOptions, HttpSinkRequest, HttpSinkResponse, LogEvent } from "../src/index.js";
 
 const URL = "https://logs.example.com/ingest";
 const LIMIT = 60_000;
@@ -262,80 +262,40 @@ describe("memory queue of a hidden or closing page", () => {
   });
 
   // openFetch() ignores the abort signal, so a timed-out request can still be answered.
-  it.each<[string, HttpSinkResponse, object, unknown[]]>([
-    ["confirms the event", ok, { sent: 1, dropped: 0, failedBatches: 0 }, []],
-    ["fails", unavailable, { sent: 0, dropped: 1, failedBatches: 1 }, [[1, "delivery_failed"]]],
-  ])("counts no drop while a timed-out handover is open, and its late answer %s", async (_name, answer, counts, drops) => {
+  it.each<[string, HttpSinkResponse, Partial<HttpSinkOptions>]>([
+    ["a handover", ok, {}],
+    ["a handover", unavailable, {}],
+    ["a request from before the hide", ok, { batch: 1 }],
+    ["a request from before the hide", unavailable, { batch: 1 }],
+  ])("is done with %s at its timeout: a late answer %o changes no count", async (_name, answer, options) => {
     const { fetch, replies, seen } = openFetch();
     const onDrop = vi.fn();
     const onError = vi.fn();
-    const { sink } = hooked(fetch, { onDrop, onError });
+    const { sink } = hooked(fetch, { onDrop, onError, ...options });
     sink([event("a")]);
     hide();
     await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
     expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
     show();
     expect(seen()).toEqual([["a", true], ["a", true]]);
+    const calls = Promise.all([sink.flush(), sink.close()]);
     replies[1].resolve(unavailable);
-    // Both settle only once the late answer decides what became of the event.
-    const results: HttpSinkStats[] = [];
-    const calls = [sink.flush(), sink.close()].map((done) => done.then(() => results.push(sink.stats())));
-    await vi.advanceTimersByTimeAsync(10 * TIMEOUT_MS);
-    expect(results).toEqual([]);
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 0, dropped: 0, failedBatches: 0 });
-    expect(onDrop).not.toHaveBeenCalled();
+    // Neither waits for the request that timed out.
+    await calls;
+    const counts = { queued: 0, inFlight: 0, sent: 0, dropped: 1, failedBatches: 1 };
+    expect(sink.stats()).toMatchObject(counts);
 
     replies[0].resolve(answer);
-    await Promise.all(calls);
-    expect(results).toMatchObject([{ inFlight: 0, ...counts }, { inFlight: 0, ...counts }]);
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, ...counts });
-    expect(onDrop.mock.calls).toEqual(drops);
-    expect(onError).toHaveBeenCalledTimes(drops.length);
     await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
+    expect(sink.stats()).toMatchObject(counts);
     expect(seen()).toHaveLength(2);
+    expect(onDrop.mock.calls).toEqual([[1, "delivery_failed"]]);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
-  it("does not send a queued event again once its timed-out handover confirms it", async () => {
-    const { fetch, replies, seen } = openFetch();
-    const { sink } = hooked(fetch, { maxQueue: 1 });
-    sink([event("a")]);
-    hide();
-    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
-    replies[0].resolve(ok);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
-    show();
-    await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
-    expect(seen()).toHaveLength(1);
-  });
-
-  // The page is hidden while an ordinary keepalive request is under way, which is relied on.
-  it.each<[string, HttpSinkResponse, object, unknown[]]>([
-    ["confirms the event", ok, { sent: 1, dropped: 0, failedBatches: 0 }, []],
-    ["fails", unavailable, { sent: 0, dropped: 1, failedBatches: 1 }, [[1, "delivery_failed"]]],
-  ])("counts no drop while a timed-out request from before the hide is open, and its late answer %s", async (_name, answer, counts, drops) => {
-    const { fetch, replies, seen } = openFetch();
-    const onDrop = vi.fn();
-    const { sink } = hooked(fetch, { batch: 1, onDrop });
-    sink([event("a")]);
-    hide();
-    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
-    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
-    show();
-    expect(seen()).toEqual([["a", true], ["a", true]]);
-    replies[1].resolve(unavailable);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 0, dropped: 0, failedBatches: 0 });
-
-    replies[0].resolve(answer);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, ...counts });
-    expect(onDrop.mock.calls).toEqual(drops);
-  });
-
-  it("does not hold up a fetch that awaits its own sink's flush() after a handover", async () => {
-    const sink = http(async () => {
-      await sink.flush();
+  it.each(["sink", "logger"] as const)("does not hold up a fetch that awaits its own %s's flush() after a handover", async (own) => {
+    const { sink, logger } = hooked(async () => {
+      await { sink, logger }[own].flush();
       return unavailable;
     });
     sink([event("a")]);
@@ -344,26 +304,6 @@ describe("memory queue of a hidden or closing page", () => {
     const done = sink.flush().then(() => sink.stats());
     await vi.advanceTimersByTimeAsync(10 * TIMEOUT_MS);
     expect(await done).toMatchObject({ queued: 0, inFlight: 0, sent: 0, dropped: 1 });
-  });
-
-  it.each<[string, HttpSinkResponse, object, unknown[]]>([
-    ["confirms it", ok, { sent: 1, dropped: 0, droppedByReason: { queue_full: 0, delivery_failed: 0 } }, []],
-    ["fails", unavailable, { sent: 0, dropped: 1, droppedByReason: { queue_full: 1, delivery_failed: 0 } }, [[1, "queue_full"]]],
-  ])("counts an event pushed out of a full queue only once its timed-out handover %s", async (_name, answer, counts, drops) => {
-    const { fetch, replies } = openFetch();
-    const onDrop = vi.fn();
-    const onError = vi.fn();
-    const { sink } = hooked(fetch, { maxQueue: 1, onDrop, onError });
-    sink([event("a")]);
-    hide();
-    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
-    sink([event("b")]);
-    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 1, dropped: 0 });
-    replies[0].resolve(answer);
-    await settle();
-    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, failedBatches: 0, ...counts });
-    expect(onDrop.mock.calls).toEqual(drops);
-    expect(onError).not.toHaveBeenCalled();
   });
 
   it("stays queued when options.fetch cannot be read at the handover, and the limit is free again", async () => {
