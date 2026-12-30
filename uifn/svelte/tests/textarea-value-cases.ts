@@ -58,12 +58,15 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       const report = vi.fn();
       const props = { ...setup, element, drawn, Control: roots[element], report };
       let app: App;
+      let hydration: ReturnType<typeof hydrateStrict> | undefined;
       if (hydrated) {
         const container = serverContainer(renderSsr({ ...props, Control: undefined }));
         if (early !== undefined) field().value = early;
-        app = hydrateStrict(container, props).app as unknown as App;
+        hydration = hydrateStrict(container, props);
+        app = hydration.app as unknown as App;
       } else app = render(TextValueHarness, { props }).component as unknown as App;
       await settle();
+      hydration?.assertQuiet();
       const act = (action: (app: App) => void) => async () => {
         action(app);
         await settle();
@@ -122,6 +125,24 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
           await update();
           expect(shown()).toBe(defaultValue ?? '');
         }
+      },
+    );
+
+    it.runIf(element === 'textarea' && drawn).each(['', 'typed'])(
+      'keeps the user edit %j when a swapped textarea gets a new default',
+      async (text) => {
+        const { setField, swap } = await show({ mode: 'none', field: { defaultValue: 'start' } });
+        const original = field();
+        expect(shown()).toBe('start');
+        await type(text);
+        await setField({ defaultValue: '' });
+        await swap();
+        expect(field()).not.toBe(original);
+        expect([shown(), appText()]).toEqual([text, null]);
+
+        await setField({ defaultValue: 'updated' });
+        expect(field().defaultValue).toBe('updated');
+        expect(shown()).toBe(text);
       },
     );
 

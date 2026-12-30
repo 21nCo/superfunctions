@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Update the Svelte adapter pin so a replacement textarea preserves a user’s empty edit when its reset default changes.
+
 ## 0.0.51
 
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.

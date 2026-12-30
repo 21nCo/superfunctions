@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.53
+
+- Keep a user-emptied textarea empty when the app replaces its element and later changes the reset default.
+
 ## 0.0.52
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
