@@ -92,8 +92,10 @@ function respelledStorageKey(storageKey: string) {
   );
 }
 
+type ObjectIdentity = Pick<StorageObjectStat, 'key' | 'lastModifiedAt' | 'etag' | 'size'>;
+
 /** Whether two answers for one key show the same object. Without a time of change they do not: an etag may only be a fingerprint of the bytes. */
-const isSameObject = (first: StorageObjectStat, second: StorageObjectStat) =>
+const isSameObject = (first: ObjectIdentity, second: ObjectIdentity) =>
   Boolean(first.lastModifiedAt) && (['key', 'lastModifiedAt', 'etag', 'size'] as const).every((field) => (first[field] ?? null) === (second[field] ?? null));
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -583,6 +585,8 @@ export function createImportObject(deps: ImportObjectDeps) {
 
     let stat = await statImported(request, target);
     if (!refusal) {
+      // Copied: the adapter may return one object for every answer and change it.
+      const first: ObjectIdentity = { key: stat.key, lastModifiedAt: stat.lastModifiedAt, etag: stat.etag, size: stat.size };
       // A wrapper may forward a marker for a private key it passed to the local adapter.
       const canonical = (stat as StatWithCanonicalKey)[canonicalStorageKey];
       const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
@@ -590,9 +594,9 @@ export function createImportObject(deps: ImportObjectDeps) {
         : await respelledKey(storage, target, request.storageKey, stat.key);
       if (typeof respelled === 'string') refusal = respelledStorageKey(respelled);
       if (respelled === null) {
-        // Private to the adapter, or deleted and put back since the first answer.
+        // Private to the adapter, or deleted, replaced or put back since the first answer.
         const again = await statImported(request, target);
-        if (!isSameObject(stat, again)) {
+        if (!isSameObject(first, again)) {
           refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt)', { field: 'storageKey' });
         }
         stat = again;

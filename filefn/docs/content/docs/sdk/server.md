@@ -236,15 +236,17 @@ or cleanup of that file.
 The local adapter confirms a different spelling in its first `statObject`
 answer. S3, R2 and GCS return the requested key, so they also take one stat.
 FileFn checks an unconfirmed spelling from another adapter with a second
-stat and rechecks the requested key if that probe reports the object missing.
+stat and rechecks the requested key if that probe reports the object missing or
+answers with a third key.
 A new import then goes on only if both answers for the requested key give the
 same `lastModifiedAt`, `etag` and `size`. If a value differs or only one answer
 has it, or there is no `lastModifiedAt`, it fails with
 `400 FILEFN_INVALID_REQUEST` before anything is written; try it again.
 On Linux the local adapter reads directories along the
 key's path. It needs read permission on those directories, and large directories
-can slow the lookup. Update `@filefn/server` and
-`@superfunctions/storage-local` (0.3.1 or later) together.
+can slow the lookup. The permission is also needed when an upload is completed.
+Update `@filefn/server` and `@superfunctions/storage-local` (0.3.1 or later)
+together.
 
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({

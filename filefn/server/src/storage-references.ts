@@ -26,13 +26,14 @@ type ObjectStat = Pick<StorageAdapter, 'statObject'>;
 
 /**
  * Returns a confirmed spelling, or undefined when there is none to check or
- * the adapter cannot use it directly. A missing object (null) requires a new
- * stat of the requested key, since the original object may have disappeared.
+ * the adapter cannot use it directly. A missing object or an answer with a
+ * third key (null) requires a new stat of the requested key, since the
+ * original object may have disappeared or been replaced.
  */
 export async function respelledKey(storage: ObjectStat, target: string, key: string, kept: string): Promise<string | null | undefined> {
   if (!kept || kept === key) return undefined;
   try {
-    return (await storage.statObject({ key: kept, target })).key === kept ? kept : undefined;
+    return (await storage.statObject({ key: kept, target })).key === kept ? kept : null;
   } catch (error) {
     if (isObjectAlreadyDeleted(error)) return null;
     // The candidate came from storage and may be private to the adapter.

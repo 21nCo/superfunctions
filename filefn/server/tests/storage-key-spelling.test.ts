@@ -220,11 +220,15 @@ describe('an adapter that rewrites keys in its own way', () => {
     expect(await read(app, file.fileId)).toBe(TEXT);
   });
 
-  /** Storage that keeps `a.txt` under a private key it cannot find when asked, and gives `answers` for `a.txt` in turn. */
-  function privateKeyStorage(...answers: Array<Partial<StorageObjectStat>>) {
+  /**
+   * Storage that keeps `a.txt` under a private key and gives `answers` for `a.txt` in turn. Asked for
+   * the private key, it answers with `thirdKey`, or finds nothing when there is none.
+   */
+  function privateKeyStorage(answers: Array<Partial<StorageObjectStat>>, thirdKey?: string) {
     const { storage } = literalStorage(['root/a.txt'], (input) => `root/${input}`);
+    const left = [...answers];
     const statObject = vi.spyOn(storage, 'statObject').mockImplementation(async ({ key }) => {
-      const answer = key === 'a.txt' ? answers.shift() : undefined;
+      const answer = key === 'a.txt' ? left.shift() : thirdKey && { lastModifiedAt: CHANGED_AT, key: thirdKey };
       if (!answer) throw Object.assign(new Error('Object not found'), { code: 'STORAGE_NOT_FOUND' });
       return { key: 'root/a.txt', size: TEXT.length, ...answer };
     });
@@ -233,8 +237,17 @@ describe('an adapter that rewrites keys in its own way', () => {
 
   const FIRST = { lastModifiedAt: CHANGED_AT, etag: 'first' };
   const LATER = '2020-01-01T00:00:01.000Z';
+  const THIRD_KEY = 'root/root/a.txt';
 
-  it.each([
+  async function expectRefused(storage: StorageAdapter) {
+    await expect(importKey(build(storage), 'a.txt')).rejects.toMatchObject({
+      code: 'FILEFN_INVALID_REQUEST', message: expect.stringContaining('try again'), details: { field: 'storageKey' },
+    });
+    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
+    expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
+  }
+
+  it.each<{ change: string; answers: Array<Partial<StorageObjectStat>>; thirdKey?: string }>([
     { change: 'other bytes', answers: [FIRST, { lastModifiedAt: LATER, etag: 'second' }] },
     { change: 'the same bytes at a later time', answers: [FIRST, { ...FIRST, lastModifiedAt: LATER }] },
     { change: 'other bytes at the same time', answers: [FIRST, { ...FIRST, etag: 'second' }] },
@@ -244,25 +257,36 @@ describe('an adapter that rewrites keys in its own way', () => {
     { change: 'no time in the first answer', answers: [{ etag: 'first' }, FIRST] },
     { change: 'no time in the second answer', answers: [FIRST, { etag: 'first' }] },
     { change: 'an etag in the second answer only', answers: [{ lastModifiedAt: CHANGED_AT }, FIRST] },
-  ])('refuses a new import and writes nothing when the second answer shows $change', async ({ answers }) => {
-    const { storage, asked } = privateKeyStorage(...answers);
-    await expect(importKey(build(storage), 'a.txt')).rejects.toMatchObject({
-      code: 'FILEFN_INVALID_REQUEST', message: expect.stringContaining('try again'), details: { field: 'storageKey' },
-    });
+    { change: 'other bytes and the reported key a third key', answers: [FIRST, { lastModifiedAt: LATER, etag: 'second' }], thirdKey: THIRD_KEY },
+  ])('refuses a new import and writes nothing when the second answer shows $change', async ({ answers, thirdKey }) => {
+    const { storage, asked } = privateKeyStorage(answers, thirdKey);
+    await expectRefused(storage);
     expect(asked()).toEqual(['a.txt', 'root/a.txt', 'a.txt']);
-    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toHaveLength(0);
-    expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
   });
 
-  it('imports a logical key when both answers show the same object', async () => {
-    const { storage, asked } = privateKeyStorage(FIRST, FIRST);
+  it('refuses a new import when both answers are one object the adapter changes in between', async () => {
+    const { storage } = literalStorage(['root/a.txt'], (input) => `root/${input}`);
+    const shown: StorageObjectStat = { key: 'root/a.txt', size: TEXT.length, ...FIRST };
+    vi.spyOn(storage, 'statObject').mockImplementation(async ({ key }) => {
+      if (key === 'a.txt') return shown;
+      Object.assign(shown, { lastModifiedAt: LATER, etag: 'second' });
+      throw Object.assign(new Error('Object not found'), { code: 'STORAGE_NOT_FOUND' });
+    });
+    await expectRefused(storage);
+  });
+
+  it.each([
+    { reported: 'finds nothing', thirdKey: undefined },
+    { reported: 'answers with a third key', thirdKey: THIRD_KEY },
+  ])('imports a logical key when both answers show the same object and the reported key $reported', async ({ thirdKey }) => {
+    const { storage, asked } = privateKeyStorage([FIRST, FIRST], thirdKey);
     await expect(importKey(build(storage), 'a.txt')).resolves.toMatchObject({ created: true, version: { storageKey: 'a.txt' } });
     expect(asked()).toEqual(['a.txt', 'root/a.txt', 'a.txt']);
   });
 
   it('still resumes an unfinished import of its own when the answers give no time', async () => {
     const fileId = await unfinishedImport('a.txt');
-    const { storage } = privateKeyStorage({}, {});
+    const { storage } = privateKeyStorage([{}, {}]);
     await expect(importKey(build(storage), 'a.txt')).resolves.toMatchObject({ created: true, file: { fileId } });
   });
 
