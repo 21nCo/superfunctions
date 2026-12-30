@@ -186,18 +186,18 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
      * (see storedKey). `Key` in that error is the key as asked, given only for a
      * certain miss: without the root folder nothing is known about the file.
      */
-    async statObject(input: { key: string }): Promise<StorageObjectStat> {
-      const filePath = resolvePath(input.key);
+    async statObject({ key: requestedKey }: { key: string }): Promise<StorageObjectStat> {
+      const filePath = resolvePath(requestedKey);
 
       const stats = await orMissing(validateResolvedPath(filePath).then(() => stat(filePath)));
-      const { key, exists } = await storedKey(input.key);
+      const { key, exists } = await storedKey(requestedKey);
       if (!stats?.isFile() || !exists) {
         const root = await stat(normalizedRoot).catch(() => undefined);
-        throw Object.assign(createNotFoundError(undefined, root?.isDirectory() ? input.key : undefined), { key });
+        throw Object.assign(createNotFoundError(undefined, root?.isDirectory() ? requestedKey : undefined), { key });
       }
       const result = { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
       // The spelling is relative to the key this adapter received.
-      return key === input.key ? result : Object.assign(result, { [canonicalStorageKey]: { requestedKey: input.key, key } });
+      return key === requestedKey ? result : Object.assign(result, { [canonicalStorageKey]: { requestedKey, key } });
     },
 
     async deleteObject(input: { key: string }): Promise<void> {
