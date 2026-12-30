@@ -19,6 +19,7 @@ import {
   evaluateFilter as coreEvaluateFilter,
   normalizeFilterOps,
   normalizeTemporalQuery,
+  parseDatafnRequest,
   resolveEndpointResource,
 } from "@datafn/core";
 import { EventBus, type EventHandler } from "./events/bus.js";
@@ -29,9 +30,9 @@ import type { DatafnTable, DatafnTableQueryFragment } from "./tables/table.js";
 import { canQueryRunLocally, executeQuery } from "./query.js";
 import { executeMutation, type MutationPushScheduler } from "./mutate.js";
 import { executeTransact } from "./transact.js";
-import { SignalRegistry, TIMEZONE_CHANGED } from "./signals/querySignal.js";
+import { SignalRegistry, SignalWrites, TIMEZONE_CHANGED } from "./signals/querySignal.js";
 import { LiveSignalRegistry } from "./signals/liveSignal.js";
-import type { DatafnSignalOptions } from "./signals/options.js";
+import type { DatafnSignalCacheOptions, DatafnSignalOptions } from "./signals/options.js";
 import {
   createSyncFacade,
   type SyncControlMethods,
@@ -78,6 +79,7 @@ import {
   createClientTemporalConfig,
   queryTimezoneKey,
   readsUserTimezone,
+  groupsByAppTimezone,
   waitsForTimezoneChanges,
 } from "./temporalConfig.js";
 import {
@@ -407,6 +409,10 @@ export interface DatafnClientConfig<S extends DatafnSchema> {
    */
   sync?: DatafnSyncConfig;
   /**
+   * Defaults for every live query's `cache` options; a signal's own options win.
+   */
+  signals?: Pick<DatafnSignalCacheOptions, "staleTimeMs">;
+  /**
    * Optional plugins for client-side hook execution
    */
   plugins?: DatafnPlugin[];
@@ -593,6 +599,8 @@ export type DatafnRecordsByIdsSignalInput = {
 };
 
 type ClientLifecycle = {
+  /** Shared by every raw client of one managed client. */
+  writes: SignalWrites;
   storage?: DatafnStorageAdapter;
   remote?: DatafnRemoteAdapter;
   suspendOutbox?: () => () => void;
@@ -606,6 +614,13 @@ type ClientLifecycle = {
 /** Builds a one-shot client used by the context-switching facade. */
 /** How many live clients use each storage adapter, so only the last one closes it. */
 const storageUsers = new WeakMap<object, number>();
+
+/** Whether every step of a transaction is a query, so it writes nothing. */
+function isReadOnlyTransact(payload: unknown): boolean {
+  const parsed = parseDatafnRequest("transact", payload);
+  return parsed.ok && parsed.result.kind === "transact" &&
+    parsed.result.steps.every((step) => step.type === "query");
+}
 
 function _buildRawClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
@@ -1297,6 +1312,7 @@ function _buildRawClient<S extends DatafnSchema>(
 
   lifecycle.remote = remote;
   const debouncerMap = new DebouncerMap();
+  const duringSignalWrite = <T>(write: () => Promise<T>) => lifecycle.writes.during(write);
 
   // Create SyncEngine (for offline push)
   let syncEngine: SyncEngine | undefined;
@@ -1317,14 +1333,19 @@ function _buildRawClient<S extends DatafnSchema>(
       config.searchProvider,
       config.searchIndexVersion,
       config.e2ee,
+      duringSignalWrite,
     );
     lifecycle.suspendOutbox = () => syncEngine!.suspendOutbox();
   }
 
   const schedulePush: MutationPushScheduler | undefined = nativeSyncController
     ? async () => {
-        await awaitNativeBridgeReady();
-        await nativeSyncController.schedulePush();
+        // A request queued behind a native push can return early. The call
+        // draining the queue keeps its write guard until that drain settles.
+        await duringSignalWrite(async () => {
+          await awaitNativeBridgeReady();
+          await nativeSyncController.schedulePush();
+        });
       }
     : syncEngine
       ? () => {
@@ -1358,6 +1379,10 @@ function _buildRawClient<S extends DatafnSchema>(
   // Enhanced sync facade with start/stop/pullNow/cloneNow/reconcileNow
   const sync: SyncFacade & SyncControlMethods = {
     ...baseSync,
+    // These write without naming the resources in an event.
+    seed: (payload) => duringSignalWrite(() => baseSync.seed(payload)),
+    push: (payload) => duringSignalWrite(() => baseSync.push(payload)),
+    cloneUp: (options) => duringSignalWrite(() => baseSync.cloneUp(options)),
     async start() {
       guardDestroyed();
       syncStatusController.markStarting();
@@ -1469,7 +1494,10 @@ function _buildRawClient<S extends DatafnSchema>(
         ({ mutationId: mutationId!, mutation: structuredClone(mutation), timestampMs }));
     },
     async resolveHeldEdits(action, mutationIds) {
-      const resolved = await syncEngine?.resolveHeldEdits(action, mutationIds) ?? 0;
+      // Queries leave out an edit as soon as it waits for repair.
+      const resolved = syncEngine
+        ? await duringSignalWrite(() => syncEngine.resolveHeldEdits(action, mutationIds))
+        : 0;
       await syncStatusController.refreshStatus();
       return resolved;
     },
@@ -1733,18 +1761,19 @@ function _buildRawClient<S extends DatafnSchema>(
     /**
      * Public-link sharing API.
      */
-    publicLinks: createDatafnPublicLinksApi(remote),
+    publicLinks: createDatafnPublicLinksApi(remote, duringSignalWrite),
 
     /**
      * Execute a transaction (CLIENT-TX-001)
      */
     async transact(payload: unknown) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      return executeTransact(
-        remote,
-        await prepareTransactPayloadForE2ee(schema, config.e2ee, payload),
-      );
+      const run = async () => {
+        await awaitNativeBridgeReady();
+        return executeTransact(remote, await prepareTransactPayloadForE2ee(schema, config.e2ee, payload));
+      };
+      // Encryption keeps the kind of every step, so the caller's payload tells.
+      return isReadOnlyTransact(payload) ? run() : duringSignalWrite(run);
     },
 
     /**
@@ -1752,27 +1781,29 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async mutate(mutation: unknown | unknown[]) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      await searchProviderInitPromise;
-      await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
-      await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      return executeMutation(
-        remote,
-        eventBus,
-        getTimestamp,
-        mutation,
-        resolvedStorage,
-        config.plugins || [],
-        schema,
-        schedulePush,
-        config.sync?.offlinability,
-        config.clientId,
-        debouncerMap,
-        config.searchProvider,
-        config.e2ee,
-        syncEngine?.withLocalWrite.bind(syncEngine),
-        syncEngine?.maxPushAgeMs,
-      );
+      return duringSignalWrite(async () => {
+        await awaitNativeBridgeReady();
+        await searchProviderInitPromise;
+        await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
+        await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+        return executeMutation(
+          remote,
+          eventBus,
+          getTimestamp,
+          mutation,
+          resolvedStorage,
+          config.plugins || [],
+          schema,
+          schedulePush,
+          config.sync?.offlinability,
+          config.clientId,
+          debouncerMap,
+          config.searchProvider,
+          config.e2ee,
+          syncEngine?.withLocalWrite.bind(syncEngine),
+          syncEngine?.maxPushAgeMs,
+        );
+      });
     },
 
     /**
@@ -1904,19 +1935,22 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async clear() {
       guardDestroyed();
-      await awaitNativeBridgeReady();
 
       if (resolvedStorage) {
         // 1. Clear all data. Debounced edits that wait to publish are dropped with it.
-        debouncerMap.discard();
-        if (syncEngine) await syncEngine.clearLocalStorage();
-        else await resolvedStorage.clearAll();
+        await duringSignalWrite(async () => {
+          await awaitNativeBridgeReady();
+          debouncerMap.discard();
+          await (syncEngine ? syncEngine.clearLocalStorage() : resolvedStorage.clearAll());
+        });
 
         // 2. Reset hydration states
         // clearAll() already cleared the hydration state metadata, so all resources
         // are implicitly back to "notStarted" (the default)
         // No need to explicitly set them
         await syncStatusController.refreshStatus();
+      } else {
+        await awaitNativeBridgeReady();
       }
     },
 
@@ -1966,44 +2000,46 @@ function _buildRawClient<S extends DatafnSchema>(
       options?: { triggerCloneUp?: boolean },
     ): Promise<DatafnImportResult> {
       guardDestroyed();
-      await awaitNativeBridgeReady();
+      return duringSignalWrite(async () => {
+        await awaitNativeBridgeReady();
 
-      if (!resolvedStorage) {
-        throw createClientError(
-          "DFQL_INVALID",
-          "Import requires storage adapter",
-          { path: "importData", context: "importData" },
-        );
-      }
-
-      const storage = resolvedStorage;
-      return importData(resolvedStorage, schema, sync, data, options, async (imported, related) => {
-        await indexImportedRecords(storage, imported);
-        // Announce the imported records and join rows as local writes so open
-        // live queries (in this tab and, through the relay, in others)
-        // refresh. An import is not a sync, so it does not touch the sync
-        // status.
-        const timestampMs = getTimestamp();
-        const announce = (resource: string, ids: string[], action: string) =>
-          eventBus.emit({
-            type: "mutation_applied",
-            resource,
-            ids,
-            action,
-            clientId: config.clientId,
-            timestampMs,
-            context: IMPORT_CONTEXT,
-          });
-        for (const [resource, records] of Object.entries(imported)) {
-          announce(
-            resource,
-            records.map((record) => record.id).filter((id): id is string => typeof id === "string"),
-            "replace",
+        if (!resolvedStorage) {
+          throw createClientError(
+            "DFQL_INVALID",
+            "Import requires storage adapter",
+            { path: "importData", context: "importData" },
           );
         }
-        for (const [resource, ids] of Object.entries(related)) {
-          if (ids.length > 0) announce(resource, ids, "relate");
-        }
+
+        const storage = resolvedStorage;
+        return importData(storage, schema, sync, data, options, async (imported, related) => {
+          await indexImportedRecords(storage, imported);
+          // Announce the imported records and join rows as local writes so open
+          // live queries (in this tab and, through the relay, in others)
+          // refresh. An import is not a sync, so it does not touch the sync
+          // status.
+          const timestampMs = getTimestamp();
+          const announce = (resource: string, ids: string[], action: string) =>
+            eventBus.emit({
+              type: "mutation_applied",
+              resource,
+              ids,
+              action,
+              clientId: config.clientId,
+              timestampMs,
+              context: IMPORT_CONTEXT,
+            });
+          for (const [resource, records] of Object.entries(imported)) {
+            announce(
+              resource,
+              records.map((record) => record.id).filter((id): id is string => typeof id === "string"),
+              "replace",
+            );
+          }
+          for (const [resource, ids] of Object.entries(related)) {
+            if (ids.length > 0) announce(resource, ids, "relate");
+          }
+        });
       });
     },
 
@@ -2543,8 +2579,10 @@ function _buildRawClient<S extends DatafnSchema>(
       keyOf: (queries, fromStorage, alsoUnfinished) =>
         queryTimezoneKey(queries, config.temporal, temporalApi.knownTimezoneChanges(fromStorage, alsoUnfinished)),
       waitsForChanges: (query) => waitsForTimezoneChanges(query, config.temporal),
+      mayRegroup: (query) => groupsByAppTimezone(query, config.temporal),
       follow: followTimezones,
     },
+    lifecycle.writes,
   );
 
   // Create table registry with client and signal registry (CLIENT-REG-001)
@@ -2566,6 +2604,7 @@ function _buildRawClient<S extends DatafnSchema>(
     eventBus,
     clientId: config.clientId,
     debouncerMap,
+    duringWrite: duringSignalWrite,
   });
   (client as any).kv = kvApi;
 
@@ -2616,9 +2655,13 @@ function _buildRawClient<S extends DatafnSchema>(
 export function createDatafnClient<S extends DatafnSchema>(
   config: DatafnClientConfig<S>,
 ): DatafnClient<S> {
-  const liveRegistry = new LiveSignalRegistry();
+  const liveRegistry = new LiveSignalRegistry({
+    defaultStaleTimeMs: config.signals?.staleTimeMs,
+    checkTimezones: () => lifecycle.followTimezones?.(),
+  });
+  const writes = new SignalWrites();
   const onTimezonesChanged = () => liveRegistry.followTimezones();
-  let lifecycle: ClientLifecycle = { onTimezonesChanged };
+  let lifecycle: ClientLifecycle = { writes, onTimezonesChanged };
   let realClient = _buildRawClient(config, lifecycle);
   let currentConfig = config;
   let isDestroyed = false;
@@ -2767,7 +2810,7 @@ export function createDatafnClient<S extends DatafnSchema>(
   ): Promise<void> {
     const previousClient = realClient;
     const resumePreviousOutbox = lifecycle.suspendOutbox?.();
-    const nextLifecycle: typeof lifecycle = { onTimezonesChanged };
+    const nextLifecycle: typeof lifecycle = { writes, onTimezonesChanged };
     const storageOverride =
       overrides.storage === null
         ? { storage: undefined }
