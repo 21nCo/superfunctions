@@ -81,6 +81,29 @@ describe('a catalog that differs from the signed bytes', () => {
     const payloadOverride = changed((artifact) => { artifact.license = 'Apache-2.0'; });
     expect(buildRegistry(undefined, { payloadOverride })).toMatchObject({ ok: false, artifacts: [], trust: { reason: 'digest-mismatch' } });
   });
+
+  it.each<[string, (signed: string, unsigned: string) => unknown]>([
+    ['bytes that read as other text', (signed, unsigned) => Object.assign(Buffer.from(signed), { toString: () => unsigned })],
+    ['a boxed string that reads as other text', (signed, unsigned) => Object.assign(new String(signed), { toString: () => unsigned })],
+    ['an array that reads as other text', (signed, unsigned) => Object.assign([...Buffer.from(signed)], { toString: () => unsigned })],
+    ['plain signed bytes', (signed) => Buffer.from(signed)],
+  ])('is refused when a caller passes %s', async (_form, payload) => {
+    const { buildRegistry } = await load();
+    const unsigned = changed((artifact) => { artifact.license = 'Apache-2.0'; });
+    const payloadOverride = payload(REGISTRY_CATALOG_PAYLOAD_JSON, unsigned) as string;
+    expect(() => buildRegistry(undefined, { payloadOverride })).toThrow(TypeError);
+  });
+
+  it('is read as the signed bytes when a caller passes text that UTF-8 cannot hold', async () => {
+    const payload = changed((artifact) => { artifact.description = '\uFFFD'; });
+    const { buildRegistry } = await load({ payload });
+    const payloadOverride = payload.replace('\uFFFD', '\uD800');
+    expect(payloadOverride).not.toBe(payload);
+    const registry = buildRegistry(undefined, { payloadOverride });
+    expect(registry.trust.ok).toBe(true);
+    expect(registry.artifacts).toEqual(buildRegistry().artifacts);
+    expect(JSON.parse(payload).artifacts[0].description).toBe('\uFFFD');
+  });
 });
 
 describe('a signature that does not cover the catalog', () => {
@@ -182,6 +205,18 @@ describe('a project installed before a bump of one of our packages', () => {
     // The lock differs only in that version.
     for (const entry of lock.items['component:button'].dependencies) if (entry.name === '@uifn/react') entry.version = '99.0.1';
     expect(readLock()).toEqual(lock);
+  });
+
+  it.each<[string, Parameters<typeof load>[0]]>([
+    ['has a broken signature', { signature: { ...envelope(REGISTRY_CATALOG_PAYLOAD_JSON), signatureBase64: Buffer.alloc(64, 1).toString('base64') } }],
+    ['is refused for its version file', { ownVersions: {} }],
+  ])('reports no available update when the catalog %s', async (_state, input) => {
+    expect((await load()).addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+    const { diffInstalled } = await load(input);
+    const { ok, changed: entries } = diffInstalled(rootDir);
+    expect(ok).toBe(false);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(new Set(entries.map(({ status }) => status))).toEqual(new Set(['catalog-mismatch']));
   });
 
   it('still reads a lock file with a fingerprint, and new entries have none', async () => {

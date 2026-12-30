@@ -33,7 +33,8 @@ export function diffInstalled(rootDir: string): DiffResult {
 }
 
 export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, registry: BuiltRegistry, keys?: ReadonlySet<string>): DiffResult {
-  const catalogMatches = lockfile.catalogSha256 === registry.trust.catalogSha256 && lockfile.signatureKeyId === registry.trust.keyId;
+  // An invalid catalog has no artifacts to compare with, so it never means that an update is available.
+  const catalogMatches = registry.ok && lockfile.catalogSha256 === registry.trust.catalogSha256 && lockfile.signatureKeyId === registry.trust.keyId;
   const entries = Object.entries(lockfile.items).flatMap(([lockKey, entry]) => {
     if (keys && !keys.has(lockKey)) return [];
     const manifest = registry.byLockKey[lockKey];

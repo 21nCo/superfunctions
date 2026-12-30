@@ -25,8 +25,17 @@ export interface BuildRegistryOptions {
   payloadOverride?: string;
 }
 
+/**
+ * The text whose UTF-8 bytes the verifier checks. JavaScript callers can pass anything: a value that is not a string can
+ * give the verifier other bytes than JSON.parse reads, and an unpaired surrogate is replaced when it is encoded.
+ */
+function signedText(payload: unknown): string {
+  if (typeof payload !== 'string') throw new TypeError('payloadOverride must be a string.');
+  return Buffer.from(payload, 'utf8').toString('utf8');
+}
+
 export function buildRegistry(_rootDir?: string, options: BuildRegistryOptions = {}): BuiltRegistry {
-  const payload = options.payloadOverride ?? REGISTRY_CATALOG_PAYLOAD_JSON;
+  const payload = signedText(options.payloadOverride ?? REGISTRY_CATALOG_PAYLOAD_JSON);
   const trust = verifyRegistryCatalogSignature(payload);
   // Only verified bytes are parsed, and our own versions are filled in after that.
   const filled = trust.ok ? fillOwnVersions(JSON.parse(payload) as RegistryCatalogPayload, ownVersions) : { artifacts: [], errors: [] };
