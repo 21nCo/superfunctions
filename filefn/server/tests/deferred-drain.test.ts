@@ -246,7 +246,7 @@ describe('drainDeferredWork', () => {
   });
 
   it('leaves ProcessingJobHandler implementable with only handle and queue', async () => {
-    // Fails type checking if the interface gains another required member.
+    // drain-root-types.test.ts type-checks that handle and queue are sufficient.
     const queueOnly: ProcessingJobHandler = {
       handle: async () => ({ status: 'dropped', reason: 'invalid-job' }),
       queue: async () => {},

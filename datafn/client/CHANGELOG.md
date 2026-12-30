@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 ### Added
 
@@ -15,6 +15,16 @@
   the database of a namespace already exists, without opening or creating it. It
   returns `"present"`, `"absent"`, or `"unsupported"` when the host cannot list
   its databases (DATA-66).
+- Table, relation and batch query signals accept `cache.staleTimeMs`, with a
+  client default at `signals.staleTimeMs`. A returning reader can use the last
+  successful result within that time. A local write through this client ends
+  that freshness window from the moment it is called, as do discarding a held
+  offline edit, account changes and timezone changes that affect the query.
+  A KV write with a delay (`debounceMs`) counts when it is sent.
+  With a `temporal.timezoneResolver`, a query that groups by the user's timezone
+  re-reads on every return. Changes made on another device may stay hidden until
+  the time passes, even after sync stores them. A value of 0 keeps the existing
+  return behavior (DATA-219).
 
 ### Changed
 
@@ -75,6 +85,21 @@
 - A signal keeps its own copy of the query it was created with. Changing the
   query's filters or lists afterwards no longer changes what the signal reads
   next (DATA-216).
+- Depends on `@datafn/core` 0.3.0, the version `@datafn/server` and
+  `@datafn/svelte` already use, instead of 0.2.0. An app that installs the client
+  next to them now gets one copy of the core and one set of schema types, not
+  two. Nothing the client uses changed between the two versions (0.3.0 only adds
+  the commit-event entries to the namespace storage manifest), so clone, pull,
+  push and cursor recovery behave as before.
+
+## 0.2.3
+
+Patch release of `@datafn/client` only.
+
+### Fixed
+
+- Key-value calls stay with the client they were made on.
+- `kv.getOrSeed` now rejects when its save is refused; before, it returned the default as if it had been saved.
 
 ## 0.2.1
 

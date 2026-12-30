@@ -42,7 +42,9 @@ import { createMemoryStorage, createWatch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
 import { WatchFn } from "@watchfn/core/legacy";
+import { createBugReports, getSchema } from "@watchfn/core/bug-reports";
 
+assert.equal(getSchema().schemas.length, 2);
 const legacy = new WatchFn({ name: "packed-legacy", storage: "memory" });
 assert.equal((await legacy.httpRouter.handle(new Request("http://local/health"))).status, 200);
 
@@ -98,6 +100,16 @@ assert.equal(queried.status, 200);
 assert.equal((await queried.json()).events.length, 2);
 const denied = await router.handle(new Request("http://local/query", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 assert.equal(denied.status, 401);
+
+// The bug report option, without delivery.
+const reporting = createWatchRouter(reopened, { authorize: () => true, bugReports: createBugReports() });
+const report = {
+  id: "packed", type: "bug_report", timestamp: "2026-10-01T00:00:00Z", app: { name: "web" }, sessionId: "session",
+  report: { title: "Packed", severity: "low" }, context: {},
+};
+const reported = await reporting.handle(new Request("http://local/ingest", { method: "POST", headers, body: JSON.stringify(report) }));
+assert.equal(reported.status, 202);
+assert.deepEqual((await reopened.query({ type: "bug_report" })).events[0].data, report);
 await reopened.stop();
 second.close();
 console.log(JSON.stringify({ consumer: "esm", ok: true, durableEvents: byRelease.events.length }));
@@ -130,21 +142,40 @@ assert.equal(typeof require("@watchfn/core/collectors").processMetricsCollector,
 });
 `;
 
+// Runs after @superfunctions/db is removed from the consumer: only bug-reports needs the optional peer.
+const withoutDbConsumer = `
+import assert from "node:assert/strict";
+for (const entry of ["", "/sqlite", "/http", "/collectors", "/legacy"]) await import("@watchfn/core" + entry);
+await assert.rejects(import("@watchfn/core/bug-reports"), { code: "ERR_MODULE_NOT_FOUND" });
+console.log(JSON.stringify({ consumer: "without-db", ok: true }));
+`;
+
+// Type-checked without @superfunctions/db and with library checks on: the HTTP routes' types must not need it.
+const httpTypedConsumer = `
+import { createMemoryStorage, createWatch } from "@watchfn/core";
+import { createWatchRouter, type WatchRouterOptions } from "@watchfn/core/http";
+
+const options: WatchRouterOptions = { authorize: () => true };
+export const router = createWatchRouter(createWatch({ storage: createMemoryStorage() }), options);
+`;
+
 const typedConsumer = `
 import { createMemoryStorage, createWatch, type EventQueryResult, type IngestReceipt, type StorageAdapter, type Watch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
 import { watchFn, type WatchFn } from "@watchfn/core/legacy";
 import { processMetricsCollector } from "@watchfn/core/collectors";
+import { createBugReports, type BotFnIssueRoute, type BugReports } from "@watchfn/core/bug-reports";
 import type { Adapter } from "@superfunctions/db";
 
+export const reports = (database: Adapter, routes: BotFnIssueRoute[]): BugReports => createBugReports({ delivery: { database, namespace: "typed", routes } });
 export async function run(adapter: Adapter): Promise<EventQueryResult> {
   const storage: StorageAdapter = createSqliteStorage({ adapter });
   const watch: Watch = createWatch({ storage, collectors: [processMetricsCollector({ intervalMs: 60_000 })] });
   await watch.start();
   const receipt: IngestReceipt = await watch.ingest({ type: "typed", attributes: { ok: true } });
   if (!receipt.ok) throw new Error(receipt.error.message);
-  createWatchRouter(watch, { authorize: () => true });
+  createWatchRouter(watch, { authorize: () => true, bugReports: createBugReports() });
   const result = await watch.query({ type: "typed", order: "asc", limit: 10 });
   await watch.stop();
   return result;
@@ -162,7 +193,7 @@ try {
       const files = packed[0].files.map((entry) => entry.path).sort();
       console.log(`packed ${packed[0].filename}: ${files.join(", ")}`);
       const expected = ["index", "sqlite", "collectors"].flatMap((entry) => [".js", ".cjs", ".d.ts", ".d.cts"].map((suffix) => `dist/${entry}${suffix}`));
-      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "dist/legacy.js", "dist/legacy.d.ts", "README.md", "package.json"]) {
+      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "dist/legacy.js", "dist/legacy.d.ts", "dist/bug-reports.js", "dist/bug-reports.d.ts", "README.md", "package.json"]) {
         if (!files.includes(file)) throw new Error(`tarball is missing ${file}`);
       }
       const unexpected = files.filter((file) => /^(src|test|scripts|dist\/legacy)\//.test(file));
@@ -211,14 +242,17 @@ try {
   console.log(run("node", ["main.cjs"], consumer).trim());
 
   writeFileSync(path.join(consumer, "src/typed.ts"), typedConsumer);
-  writeFileSync(
-    path.join(consumer, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true },
-      include: ["src"],
-    })
-  );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
+  const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
+  writeFileSync(path.join(consumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["src"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
+  rmSync(path.join(consumer, "node_modules/@superfunctions/db"), { recursive: true, force: true });
+  mkdirSync(path.join(consumer, "http-only"));
+  writeFileSync(path.join(consumer, "http-only/typed.ts"), httpTypedConsumer);
+  writeFileSync(path.join(consumer, "tsconfig.http.json"), JSON.stringify({ compilerOptions: { ...compilerOptions, skipLibCheck: false }, include: ["http-only"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.http.json"], consumer);
+  writeFileSync(path.join(consumer, "without-db.mjs"), withoutDbConsumer);
+  console.log(run("node", ["without-db.mjs"], consumer).trim());
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);
 } finally {
   if (!keep) rmSync(workdir, { recursive: true, force: true });

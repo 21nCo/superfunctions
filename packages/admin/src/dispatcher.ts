@@ -103,12 +103,42 @@ function immutableDispatchRequest(request: AdminDispatchRequest): AdminDispatchR
   };
 }
 
+/** Masked result data. Without a list every field stays, which only a compensator may see. */
+function maskedAdminData<T>(
+  data: T,
+  entry: AdminRegistryOperation,
+  allowOutputFields?: Readonly<Record<string, readonly string[]>>,
+): T {
+  const redaction = entry.operation.redaction;
+  return redactAdminOutputValue(
+    data,
+    redaction?.outputFields,
+    redaction?.allowOutputPaths,
+    undefined,
+    allowOutputFields,
+  ) as T;
+}
+
+/** The result data a caller may see, for a new, a stored and a replayed result alike. */
+function outwardAdminData<T>(data: T, entry: AdminRegistryOperation): T {
+  return maskedAdminData(data, entry, entry.operation.redaction?.allowOutputFields);
+}
+
+/** The domain result a finished compensation keeps: only what a caller could have seen. */
+function outwardCompensationResult<T>(
+  result: AdminOperationResult<T>,
+  entry: AdminRegistryOperation | undefined,
+): AdminOperationResult<T> {
+  return entry?.operation.redaction?.allowOutputFields
+    ? { ...result, data: outwardAdminData(result.data, entry) }
+    : result;
+}
+
 function outwardAdminResult<T>(
   result: AdminResult<T>,
   entry: AdminRegistryOperation,
 ): AdminResult<T> {
   const fields = entry.operation.redaction?.outputFields ?? [];
-  const allowed = entry.operation.redaction?.allowOutputPaths ?? [];
   if (result.ok === false) {
     return result.error.details === undefined
       ? result
@@ -119,7 +149,7 @@ function outwardAdminResult<T>(
   }
   return {
     ...result,
-    data: redactAdminOutputValue(result.data, fields, allowed) as T,
+    data: outwardAdminData(result.data, entry),
     ...(result.meta === undefined
       ? {}
       : { meta: redactAdminOutputValue(result.meta, fields) as Readonly<Record<string, unknown>> }),
@@ -360,7 +390,7 @@ export class AdminDispatcher {
       ) {
         throw new AdminError("internal", "The administration service returned invalid metadata.");
       }
-      const externalData = redactAdminOutputValue(result.data, entry.operation.redaction?.outputFields ?? [], entry.operation.redaction?.allowOutputPaths ?? []) as T;
+      const externalData = outwardAdminData(result.data, entry);
       const externalMeta = result.meta === undefined
         ? undefined
         : redactAdminOutputValue(
@@ -379,6 +409,10 @@ export class AdminDispatcher {
         correlationId: request.context.correlationId,
         ...(externalMeta ? { meta: externalMeta } : {}),
       };
+      // A rollback may need a field that callers never see, such as the ID to revoke.
+      compensationDomainResponse = entry.operation.redaction?.allowOutputFields
+        ? { ...domainResponse, data: maskedAdminData(result.data, entry) }
+        : domainResponse;
       terminalAuditId = this.shouldAudit(entry) ? this.createAuditId() : undefined;
       if (idempotencyClaim && idempotencyIdentity && this.idempotency) {
         try {
@@ -440,6 +474,7 @@ export class AdminDispatcher {
         entry &&
         domainCompleted &&
         domainResponse &&
+        compensationDomainResponse &&
         terminalAuditAttempted &&
         !terminalAuditWritten &&
         entry.operation.safety.audit === "required"
@@ -482,7 +517,7 @@ export class AdminDispatcher {
                   },
                   compensation: {
                     status: "pending",
-                    domainResult: domainResponse,
+                    domainResult: compensationDomainResponse,
                     updatedAt: preparedAt,
                   },
                   createdAt: preparedAt,
@@ -506,12 +541,11 @@ export class AdminDispatcher {
             );
           }
           if (compensationPrepared) {
-            compensationDomainResponse = domainResponse;
             try {
               await compensator({
                 input: request.input,
                 context: request.context,
-                result: domainResponse,
+                result: compensationDomainResponse,
                 cause: error,
               });
               domainCompleted = false;
@@ -572,7 +606,7 @@ export class AdminDispatcher {
                     },
                     compensation: {
                       status: "failed",
-                      domainResult: compensationDomainResponse!,
+                      domainResult: compensationDomainResponse,
                       updatedAt: failedAt,
                     },
                     createdAt: preparedAt,
@@ -693,7 +727,11 @@ export class AdminDispatcher {
                     },
                     compensation: {
                       status: "completed" as const,
-                      domainResult: compensationDomainResponse as AdminOperationResult<T>,
+                      // Nothing is left to roll back, so the unlisted fields go too.
+                      domainResult: outwardCompensationResult(
+                        compensationDomainResponse as AdminOperationResult<T>,
+                        entry,
+                      ),
                       updatedAt: timestamp,
                     },
                   }
@@ -919,7 +957,12 @@ export class AdminDispatcher {
           status: "pending",
           updatedAt: completedAt,
         },
-        compensation: { ...compensation, status: "completed", updatedAt: completedAt },
+        compensation: {
+          ...compensation,
+          status: "completed",
+          domainResult: outwardCompensationResult(compensation.domainResult, entry),
+          updatedAt: completedAt,
+        },
       });
       if (terminalAuditWritten) {
         await this.idempotency.finalizeAudit(

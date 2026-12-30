@@ -104,8 +104,9 @@ export function redactAdminOutputValue(
   sensitiveFields: readonly string[] = [],
   allowOutputPaths: readonly string[] = [],
   seen = new WeakSet<object>(),
+  allowOutputFields: Readonly<Record<string, readonly string[]>> = {},
 ): unknown {
-  return redactValue(value, sensitiveFields, true, allowOutputPaths, seen, true);
+  return redactValue(value, sensitiveFields, true, allowOutputPaths, seen, true, allowOutputFields);
 }
 
 export function redactDeclaredAdminValue(
@@ -123,19 +124,36 @@ function redactValue(
   allowedPaths: readonly string[],
   seen: WeakSet<object>,
   preserveBooleanMetadata = false,
+  allowedFields: Readonly<Record<string, readonly string[]>> = {},
 ): unknown {
   const normalizeKey = (field: string) =>
     field.replace(/[-_\s]/g, "").toLowerCase();
   const explicit = new Set(sensitiveFields.map(normalizeKey));
   const allowed = new Set(allowedPaths);
+  const fieldsByPath = new Map(
+    // Read by index, as the manifest validator does, so a list's own iterator cannot name other fields.
+    Object.entries(allowedFields).map(([path, fields]) => [
+      path,
+      new Set(Array.from({ length: fields.length }, (_, position) => fields[position])),
+    ]),
+  );
   const visit = (current: unknown, path: string): unknown => {
     if (!current || typeof current !== "object") return current;
     if (seen.has(current)) return "[Circular]";
     seen.add(current);
-    const redacted = Array.isArray(current)
-      ? current.map((item, index) => visit(item, `${path}[${index}]`))
-      : Object.fromEntries(Object.entries(current as Record<string, unknown>).map(([key, item]) => {
-          const itemPath = `${path}.${key}`;
+    let redacted: unknown;
+    if (Array.isArray(current)) {
+      const items = new Array<unknown>(current.length);
+      for (let index = 0; index < items.length; index++) {
+        if (index in current) items[index] = visit(current[index], `${path}[${index}]`);
+      }
+      redacted = items;
+    } else {
+      const listed = fieldsByPath.get(path.replace(/\[\d+\]/g, "[*]"));
+      redacted = Object.fromEntries(Object.entries(current as Record<string, unknown>).filter(([key]) => !listed || listed.has(key)).map(([key, item]) => {
+          // Declared paths hold simple names only. Quoting any other key keeps a
+          // literal `items[0]` or `a.b` from passing for a path step.
+          const itemPath = `${path}.${/^[\w-]+$/.test(key) ? key : JSON.stringify(key)}`;
           const wildcardPath = itemPath.replace(/\[\d+\]/g, "[*]");
           const explicitlyAllowed = allowed.has(itemPath) || allowed.has(wildcardPath);
           return [
@@ -150,6 +168,7 @@ function redactValue(
               : visit(item, itemPath),
           ];
         }));
+    }
     seen.delete(current);
     return redacted;
   };

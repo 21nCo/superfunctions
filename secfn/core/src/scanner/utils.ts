@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import { buildAutomaton, occurrencesOf, spansOf } from "../redaction/matcher.js";
+import { MAX_REGISTRY_CHARS } from "../redaction/registry.js";
+import { mergeSpans, type Span } from "../redaction/render.js";
+import { privateKeySpans } from "../redaction/rules/private-keys.js";
+import { Work } from "../redaction/work.js";
+import type { SecurityRuleMatch } from "../types.js";
 
 export function calculateEntropy(value: string): number {
   if (!value) return 0;
@@ -48,45 +54,8 @@ export function contextForLine(content: string, line: number, span = 2): string 
   return lines.slice(start, end).join("\n");
 }
 
-// A PEM or PGP-armored private-key block from its BEGIN header through its
-// END footer (PGP armor adds a " BLOCK" suffix). A block with no footer runs
-// to the end of the content, so a truncated key still never leaks.
-// `\n`-escaped single-line keys match the same way.
-const PRIVATE_KEY_BLOCK =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-
 const REDACTED = "[redacted]";
-
-type Span = [start: number, end: number];
-
-function privateKeySpans(content: string): Span[] {
-  const spans: Span[] = [];
-  for (const block of content.matchAll(PRIVATE_KEY_BLOCK)) {
-    if (block.index !== undefined && block[0]) spans.push([block.index, block.index + block[0].length]);
-  }
-  return spans;
-}
-
-function occurrenceSpans(content: string, value: string): Span[] {
-  const spans: Span[] = [];
-  for (let index = content.indexOf(value); index !== -1; index = content.indexOf(value, index + 1)) {
-    spans.push([index, index + value.length]);
-  }
-  return spans;
-}
-
-// Merge overlapping or touching spans so a redaction never leaves a fragment
-// of either value between or around them.
-function mergeSpans(spans: Span[]): Span[] {
-  const sorted = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Span[] = [];
-  for (const span of sorted) {
-    const last = merged[merged.length - 1];
-    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-    else merged.push([span[0], span[1]]);
-  }
-  return merged;
-}
+export const MIN_CAPTURE_LENGTH = 8;
 
 // Replace each span with a redaction that keeps its line count, so line
 // numbers computed against the redacted content still point at the original
@@ -103,26 +72,59 @@ function redactSpans(content: string, spans: Span[]): string {
 }
 
 export function redactPrivateKeyBlocks(content: string): string {
-  return redactSpans(content, privateKeySpans(content));
+  return redactSpans(content, privateKeySpans(content, new Work(Infinity)));
 }
 
 /**
- * Redact every private-key block and every occurrence of every given secret
- * value out of `content`. All spans are located in the original content and
- * merged before anything is replaced, so overlapping or adjacent matches are
- * redacted whole, whatever their lengths or order.
+ * Redact private-key blocks, whole rule matches, and echoes of captured values
+ * at least eight characters long. Explicit secrets and finding match values
+ * are always masked.
+ * Locate all spans in the original content so overlapping matches are hidden whole.
  */
 export function redactSecrets(
   content: string,
-  secrets: Iterable<{ match?: string }>,
+  secrets: Iterable<string | { match?: string }>,
+  rawMatches: Iterable<SecurityRuleMatch> = [],
 ): string {
-  const spans = privateKeySpans(content);
+  const work = new Work(Infinity);
+  const spans = privateKeySpans(content, work);
   const values = new Set<string>();
-  for (const { match } of secrets) {
-    if (match) values.add(match);
+  for (const secret of secrets) {
+    const value = typeof secret === "string" ? secret : secret.match;
+    if (value) values.add(value);
   }
+  for (const { span, values: captures, outsideCaptureSpans } of rawMatches) {
+    spans.push(span);
+    for (const capture of outsideCaptureSpans ?? []) spans.push(capture);
+    for (const value of captures) {
+      if (value.length >= MIN_CAPTURE_LENGTH) values.add(value);
+    }
+  }
+
+  const batch = new Map<string, boolean>();
+  let chars = 0;
+  function flushBatch() {
+    if (batch.size === 0) return;
+    const matches = batch.size === 1
+      ? occurrencesOf(content, batch.keys().next().value!, work)
+      : spansOf(content, buildAutomaton(batch), work);
+    for (const span of matches) spans.push(span);
+    batch.clear();
+    chars = 0;
+  }
+
+  // The trie has at most one edge per character. Keep each batch within
+  // the shared registry's capacity, and search oversized values separately.
   for (const value of values) {
-    for (const span of occurrenceSpans(content, value)) spans.push(span);
+    if (value.length > content.length) continue;
+    if (value.length > MAX_REGISTRY_CHARS) {
+      for (const span of occurrencesOf(content, value, work)) spans.push(span);
+      continue;
+    }
+    if (chars + value.length > MAX_REGISTRY_CHARS) flushBatch();
+    batch.set(value, false);
+    chars += value.length;
   }
+  flushBatch();
   return redactSpans(content, spans);
 }

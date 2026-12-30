@@ -10,6 +10,7 @@ HostFn reads several environment variables to configure SSH connections, enable 
 | Variable | Description | Example |
 |---|---|---|
 | `HOSTFN_HOST` | Override the server host from config | `ubuntu@staging-2.example.com` |
+| `HOSTFN_KNOWN_HOSTS` | Identity of your server(s); required in automatic runs | `prod.example.com ssh-ed25519 <public key>` |
 | `HOSTFN_SSH_KEY` | Base64-encoded SSH private key | `LS0tLS1CRUdJTi...` |
 | `HOSTFN_SSH_PASSWORD` | SSH password for password authentication | `your-password` |
 | `HOSTFN_SSH_PASSPHRASE` | Passphrase for encrypted SSH key | `your-passphrase` |
@@ -31,7 +32,22 @@ HOSTFN_HOST="ubuntu@staging-2.example.com" hostfn deploy staging
   env:
     HOSTFN_HOST: ${{ vars.STAGING_HOST }}
     HOSTFN_SSH_KEY: ${{ secrets.SSH_KEY }}
+    HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
+
+## HOSTFN_KNOWN_HOSTS
+
+The identity of the server, as one line per server in the format of a `known_hosts` file. HostFn compares it with the server before it signs in or sends anything.
+
+Automatic runs (`--ci`, the `CI` environment variable, or no terminal) need it and stop without it. At a terminal it is optional; when it is set, HostFn uses it instead of the `known_hosts` files.
+
+Get the value at your own terminal:
+
+```bash
+hostfn server identity ubuntu@prod.example.com
+```
+
+It is not a secret. See [Server Identity in CI/CD](/docs/documentation/deployment/ci-cd#server-identity).
 
 ## HOSTFN_SSH_KEY
 
@@ -92,6 +108,7 @@ hostfn deploy production
   run: hostfn deploy production --ci
   env:
     HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+    HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
     HOSTFN_SSH_PASSPHRASE: ${{ secrets.HOSTFN_SSH_PASSPHRASE }}
 ```
 
@@ -150,6 +167,7 @@ jobs:
         run: hostfn deploy production --ci
         env:
           HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+          HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
 
 For deploying to a dynamic host:
@@ -160,5 +178,6 @@ For deploying to a dynamic host:
   env:
     HOSTFN_HOST: ${{ vars.STAGING_HOST }}
     HOSTFN_SSH_KEY: ${{ secrets.HOSTFN_SSH_KEY }}
+    HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
     HOSTFN_SSH_PASSPHRASE: ${{ secrets.HOSTFN_SSH_PASSPHRASE }}
 ```
