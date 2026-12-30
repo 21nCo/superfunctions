@@ -53,7 +53,7 @@ Expect `[ 'doc-1' ]`. `MemoryAdapter` holds its index in process memory; swap it
 
 ## Server setup
 
-SearchFn does not follow the [common pattern](/docs/common-pattern). Its indexes are shaped by your resources and managed by each adapter rather than by a fixed server schema. If you expose search over HTTP, `@searchfn/server` uses `createSearchFnServer({ adapter, ... })`.
+SearchFn does not follow the [common pattern](/docs/common-pattern). Its indexes are shaped by your resources and managed by each adapter rather than by a fixed server schema. If you expose search over HTTP, `@searchfn/server` uses `createSearchFnServer({ adapter, authorize })`. The `authorize` callback must return `true` to permit each operation, and the server does not start without it. Set `allowUnauthenticated: true` instead only for in-process callers, local demos, or when an upstream policy authorizes every operation.
 
 ## What it works with
 
