@@ -118,8 +118,9 @@ redactOAuthValue({ accessToken: "test-access-token", statusCode: 500 });
 
 The subpath exports only `redactOAuthValue`, `OAuthRedactionOptions` and
 `OAuthRedactedValue`, with `import`, `require` and type conditions. It is the
-same redaction the root entry exports for Node consumers. Strings longer than
-`maxStringLength` (default 2,048) are truncated after redaction.
+same redaction the root entry exports for Node consumers. The `maxStringLength`
+limit (default 2,048) bounds diagnostic strings. Free-text masking can consult
+the original text to find a recognized credential value that crosses the cut.
 
 Package-local `npm test` resolves installed dependency exports, not sibling
 sources. Install the declared registry prerequisites before running release gates.

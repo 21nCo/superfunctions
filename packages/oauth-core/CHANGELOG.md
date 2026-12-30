@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-- Mask multiline arrays and objects in credential assignments before removing
-  their opening brackets, including single-quoted elements joined by `+`. Give
-  bare and quoted credential names independent bracket scan budgets.
-- Mask command-line credential values after escaped line breaks and tabs,
-  including quoted values that start with a blank.
-- Find credential spans before shortening long text to `maxStringLength`.
-  Keep the shortening mark when a credential span reaches the cut.
+- Extend assignment masks through matching multiline arrays and objects,
+  including single-quoted elements joined by `+`. Authorization headers use
+  line-end masking. Bare and quoted names have independent scan budgets.
+- Recognize quoted option values that start with blanks or punctuation after
+  escaped line breaks. Preserve following instructions after an option with
+  an escaped tab and line break where its value would go.
+- Use the text before shortening to locate multiline added-key values when
+  URL processing preserves their offsets. Keep the shortening mark when an
+  option span reaches the cut.
 - Return only the redaction marker for a text with a word of several million
   characters that the patterns cannot scan. An empty marker gives `[REDACTED]`.
 
