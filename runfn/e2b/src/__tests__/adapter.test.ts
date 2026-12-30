@@ -1,0 +1,458 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runfn } from "@runfn/core";
+import { runAdapterSuite } from "@runfn/core/testing";
+import {
+  AuthenticationError, CommandExitError, FileNotFoundError, InvalidArgumentError, NotEnoughSpaceError,
+  RateLimitError, SandboxNotFoundError, SandboxNotRunningError, SandboxUnreachableError, ServiceBusyError,
+  TemplateError, TimeoutError,
+} from "e2b";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { e2b } from "../index.js";
+import { E2BResponseError, mapError } from "../sdk.js";
+import { apiKey, bytes, HOUR, MINUTE, setup, type RunOptions } from "./fixture.js";
+
+const request = { idempotencyKey: "Test_Create.1", maxLifeMs: HOUR, leaseMs: 5 * MINUTE };
+const lostAnswer = () => new TypeError("test connection lost");
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+it("passes the shared suite and keeps the key in the connection options", async () => {
+  const { adapter, boxes, calls, connections, snapshots } = setup();
+  const suite = await runAdapterSuite(adapter, { maxLifeMs: 3 * HOUR, leaseMs: 5 * MINUTE });
+  expect(suite.failed).toEqual([]);
+  expect(suite.passed).toEqual(expect.arrayContaining([
+    "create", "idempotent create", "list by metadata", "attach", "exec", "file round trip", "stop",
+    "snapshot and restore", "private port URL", "pause and resume", "delete snapshot",
+  ]));
+  expect(boxes.size).toBe(0);
+  expect(snapshots).toEqual([]);
+  expect(connections).toEqual([expect.objectContaining({ apiKey, domain: "e2b.app", debug: false, retries: 0 })]);
+  expect(JSON.stringify(calls)).not.toContain(apiKey);
+  expect(JSON.stringify(adapter)).not.toContain(apiKey);
+});
+
+describe("options", () => {
+  it.each([{ apiKey: "" }, { apiKey: "test key" }, { domain: "https://e2b.example.test" }, { plan: "other" as "pro" }])(
+    "refuses invalid options (%o)", (options) => {
+      expect(() => setup({ options })).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+    });
+
+  it("refuses an environment address that would receive sandbox tokens", () => {
+    vi.stubEnv("E2B_SANDBOX_URL", "https://other.example.test");
+    expect(() => e2b({ apiKey })).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+  });
+
+  it.each([["pro", 24 * HOUR], ["hobby", HOUR]] as const)("limits the life of a %s machine", async (plan, maxLifeMs) => {
+    const { adapter, calls } = setup({ options: { plan } });
+    expect(adapter.limits.maxLifeMs).toBe(maxLifeMs);
+    await expect(adapter.create({ ...request, maxLifeMs: maxLifeMs + 1 })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("create", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+  });
+
+  it("stops the matching allocation when it is still running after the requested deadline", async () => {
+    const { adapter, boxes, count, state } = setup();
+    const input = { ...request, maxLifeMs: MINUTE, leaseMs: MINUTE };
+    state.intercept = ({ method }, next) => {
+      const result = next();
+      if (method === "create") throw lostAnswer();
+      return result;
+    };
+    await expect(adapter.create(input)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    const [box] = boxes.values();
+    box.endAt = Date.now() + 2 * MINUTE;
+    await vi.advanceTimersByTimeAsync(MINUTE + 1);
+    await expect(adapter.create(input)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(count("create")).toBe(1);
+    expect(count("kill")).toBe(1);
+    expect(boxes.has(box.id)).toBe(false);
+  });
+
+  it("sends the lease in milliseconds with safe settings", async () => {
+    const { adapter, last } = setup();
+    const machine = await adapter.create({ ...request, leaseMs: 90_500, metadata: { team: "test-team" } });
+    expect(last("create")).toEqual(["base", expect.objectContaining({
+      timeoutMs: 90_000,
+      idempotencyKey: expect.stringMatching(/^runfn-[0-9a-f]{64}$/),
+      metadata: expect.objectContaining({ team: "test-team" }),
+      network: { allowPublicTraffic: false },
+      lifecycle: { onTimeout: "kill", autoResume: false },
+    })]);
+    expect(last("create")[1]).not.toHaveProperty("envs");
+    expect(machine).toMatchObject({
+      metadata: { team: "test-team" }, state: "running",
+      expiresAt: Date.now() + HOUR, leaseExpiresAt: Date.now() + 90_000, leaseMs: 90_500,
+    });
+  });
+
+  it("renews in milliseconds and never past the hard deadline", async () => {
+    const { adapter, boxes, last } = setup();
+    const { id, expiresAt } = await adapter.create({ ...request, maxLifeMs: 10 * MINUTE });
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    const wanted = Date.now() + 5 * MINUTE;
+    const lease = await adapter.renew!(id, wanted);
+    expect(last("setTimeout").slice(0, 2)).toEqual([id, 292_000]);
+    expect(lease).toBe(Date.now() + 292_000);
+    expect(lease).toBeLessThanOrEqual(wanted);
+    await vi.advanceTimersByTimeAsync(4 * MINUTE);
+    expect(await adapter.renew!(id, expiresAt + HOUR)).toBeLessThanOrEqual(expiresAt);
+    expect(boxes.get(id)!.endAt).toBeLessThanOrEqual(expiresAt);
+  });
+
+  it.each(["confirmed", "overdue", "unconfirmed", "already overdue"])(
+    "checks the provider deadline on a %s renewal",
+    async (outcome) => {
+      const { adapter, boxes, count, state } = setup();
+      const { id, expiresAt } = await adapter.create({ ...request, maxLifeMs: 10 * MINUTE });
+      const box = boxes.get(id)!;
+      await vi.advanceTimersByTimeAsync(4 * MINUTE);
+      if (outcome === "already overdue") box.endAt = expiresAt + 1;
+      state.intercept = (call, next) => {
+        if (call.method !== "setTimeout") return next();
+        if (outcome !== "unconfirmed") next();
+        if (outcome === "overdue") box.endAt = expiresAt + 1;
+        throw lostAnswer();
+      };
+      const renewal = adapter.renew!(id, expiresAt);
+      if (outcome === "confirmed") {
+        const confirmed = await renewal;
+        expect(confirmed).toBe(box.endAt);
+        expect(box.endAt).toBeLessThan(expiresAt);
+      } else {
+        await expect(renewal).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+        expect(boxes.has(id)).toBe(false);
+      }
+      expect(count("setTimeout")).toBe(outcome === "already overdue" ? 0 : 1);
+    },
+  );
+
+  it("stops a sandbox that would outlive its deadline", async () => {
+    const { adapter, boxes, state } = setup();
+    state.intercept = (call, next) => {
+      const result = next();
+      if (call.method === "create") for (const box of boxes.values()) box.endAt += 2 * HOUR;
+      return result;
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(boxes.size).toBe(0);
+  });
+
+  it("finds the machine of a create whose answer was lost", async () => {
+    const { adapter, boxes, count, state } = setup();
+    state.intercept = (call, next) => {
+      const result = next();
+      if (call.method === "create") throw lostAnswer();
+      return result;
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(boxes.size).toBe(1);
+    expect((await adapter.create(request)).id).toBe([...boxes.keys()][0]);
+    expect(count("create")).toBe(1);
+  });
+
+  it("leaves concurrent retries unresolved when the create is still absent", async () => {
+    const { adapter, boxes, count, state } = setup();
+    state.intercept = (call, next) => {
+      if (call.method === "create" && count("create") === 1) throw lostAnswer();
+      return next();
+    };
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    const retries = [adapter.create(request), adapter.create(request)];
+    await Promise.all(retries.map(retry => expect(retry).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true })));
+    expect(count("create")).toBe(1);
+    expect(boxes.size).toBe(0);
+  });
+
+  it.each(["reattach", "stop"])("can %s a late create without a second allocation", async (action) => {
+    const { add, adapter, boxes, count, last, state } = setup({ idempotency: false });
+    state.intercept = (call, next) => {
+      if (call.method === "create") throw lostAnswer();
+      return next();
+    };
+    const { machines } = runfn({ providers: [adapter] });
+    const input = { provider: "e2b", operationId: request.idempotencyKey, maxLifeMs: HOUR };
+    await expect(machines.create(input)).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", operationId: input.operationId, mayHaveRun: true,
+      message: expect.stringContaining("same operation ID"),
+    });
+    expect(count("create")).toBe(1);
+    expect(boxes.size).toBe(0);
+    if (action === "stop") {
+      await expect(adapter.stopByOperation(input.operationId)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    }
+    const sent = last("create")[1] as { metadata: Record<string, string>; timeoutMs: number };
+    const box = add("base", sent.metadata, sent.timeoutMs);
+    if (action === "reattach") {
+      await expect(machines.create(input)).resolves.toMatchObject({ id: box.id });
+      expect([...boxes.keys()]).toEqual([box.id]);
+    } else {
+      await adapter.stopByOperation(input.operationId);
+      expect(boxes.size).toBe(0);
+    }
+    expect(count("create")).toBe(1);
+  });
+
+  it("does not repeat a create that would end after the deadline", async () => {
+    const { adapter, count, state } = setup();
+    state.intercept = (call, next) => {
+      if (call.method === "create") throw lostAnswer();
+      return next();
+    };
+    const whole = { ...request, leaseMs: HOUR };
+    await expect(adapter.create(whole)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await expect(adapter.create(whole)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(count("create")).toBe(1);
+  });
+
+  it.each([
+    [new E2BResponseError(429, 7_000), { code: "PROVIDER_BUSY", providerCode: "429", retryAfterMs: 7_000 }],
+    [new E2BResponseError(402), { code: "PROVIDER_BUSY", providerCode: "402" }],
+    [new E2BResponseError(503, undefined, "sandbox_capacity_unavailable", true),
+      { code: "PROVIDER_BUSY", providerCode: "sandbox_capacity_unavailable" }],
+    [new E2BResponseError(401), { code: "AUTH_FAILED" }],
+    [new E2BResponseError(404), { code: "NOT_FOUND" }],
+    [new E2BResponseError(409, undefined, "idempotency_request_mismatch"), { code: "INVALID_INPUT" }],
+  ])("reports a refusal once and frees the operation ID (%#)", async (refusal, expected) => {
+    const { count, state, adapter } = setup();
+    state.intercept = (call, next) => {
+      if (call.method === "create") throw refusal;
+      return next();
+    };
+    const run = runfn({ providers: [adapter] });
+    const options = { provider: "e2b", operationId: "test-refused", maxLifeMs: HOUR };
+    await expect(run.machines.create(options)).rejects.toMatchObject(expected);
+    expect(count("create")).toBe(1);
+    state.intercept = undefined;
+    const machine = await run.machines.create(options);
+    await machine.stop();
+  });
+
+  it("refuses a changed request for the same operation and reserved labels", async () => {
+    const { adapter, count } = setup();
+    await adapter.create(request);
+    await expect(adapter.create({ ...request, template: "test-other" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(adapter.create({ ...request, idempotencyKey: "test-labels", metadata: { "runfn.deadline": "1" } }))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(count("create")).toBe(1);
+  });
+});
+
+it("lists every page by metadata and ignores sandboxes RunFn did not start", async () => {
+  const { add, adapter, connect } = setup();
+  add("base", { team: "test-team" }, HOUR);
+  const ids: string[] = [];
+  for (const name of ["test-one", "test-two", "test-three"]) {
+    ids.push((await adapter.create({ ...request, idempotencyKey: name, metadata: { team: "test-team" } })).id);
+  }
+  await adapter.create({ ...request, idempotencyKey: "test-other", metadata: { team: "test-other" } });
+  expect((await connect().list({ team: "test-team" })).map(({ id }) => id)).toEqual(ids);
+  expect(await connect().list()).toHaveLength(4);
+});
+
+it.each([
+  [new AuthenticationError("sandbox not found"), "AUTH_FAILED"],
+  [new RateLimitError("unauthorized"), "PROVIDER_BUSY"],
+  [new ServiceBusyError("not found"), "PROVIDER_BUSY"],
+  [new SandboxNotFoundError("rate limit"), "NOT_FOUND"],
+  [new FileNotFoundError("rate limit"), "NOT_FOUND"],
+  [new SandboxNotRunningError("rate limit"), "MACHINE_LOST"],
+  [new SandboxUnreachableError("not found"), "PROVIDER_UNAVAILABLE"],
+  [new TimeoutError("not found"), "PROVIDER_UNAVAILABLE"],
+  [new NotEnoughSpaceError("not found"), "TRANSFER_FAILED"],
+  [new InvalidArgumentError("not found"), "INVALID_INPUT"],
+  [new TemplateError("not found"), "UNSUPPORTED"],
+  [new Error(`request with ${apiKey} failed: 401`), "PROVIDER_UNAVAILABLE"],
+] as const)("maps an SDK error by its class, not its text (%#)", (error, code) => {
+  const mapped = mapError(error);
+  expect(mapped.code).toBe(code);
+  expect(`${mapped.message}${JSON.stringify(mapped)}`).not.toContain(apiKey);
+});
+
+describe("commands", () => {
+  async function start() {
+    const fixture = setup();
+    const { id } = await fixture.adapter.create(request);
+    const output: string[] = [];
+    const controller = new AbortController();
+    const exec = (command: string | readonly string[] = "test-command") => fixture.adapter.exec!(id, {
+      command, timeoutMs: 10_000, signal: controller.signal,
+      onStdout: chunk => output.push(new TextDecoder().decode(chunk)),
+    });
+    return { ...fixture, id, output, controller, exec };
+  }
+
+  it("streams output and reports a non-zero exit", async () => {
+    const { exec, last, output, state } = await start();
+    state.run = async (_line: string, { onStdout }: RunOptions) => {
+      await onStdout?.("first ");
+      await onStdout?.("second");
+      throw new CommandExitError({ exitCode: 3, stdout: "", stderr: "" });
+    };
+    expect(await exec(["test-program", "it's"])).toEqual({ exitCode: 3 });
+    expect(output.join("")).toBe("first second");
+    expect(last("run")[0]).toBe("exec -- 'test-program' 'it'\\''s'");
+  });
+
+  it("never repeats a command whose stream broke", async () => {
+    const { count, exec, output, state } = await start();
+    state.run = async (_line: string, { onStdout }: RunOptions) => {
+      await onStdout?.("before");
+      throw new SandboxUnreachableError("test stream lost");
+    };
+    await expect(exec()).rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(output).toEqual(["before"]);
+    expect(count("run")).toBe(1);
+    expect(count("killProcess")).toBe(1);
+  });
+
+  it("reports a machine that ended during a command", async () => {
+    const { exec, state } = await start();
+    state.run = async () => { throw new SandboxNotRunningError("test sandbox ended"); };
+    await expect(exec()).rejects.toMatchObject({ code: "MACHINE_LOST", mayHaveRun: true });
+  });
+
+  it.each([[true, 137], [false, undefined]] as const)("resolves a cancelled command only after a confirmed kill (%s)", async (confirmed, exitCode) => {
+    const { controller, exec, state } = await start();
+    state.kill = async () => confirmed;
+    state.run = async (_line: string, { signal }: RunOptions) => new Promise((_resolve, reject) => {
+      signal!.addEventListener("abort", () => reject(new TimeoutError("test aborted")), { once: true });
+      queueMicrotask(() => controller.abort());
+    });
+    if (exitCode === undefined) await expect(exec()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    else expect(await exec()).toEqual({ exitCode });
+  });
+
+  it("withholds the key from output, also when it is split", async () => {
+    const { exec, output, state } = await start();
+    state.run = async (_line: string, { onStdout }: RunOptions) => {
+      await onStdout?.(`safe ${apiKey.slice(0, 5)}`);
+      await onStdout?.(apiKey.slice(5));
+      return { exitCode: 0 };
+    };
+    await expect(exec()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(output.join("")).toBe("safe ");
+  });
+
+  it("refuses a command that contains the key", async () => {
+    const { count, exec } = await start();
+    await expect(exec(`echo ${apiKey}`)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(count("run")).toBe(0);
+  });
+});
+
+describe("files", () => {
+  async function start() {
+    const fixture = setup();
+    const { id } = await fixture.adapter.create(request);
+    return { ...fixture, id };
+  }
+
+  it("reports a full disk and refuses paths outside the workspace", async () => {
+    const { adapter, count, id, state } = await start();
+    state.intercept = (call, next) => {
+      if (call.method === "write") throw new NotEnoughSpaceError("test disk full");
+      return next();
+    };
+    await expect(adapter.upload!(id, "test.txt", bytes("test"))).rejects.toMatchObject({
+      code: "TRANSFER_FAILED", providerCode: "507",
+    });
+    await expect(adapter.upload!(id, "../test.txt", bytes("test"))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+    expect(count("write")).toBe(1);
+  });
+
+  it("never stores the key in a file", async () => {
+    const { adapter, files, id } = await start();
+    await expect(adapter.upload!(id, "test.txt", bytes(`value=${apiKey}`))).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+    expect(files.size).toBe(0);
+  });
+
+  it.each(["success", "rejection", "unread"] as const)("unlocks the caller's upload reader after %s", async (outcome) => {
+    const { adapter, id, state } = await start();
+    if (outcome === "unread") state.intercept = (call, next) => {
+      if (call.method === "write") throw new NotEnoughSpaceError("test disk full");
+      return next();
+    };
+    const source = bytes(outcome === "rejection" ? apiKey : "test upload");
+    const write = adapter.upload!(id, "test.txt", source);
+    if (outcome === "success") await write;
+    else await expect(write).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+    expect(source.locked).toBe(false);
+  });
+
+  it("reports an unsupported archive template before creating a stage", async () => {
+    const { adapter, calls, id, state } = await start();
+    state.run = async (command) => {
+      if (command.includes("find /dev/null")) throw new CommandExitError({ exitCode: 78, stdout: "", stderr: "" });
+      return { exitCode: 0 };
+    };
+    await expect(adapter.archiveDownload!(id, "app")).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    expect(calls.filter(({ method }) => method === "run")).toHaveLength(1);
+    expect(calls.some(({ method }) => method === "read")).toBe(false);
+  });
+
+  it("publishes an uploaded folder from a private stage and removes the stage", async () => {
+    const { adapter, calls, files, id } = await start();
+    await adapter.archiveUpload!(id, "app/source", bytes("test archive"));
+    const [path] = files.keys();
+    expect(path).toMatch(/^\.runfn-transfer-[0-9a-f-]+\/content\.tar$/);
+    const lines = calls.filter(({ method }) => method === "run").map(({ args }) => String(args[0]));
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain("'app/source'");
+    expect(lines[2]).toBe(`'rm' '-rf' '--' '${path.split("/")[0]}'`);
+  });
+
+  it("removes the stage after a failed or finished folder download", async () => {
+    const { adapter, count, id, state } = await start();
+    const archive = await adapter.archiveDownload!(id, "app");
+    expect(count("run")).toBe(2);
+    await new Response(archive).text();
+    expect(count("run")).toBe(3);
+    state.run = async (line: string) => {
+      if (line.includes("tar --format")) throw new CommandExitError({ exitCode: 1, stdout: "", stderr: "" });
+      return { exitCode: 0 };
+    };
+    await expect(adapter.archiveDownload!(id, "missing")).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+    expect(count("run")).toBe(6);
+  });
+
+  it.runIf(process.platform === "linux")("applies byte and entry limits before reading an archive from the guest", async () => {
+    const { adapter, count, id, state } = await start();
+    const root = await mkdtemp(join(tmpdir(), "runfn-guest-archive-"));
+    try {
+      await mkdir(join(root, "app"));
+      await writeFile(join(root, "app", "file with spaces.txt"), "test");
+      state.run = async (command: string) => {
+        const { status } = spawnSync("/bin/sh", ["-c", command], { cwd: root, timeout: 2_000 });
+        return { exitCode: status ?? 1 };
+      };
+      for (const limits of [{ maxEntries: 0 }, { maxBytes: 3 }, { maxFileBytes: 3 }]) {
+        await expect(adapter.archiveDownload!(id, "app", limits)).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+      }
+      expect(count("read")).toBe(0);
+      const stream = await adapter.archiveDownload!(id, "app", { maxEntries: 1, maxBytes: 4 });
+      await new Response(stream).arrayBuffer();
+      expect(count("read")).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a folder copy the caller aborted", async () => {
+    const { adapter, id } = await start();
+    await expect(adapter.archiveUpload!(id, "app", bytes("test archive"), { signal: AbortSignal.abort() }))
+      .rejects.toMatchObject({ code: "ABORTED" });
+  });
+});

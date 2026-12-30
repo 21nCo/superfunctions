@@ -1,0 +1,126 @@
+import { RunFnError, type RunFnAdapter } from "@runfn/core";
+import type { E2BSandbox } from "../sdk.js";
+
+export const LIFE = 5 * 60_000;
+const LABEL = "runfnLive";
+
+export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
+  const operations = new Set<string>();
+  const names = new Set<string>();
+  const ambiguousSnapshots = new Set<string>();
+  let queue = Promise.resolve();
+  let closing = false;
+  let refused: unknown;
+
+  function serial<T>(action: () => Promise<T>) {
+    const result = queue.then(action);
+    queue = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async function ownedMachines() {
+    // Adapter.list hides expired machines. Cleanup needs the provider's listing.
+    const pages = sdk.list({ query: { metadata: { [LABEL]: run } } });
+    const ids = new Set<string>();
+    const cursors = new Set<string>();
+    while (pages.hasNext) {
+      for (const item of await pages.nextItems()) {
+        if (item.metadata[LABEL] === run) ids.add(item.sandboxId);
+      }
+      const cursor = pages.nextToken;
+      if (cursor && cursors.has(cursor)) throw new RunFnError("PROVIDER_UNAVAILABLE");
+      if (cursor) cursors.add(cursor);
+    }
+    return ids;
+  }
+
+  async function snapshotIds(name: string) {
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
+    do {
+      const page = await real.listSnapshots!({ prefix: name, cursor });
+      for (const item of page.items) if (item.name === name) ids.add(item.id);
+      cursor = page.nextCursor;
+      if (cursor && cursors.has(cursor)) throw new RunFnError("PROVIDER_UNAVAILABLE");
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return ids;
+  }
+
+  async function stop(id: string) {
+    const info = await sdk.getInfo(id);
+    if (info?.sandboxId === id && info.metadata[LABEL] === run) await real.stop(id);
+  }
+
+  const adapter: RunFnAdapter = {
+    ...real,
+    get secrets() { return real.secrets; },
+    create: (options, signal) => serial(async () => {
+      if (closing) throw new RunFnError("ABORTED");
+      if (refused) throw refused;
+      if (options.maxLifeMs > LIFE) throw new RunFnError("INVALID_INPUT");
+      // Keep a slot even if we cannot tell whether this operation allocated.
+      if (!operations.has(options.idempotencyKey) && operations.size >= 2) throw new RunFnError("UNSUPPORTED");
+      operations.add(options.idempotencyKey);
+      try {
+        return await real.create({ ...options, metadata: { ...options.metadata, [LABEL]: run } }, signal);
+      } catch (error) {
+        if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") refused = error;
+        throw error;
+      }
+    }),
+    stop: (id) => serial(() => stop(id)),
+    createSnapshot: (id, options) => serial(async () => {
+      if (closing) throw new RunFnError("ABORTED");
+      if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) || !(await ownedMachines()).has(id) ||
+          names.has(options.name) || (await snapshotIds(options.name)).size) throw new RunFnError("INVALID_INPUT");
+      names.add(options.name);
+      try {
+        return await real.createSnapshot!(id, options);
+      } catch (error) {
+        if (error instanceof RunFnError && error.code === "RESULT_UNKNOWN") ambiguousSnapshots.add(options.name);
+        throw error;
+      }
+    }),
+    deleteSnapshot: (id) => serial(async () => {
+      for (const name of names) {
+        const matches = await snapshotIds(name);
+        if (matches.size === 1 && matches.has(id)) {
+          await real.deleteSnapshot!(id);
+          ambiguousSnapshots.delete(name);
+          return;
+        }
+      }
+    }),
+  };
+  Object.defineProperty(adapter, "secrets", { enumerable: false });
+  return {
+    adapter,
+    refusal: () => refused,
+    async cleanup() {
+      closing = true;
+      await queue;
+      const failures: unknown[] = [];
+      for (const id of await ownedMachines()) {
+        await stop(id).catch((error: unknown) => failures.push(error));
+      }
+      for (const name of names) {
+        try {
+          const matches = await snapshotIds(name);
+          if (matches.size > 1 || (!matches.size && ambiguousSnapshots.has(name))) {
+            throw new RunFnError("RESULT_UNKNOWN");
+          }
+          for (const id of matches) await real.deleteSnapshot!(id);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if ((await ownedMachines()).size) failures.push(new RunFnError("STOP_FAILED"));
+      for (const name of names) {
+        if ((await snapshotIds(name)).size) failures.push(new RunFnError("RESULT_UNKNOWN"));
+      }
+      if (failures.length) throw new AggregateError(failures, "E2B live test cleanup could not be confirmed.");
+    },
+  };
+}

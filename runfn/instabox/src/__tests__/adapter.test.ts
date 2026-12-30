@@ -1,0 +1,628 @@
+import { runAdapterSuite } from "@runfn/core/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { instabox } from "../index.js";
+import {
+  apiKey, apiOrigin, createId, deleteId, errorBody, exit, failure, frame, home, lifeLabels, lifeMs,
+  machineId, operation, request, setup, sse,
+} from "./fixture.js";
+
+const machinePath = "/v1/machines/" + machineId;
+const execPath = machinePath + "/exec";
+const filesPath = machinePath + "/files";
+const flush = new TextEncoder();
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe("Instabox lifecycle", () => {
+  it("keeps the operation reference on an unfamiliar server error", async () => {
+    const { client, calls } = setup((call, next) =>
+      call.init.method === "POST" ? failure(502, "test_unfamiliar") : next());
+    await expect(client.machines.create({
+      provider: "instabox", operationId: "test-create-operation", maxLifeMs: 120_000, leaseMs: 120_000,
+    })).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", operationId: "test-create-operation", mayHaveRun: true,
+      providerCode: "test_unfamiliar", requestId: "test-request",
+    });
+    expect(calls.map(({ headers }) => headers.get("Idempotency-Key"))).toEqual([
+      "test-create-operation", "test-create-operation",
+    ]);
+  });
+
+  it.each([
+    ["one fixed deadline", { maxLifeMs: 60_000, leaseMs: 60_000 }],
+    ["a renewable lease", { maxLifeMs: 300_000, leaseMs: 60_000 }],
+  ])("satisfies the core suite with %s", async (_, lifetime) => {
+    const { adapter, calls } = setup();
+    const suite = await runAdapterSuite(adapter, lifetime);
+    expect(suite.failed).toEqual([]);
+    expect(suite.passed).toEqual([
+      "create", "idempotent create", "list by metadata", "attach", "exec", "file round trip", "stop",
+    ]);
+    expect(suite.skipped ?? []).toEqual(lifetime.leaseMs === lifetime.maxLifeMs
+      ? ["renew: lease already reaches the hard deadline"] : []);
+    expect(calls.every(({ url, headers, init }) =>
+      url.origin === apiOrigin && headers.get("X-API-Key") === apiKey &&
+      !headers.has("Authorization") && init.redirect === "manual")).toBe(true);
+    expect(calls.some(({ url }) => url.searchParams.get("cursor") === "test-next-page")).toBe(true);
+  });
+
+  it("sends a deterministic idempotency key, labels, the rounded shorter deadline, and Vault off", async () => {
+    const { adapter, calls } = setup();
+    const result = await adapter.create({
+      ...request, maxLifeMs: 120_000, leaseMs: 60_999, template: "test-template", metadata: { team: "test:ops" },
+    });
+    const post = calls[0];
+    expect(post.headers.get("Idempotency-Key")).toBe(request.idempotencyKey);
+    expect(JSON.parse(String(post.init.body))).toEqual({
+      templateId: "test-template", metadata: { team: "test:ops", ...lifeLabels(120_000, 60_999) },
+      deleteAfterSeconds: 60, vault: false,
+    });
+    expect(result).toMatchObject({ id: machineId, leaseMs: 60_999 });
+    expect(result.metadata).toEqual({ team: "test:ops" });
+    const before = calls.length;
+    expect(await adapter.list({ team: "test:ops" })).toEqual([result]);
+    expect(calls.slice(before).map(({ url }) => url.searchParams.getAll("metadata"))).toEqual([
+      ["team:test:ops"], ["team:test:ops"],
+    ]);
+  });
+
+  it.each([{ leaseMs: 59_999 }, { maxLifeMs: 86_400_001 }, { maxLifeMs: 59_999 }])(
+    "refuses a lifetime outside the native bounds (%o)",
+    async (limits) => {
+      const { adapter, fetch } = setup();
+      await expect(adapter.create({ ...request, ...limits })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts the exact highest native deadline", async () => {
+    const { adapter, calls } = setup();
+    await adapter.create({ ...request, maxLifeMs: 86_400_000, leaseMs: 86_400_000 });
+    expect(JSON.parse(String(calls[0].init.body)).deleteAfterSeconds).toBe(86_400);
+  });
+
+  it("lowers the life limit and sends the chosen size", async () => {
+    const { adapter, client, calls, fetch } = setup(undefined, {
+      maxLifeMs: 3_600_000, size: { vcpus: 2, memMiB: 4096 },
+    });
+    expect(adapter.limits.maxLifeMs).toBe(3_600_000);
+    await expect(client.machines.create({ provider: "instabox", maxLifeMs: 3_600_001 }))
+      .rejects.toMatchObject({ code: "UNSUPPORTED" });
+    await expect(adapter.create({ ...request, maxLifeMs: 3_600_001 })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    expect(fetch).not.toHaveBeenCalled();
+    await adapter.create({ ...request, maxLifeMs: 3_600_000 });
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ vcpus: 2, memMiB: 4096, vault: false });
+  });
+
+  it.each([
+    { maxLifeMs: 59_999 }, { maxLifeMs: 86_400_001 }, { size: { vcpus: 0, memMiB: 4096 } },
+    { apiOrigin: "http://instabox.example.test" }, { apiKey: "" },
+  ])("refuses the option %o", (option) => {
+    expect(() => instabox({ apiKey, ...option })).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+  });
+
+  it("refuses a caller's label that would replace its own", async () => {
+    const { adapter, fetch } = setup();
+    await expect(adapter.create({ ...request, metadata: lifeLabels(120_000) })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("accepts server timestamps read a moment apart", async () => {
+    const { adapter } = setup(async (call, next) => {
+      const response = await next();
+      if (call.method !== "GET" || call.url.pathname !== machinePath || !response.ok) return response;
+      const machine = await response.json();
+      return Response.json({ ...machine, deleteAt: new Date(Date.parse(machine.deleteAt) + 400).toISOString() });
+    });
+    await expect(adapter.create(request)).resolves.toMatchObject({ id: machineId });
+  });
+
+  it.each(["absent deadline", "late deadline", "vault enabled"])("cleans up a create with %s", async (violation) => {
+    const { adapter, calls } = setup(async (call, next) => {
+      const response = await next();
+      if (call.method !== "GET" || call.url.pathname !== machinePath || !response.ok) return response;
+      const machine = await response.json();
+      switch (violation) {
+        case "absent deadline": delete machine.deleteAt; break;
+        case "late deadline": machine.deleteAt = new Date(Date.parse(machine.deleteAt) + 2_000).toISOString(); break;
+        case "vault enabled": machine.vault = true; break;
+      }
+      return Response.json(machine);
+    });
+    await expect(adapter.create(request)).rejects.toMatchObject({
+      code: violation === "vault enabled" ? "UNSUPPORTED" : "PROVIDER_UNAVAILABLE",
+    });
+    expect(calls.map(({ method, url }) => method + " " + url.pathname)).toEqual([
+      "POST /v1/machines", "GET /v1/operations/" + createId, "GET " + machinePath,
+      "DELETE " + machinePath, "GET /v1/operations/" + deleteId, "GET " + machinePath,
+    ]);
+  });
+
+  it("uses the same create body and key when core reconciles one lost create response", async () => {
+    let lost = false;
+    const { client, create, calls } = setup(async (call, next) => {
+      const response = await next();
+      if (call.method === "POST" && !lost) {
+        lost = true;
+        throw new Error(apiKey);
+      }
+      return response;
+    });
+    const machine = await create();
+    const posts = calls.filter(({ method }) => method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[0].headers.get("Idempotency-Key")).toBe(posts[1].headers.get("Idempotency-Key"));
+    expect(posts[0].init.body).toBe(posts[1].init.body);
+    await client.machines.stop(machine);
+  });
+
+  it("passes the create signal and cleans up a machine observed after abort", async () => {
+    const controller = new AbortController();
+    const { client, calls } = setup(async (call, next) => {
+      const response = await next();
+      if (call.method === "GET" && call.url.pathname === machinePath && response.ok) controller.abort();
+      return response;
+    });
+    await expect(client.machines.create({ provider: "instabox", maxLifeMs: lifeMs, signal: controller.signal }))
+      .rejects.toMatchObject({ code: "ABORTED" });
+    expect(calls[0].init.signal?.aborted).toBe(true);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  });
+
+  it("waits for delete completion, then verifies absence using the raw machine ID", async () => {
+    const { adapter, calls } = setup();
+    await adapter.create(request);
+    const before = calls.length;
+    await adapter.stop(machineId);
+    const deletes = calls.slice(before);
+    expect(deletes.map(({ method, url }) => method + " " + url.pathname)).toEqual([
+      "DELETE " + machinePath, "GET /v1/operations/" + deleteId, "GET " + machinePath,
+    ]);
+    expect(deletes[0].headers.get("X-Confirm-Delete")).toBe(machineId);
+    expect(deletes[0].headers.get("Idempotency-Key")).toMatch(/^[\x21-\x7e]{1,200}$/);
+    await expect(adapter.stop(machineId)).resolves.toBeUndefined();
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it("reports STOP_FAILED if a completed delete leaves the machine present", async () => {
+    const { adapter, calls } = setup((call, next) => call.method === "DELETE"
+      ? Response.json(operation("delete", "succeeded"), { status: 202 }) : next());
+    await adapter.create(request);
+    await expect(adapter.stop(machineId)).rejects.toMatchObject({ code: "STOP_FAILED" });
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  });
+});
+
+describe("Instabox stop and leftovers", () => {
+  it("waits out an operation that is still running before it deletes", async () => {
+    let refused = false;
+    const { adapter, calls } = setup((call, next) => {
+      if (call.method !== "DELETE" || refused) return next();
+      refused = true;
+      return failure(409, "operation_conflict", 1);
+    });
+    await adapter.create(request);
+    await expect(adapter.stop(machineId)).resolves.toBeUndefined();
+    const keys = calls.filter(({ method }) => method === "DELETE").map(({ headers }) => headers.get("Idempotency-Key"));
+    expect(new Set(keys).size).toBe(2);
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it("reports a refused delete without repeating it", async () => {
+    const { client, create, calls } = setup((call, next) => call.method === "DELETE"
+      ? failure(403, "missing_scope") : next());
+    const machine = await create();
+    await expect(client.machines.stop(machine)).rejects.toMatchObject({
+      code: "STOP_FAILED", providerCode: "missing_scope", machine: { provider: "instabox", id: machineId },
+    });
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  });
+
+  it("deletes a machine that a failed create left behind", async () => {
+    const { adapter, create } = setup((call, next) => call.url.pathname.endsWith("/" + createId)
+      ? Response.json(operation("create", "failed", errorBody("internal"))) : next());
+    await expect(create()).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE", providerCode: "internal" });
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it("lists a machine in a failed state, and leaves out a deleting one", async () => {
+    let state = "error";
+    const { adapter } = setup(async (call, next) => {
+      const response = await next();
+      if (call.url.pathname !== "/v1/machines" || call.method !== "GET") return response;
+      const page = await response.json();
+      return Response.json({ ...page, machines: page.machines.map((machine: object) => ({ ...machine, state })) });
+    });
+    await adapter.create({ ...request, metadata: { team: "test" } });
+    expect(await adapter.list({ team: "test" })).toMatchObject([{ id: machineId }]);
+    state = "deleting";
+    expect(await adapter.list({ team: "test" })).toEqual([]);
+  });
+});
+
+describe("Instabox lease renewal", () => {
+  const start = Date.parse("2030-01-01T00:00:00.000Z");
+  const seconds = (count: number) => start + count * 1_000;
+  const lease = { ...request, maxLifeMs: 180_000, leaseMs: 60_000 };
+
+  function leased(...args: Parameters<typeof setup>) {
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    const context = setup(...args);
+    return { ...context, patches: () => context.calls.filter(({ method }) => method === "PATCH") };
+  }
+
+  it("moves the delete time and keeps the first life limit", async () => {
+    const { adapter, patches } = leased();
+    await expect(adapter.create(lease)).resolves.toMatchObject({
+      expiresAt: seconds(180), leaseMs: 60_000, leaseExpiresAt: seconds(60),
+    });
+    vi.setSystemTime(seconds(20));
+    await expect(adapter.renew!(machineId, seconds(80))).resolves.toBe(seconds(80));
+    expect(patches()[0].headers.get("X-Confirm-Delete")).toBe(machineId);
+    expect(JSON.parse(String(patches()[0].init.body))).toEqual({ deleteAfterSeconds: 60 });
+
+    // Less than two renewals are left, so this one takes the rest except the reserve.
+    vi.setSystemTime(seconds(60));
+    await expect(adapter.renew!(machineId, seconds(120))).resolves.toBe(seconds(170));
+    vi.setSystemTime(seconds(100));
+    await expect(adapter.renew!(machineId, seconds(160))).resolves.toBe(seconds(170));
+    expect(patches()).toHaveLength(2);
+    await expect(adapter.get(machineId)).resolves.toMatchObject({
+      expiresAt: seconds(180), leaseExpiresAt: seconds(170), metadata: {},
+    });
+  });
+
+  it.each([60_000, 61_500, 90_000, 120_000])("never passes the life limit with slow renewals of a %i ms lease", async (leaseMs) => {
+    const { adapter, patches } = leased((call, next) => {
+      if (call.method === "PATCH") vi.setSystemTime(Date.now() + 4_900);
+      return next();
+    });
+    let { leaseExpiresAt } = await adapter.create({ ...lease, leaseMs });
+    for (let now = start + leaseMs / 3; now < leaseExpiresAt!; now = Math.max(now, Date.now()) + leaseMs / 3) {
+      vi.setSystemTime(Math.floor(now));
+      leaseExpiresAt = await adapter.renew!(machineId, Math.min(Math.floor(now) + leaseMs, seconds(180)));
+      expect(leaseExpiresAt).toBeLessThanOrEqual(seconds(180));
+    }
+    expect(patches().length).toBeGreaterThan(0);
+    expect(leaseExpiresAt).toBeGreaterThan(seconds(160));
+  });
+
+  it("reads the machine back when the renewal's answer is lost", async () => {
+    const { adapter, patches } = leased(async (call, next) => {
+      const response = await next();
+      if (call.method === "PATCH") throw new Error(apiKey);
+      return response;
+    });
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    await expect(adapter.renew!(machineId, seconds(80))).resolves.toBe(seconds(80));
+    expect(patches()).toHaveLength(1);
+  });
+
+  it("stops a machine whose delete time passed the life limit", async () => {
+    const { adapter, calls } = leased(async (call, next) => {
+      const response = await next();
+      return call.method === "PATCH"
+        ? Response.json({ ...await response.json(), deleteAt: new Date(seconds(182)).toISOString() }) : response;
+    });
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    await expect(adapter.renew!(machineId, seconds(80))).rejects.toMatchObject({ code: "MACHINE_LOST" });
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it("returns a refused renewal without repeating it", async () => {
+    const { adapter, patches } = leased((call, next) => call.method === "PATCH"
+      ? failure(429, "rate_limited", 5) : next());
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(20));
+    await expect(adapter.renew!(machineId, seconds(80))).rejects.toMatchObject({ code: "PROVIDER_BUSY", retryAfterMs: 5_000 });
+    expect(patches()).toHaveLength(1);
+  });
+
+  it("does not stop a renewed machine when its create is replayed", async () => {
+    const { adapter, calls } = leased();
+    await adapter.create(lease);
+    vi.setSystemTime(seconds(50));
+    await adapter.renew!(machineId, seconds(110));
+    await expect(adapter.create(lease)).resolves.toMatchObject({ id: machineId, expiresAt: seconds(180) });
+    expect(calls.some(({ method }) => method === "DELETE")).toBe(false);
+  });
+
+  it("refuses to renew a machine without a lease, or an unknown one", async () => {
+    const { adapter, patches } = leased();
+    await expect(adapter.renew!(machineId, seconds(60))).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await adapter.create(request);
+    await expect(adapter.renew!(machineId, seconds(80))).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    expect(patches()).toHaveLength(0);
+  });
+});
+
+describe("Instabox failures and auth", () => {
+  it.each([
+    [503, "no_capacity", "PROVIDER_BUSY", 60],
+    [429, "rate_limited", "PROVIDER_BUSY", 17],
+    [429, "quota_exceeded", "PROVIDER_BUSY", 2],
+    [409, "machine_cooldown", "PROVIDER_BUSY", 42],
+    [402, "spend_limit_reached", "PROVIDER_BUSY", undefined],
+    [402, "credit_exhausted", "PROVIDER_BUSY", undefined],
+    [403, "spec_not_allowed", "UNSUPPORTED", undefined],
+    [401, "invalid_key", "AUTH_FAILED", undefined],
+    [403, "missing_scope", "AUTH_FAILED", undefined],
+    [404, "not_found", "NOT_FOUND", undefined],
+  ] as const)("maps HTTP %s %s without retrying a mutation", async (status, providerCode, code, delay) => {
+    const { create, fetch } = setup(() => failure(status, providerCode, delay));
+    await expect(create()).rejects.toMatchObject({
+      code, providerCode, requestId: "test-request", ...(delay !== undefined && { retryAfterMs: delay * 1_000 }),
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps the error inside a failed create operation", async () => {
+    // A create that got no host has its machine deleted with the failure.
+    const { create, calls } = setup((call, next) => call.url.pathname.endsWith("/" + createId)
+      ? Response.json(operation("create", "failed", errorBody("no_capacity", 60)))
+      : call.url.pathname === machinePath ? failure(404, "not_found") : next());
+    await expect(create()).rejects.toMatchObject({
+      code: "PROVIDER_BUSY", providerCode: "no_capacity", retryAfterMs: 60_000,
+    });
+    expect(calls.map(({ method }) => method)).toEqual(["POST", "GET", "DELETE"]);
+  });
+
+  it.each(["operation poll", "machine read"])("resumes an acknowledged create after quota blocks its %s", async (phase) => {
+    let blocked = true;
+    const quotaPath = phase === "operation poll" ? "/v1/operations/" + createId : machinePath;
+    const { client, calls } = setup((call, next) => blocked && call.url.pathname === quotaPath
+      ? failure(429, "quota_exceeded", 10) : next());
+    const input = { provider: "instabox", operationId: "test-quota", maxLifeMs: lifeMs };
+    await expect(client.machines.create(input)).rejects.toMatchObject({
+      code: "RESULT_UNKNOWN", providerCode: "quota_exceeded", retryAfterMs: 10_000, mayHaveRun: true,
+      operationId: input.operationId,
+    });
+    expect(calls.filter(({ url }) => url.pathname === quotaPath)).toHaveLength(2);
+    expect(calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+    blocked = false;
+    await expect(client.machines.create(input)).resolves.toMatchObject({ id: machineId });
+    expect(calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+  });
+
+  it("decodes Retry-After when the error body omits the wait", async () => {
+    const { create } = setup(() => Response.json({ error: errorBody("rate_limited") },
+      { status: 429, headers: { "Retry-After": "13" } }));
+    await expect(create()).rejects.toMatchObject({ code: "PROVIDER_BUSY", retryAfterMs: 13_000 });
+  });
+
+  it("discards credential-bearing diagnostic fields and raw error text", async () => {
+    const { adapter, create } = setup(() => Response.json({
+      error: { ...errorBody("invalid_key"), message: "rejected " + apiKey, requestId: apiKey, hint: apiKey },
+    }, { status: 401 }));
+    const error = await create().catch((reason: Error) => reason);
+    expect(error).toMatchObject({ code: "AUTH_FAILED", providerCode: "invalid_key" });
+    expect(String(error) + JSON.stringify(error) + JSON.stringify(adapter)).not.toContain(apiKey);
+  });
+
+  it("rejects credential-bearing metadata in a machine response", async () => {
+    const { adapter } = setup(async (call, next) => {
+      const response = await next();
+      if (!response.ok || call.url.pathname !== machinePath || call.method !== "GET") return response;
+      return Response.json({ ...await response.json(), metadata: { label: apiKey } });
+    });
+    await expect(adapter.create(request)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    await expect(adapter.get(machineId)).resolves.toBeNull();
+  });
+
+  it.each([apiOrigin, "https://elsewhere.example.test"])("never follows a redirect to %s", async (origin) => {
+    const { create, calls } = setup(() => Response.redirect(origin + "/redirect", 307));
+    await expect(create()).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url.origin).toBe(apiOrigin);
+    expect(calls[0].init.redirect).toBe("manual");
+    expect([...calls[0].headers.keys()].sort()).toEqual(["content-type", "idempotency-key", "x-api-key"]);
+    expect(calls[0].url.href + String(calls[0].init.body)).not.toContain(apiKey);
+  });
+});
+
+describe("Instabox streaming exec", () => {
+  it("streams UTF-8 stdout and stderr ahead of exit and preserves argv, cwd, env and the exact cap", async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const { create, calls } = setup((call, next) => call.url.pathname === execPath
+      ? sse(new ReadableStream({ start(controller) { stream = controller; } })) : next());
+    const machine = await create();
+    const argv = ["printf", "%s", "with spaces", "$literal", "'", "", "-flag", "\n"];
+    const onStart = vi.fn();
+    const stdout = vi.fn();
+    const stderr = vi.fn(() => stream.enqueue(flush.encode(exit(3))));
+    const result = machine.exec(argv, { cwd: "nested dir", env: { EXAMPLE: "a'$\n" }, timeoutMs: 600_000,
+      onStart, onStdout: stdout, onStderr: stderr });
+    await vi.waitFor(() => expect(stream).toBeDefined());
+    const bytes = flush.encode(": ping\r\n\r\n" + frame("stdout", { data: "café" }) + frame("stderr", { data: "warning" }));
+    for (const byte of bytes) stream.enqueue(Uint8Array.of(byte));
+    await expect(result).resolves.toMatchObject({ reason: "exited", stdout: "café", stderr: "warning", exitCode: 3 });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(stdout).toHaveBeenCalledWith("café");
+    const call = calls.find(({ url }) => url.pathname === execPath)!;
+    expect(call.headers.get("Accept")).toBe("text/event-stream");
+    expect(JSON.parse(String(call.init.body))).toEqual({
+      argv, cwd: home + "/nested dir", envs: { EXAMPLE: "a'$\n" }, timeoutSeconds: 600,
+    });
+    const previous = calls.length;
+    await expect(machine.exec(argv, { timeoutMs: 600_001 })).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    expect(calls).toHaveLength(previous);
+  });
+
+  it("keeps native HOME when cwd is omitted and refuses the key in execution inputs", async () => {
+    const { create, calls } = setup();
+    const machine = await create();
+    await machine.exec("printf '%s' example", { timeoutMs: 1_001 });
+    const exec = calls.at(-1)!;
+    expect(JSON.parse(String(exec.init.body))).toEqual({
+      argv: ["sh", "-c", "printf '%s' example"], timeoutSeconds: 2,
+    });
+    await expect(machine.exec(["printf", apiKey], { timeoutMs: 5_000 })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(machine.exec(["env"], { timeoutMs: 5_000, env: { KEY: apiKey } }))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(calls.at(-1)).toBe(exec);
+  });
+
+  it("does not report an exit for a command that the service timed out", async () => {
+    const { create } = setup((call, next) => call.url.pathname === execPath
+      ? sse(frame("exit", { stdout: "", stderr: "", truncated: false, timedOut: true, exitCode: 124 })) : next());
+    const machine = await create();
+    await expect(machine.exec(["printf"], { timeoutMs: 5_000 })).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+  });
+
+  it.each(["eof", "stream error", "SSE error"])("reports RESULT_UNKNOWN on %s after output, without replay", async (end) => {
+    const { create, calls } = setup((call, next) => call.url.pathname !== execPath ? next() : sse(new ReadableStream({
+      start(controller) {
+        controller.enqueue(flush.encode(frame("stdout", { data: "started." })));
+        if (end === "eof") controller.close();
+        if (end === "SSE error") {
+          controller.enqueue(flush.encode(frame("error", { error: errorBody("host_unavailable") })));
+          controller.close();
+        }
+      },
+      pull(controller) { if (end === "stream error") controller.error(new Error(apiKey)); },
+    })));
+    const machine = await create();
+    const seen = vi.fn();
+    await expect(machine.exec(["printf"], { timeoutMs: 5_000, onStdout: seen }))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(seen).toHaveBeenCalledWith("started.");
+    expect(calls.filter(({ url }) => url.pathname === execPath)).toHaveLength(1);
+  });
+
+  it("redacts a key split across both SSE events and HTTP chunks", async () => {
+    const frames = frame("stdout", { data: "before " + apiKey.slice(0, 4) }) +
+      frame("stdout", { data: apiKey.slice(4) + " after" }) + exit();
+    const { create } = setup((call, next) => call.url.pathname === execPath ? sse(new ReadableStream({
+      start(controller) {
+        for (const ch of frames) controller.enqueue(flush.encode(ch));
+        controller.close();
+      },
+    })) : next());
+    const machine = await create();
+    const chunks: string[] = [];
+    await expect(machine.exec(["printf"], { timeoutMs: 5_000, onStdout: (text) => chunks.push(text) }))
+      .resolves.toMatchObject({ stdout: "before [redacted] after", stderr: "" });
+    expect(chunks.join("")).toBe("before [redacted] after");
+  });
+
+  it.each(["partial line", "multiple data lines"])("cancels an oversized event with %s", async (shape) => {
+    const cancel = vi.fn();
+    const payload = "a".repeat(1024 * 1024);
+    const chunk = flush.encode(shape === "partial line" ? payload : `data: ${payload}\n`);
+    const { create } = setup((call, next) => call.url.pathname === execPath ? sse(new ReadableStream({
+      start(controller) {
+        controller.enqueue(flush.encode("event: stdout\n"));
+        for (let i = 0; i < 9; i++) controller.enqueue(chunk);
+      },
+      cancel,
+    })) : next());
+    const machine = await create();
+    const onStdout = vi.fn();
+    await expect(machine.exec(["printf"], { timeoutMs: 5_000, onStdout }))
+      .rejects.toMatchObject({ code: "RESULT_UNKNOWN", mayHaveRun: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onStdout).not.toHaveBeenCalled();
+  });
+
+  it("cancels the response on abort and uses core's verified machine-stop fallback", async () => {
+    const signal = new AbortController();
+    const cancel = vi.fn();
+    const { create, calls } = setup((call, next) => call.url.pathname === execPath ? sse(new ReadableStream({
+      start(controller) { controller.enqueue(flush.encode(frame("stdout", { data: "running" }))); },
+      cancel,
+    })) : next());
+    const machine = await create();
+    await expect(machine.exec(["sleep", "10"], { timeoutMs: 10_000, signal: signal.signal, onStdout: () => signal.abort() }))
+      .resolves.toMatchObject({ reason: "aborted", exitCode: null });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  });
+});
+
+describe("Instabox files", () => {
+  it.each([false, true])("refuses an upload with the registered value (split=%s)", async (split) => {
+    const { create } = setup();
+    const machine = await create();
+    const parts = split ? [apiKey.slice(0, 5), apiKey.slice(5)] : [apiKey];
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const part of parts) controller.enqueue(flush.encode(part));
+        controller.close();
+      },
+    });
+    await expect(machine.files.write("settings", source)).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+  });
+
+  it("round-trips binary data via same-origin routes at the matching absolute workspace path", async () => {
+    const { create, calls } = setup();
+    const machine = await create();
+    const bytes = Uint8Array.of(0, 1, 0xff);
+    const path = "new folder/café.dat";
+    await machine.files.write(path, bytes);
+    const roundTrip = new Uint8Array(await new Response(await machine.files.read(path)).arrayBuffer());
+    expect(roundTrip).toEqual(bytes);
+    const put = calls.find(({ method }) => method === "PUT")!;
+    expect(put.url.origin).toBe(apiOrigin);
+    expect(put.url.searchParams.get("path")).toBe(home + "/" + path);
+    expect(put.url.searchParams.get("parents")).toBe("true");
+    expect(put.init).toMatchObject({ duplex: "half" });
+    const before = calls.length;
+    await expect(machine.files.read("../outside")).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+    expect(calls).toHaveLength(before);
+  });
+
+  it("refuses a known dangling symlink before issuing a PUT", async () => {
+    const { create, calls } = setup((call, next) => call.url.pathname === filesPath
+      ? Response.json({
+        path: home, type: "dir", size: 0, mode: "drwxr-xr-x", modTime: new Date().toISOString(),
+        entries: [{ name: "link", target: "/outside", type: "symlink", size: 8,
+          mode: "lrwxrwxrwx", modTime: new Date().toISOString() }],
+      }) : next());
+    const machine = await create();
+    await expect(machine.files.write("link", Uint8Array.of(1))).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+    expect(calls.some(({ method }) => method === "PUT")).toBe(false);
+  });
+
+  it("withholds download bytes resolved outside the workspace", async () => {
+    const { create } = setup((call, next) => call.url.pathname === filesPath + "/content"
+      ? new Response("outside", { headers: { "X-Instabox-File-Path": "%2Foutside" } }) : next());
+    const machine = await create();
+    await expect(machine.files.read("link")).rejects.toMatchObject({ code: "PATH_OUTSIDE" });
+  });
+
+  it("does not follow a signed file redirect or retry a quota-rejected upload", async () => {
+    const { create, calls } = setup((call, next) => {
+      if (call.method === "PUT") return failure(429, "quota_exceeded", 1);
+      if (call.url.pathname === filesPath + "/content") {
+        const redirect = new URL("https://elsewhere.example.test/upload");
+        redirect.searchParams.set("token", "test-upload-token");
+        return Response.redirect(redirect, 307);
+      }
+      return next();
+    });
+    const machine = await create();
+    await expect(machine.files.write("file", Uint8Array.of(1)))
+      .rejects.toMatchObject({ code: "PROVIDER_BUSY", retryAfterMs: 1_000 });
+    await expect(machine.files.read("file")).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(calls.filter(({ method }) => method === "PUT")).toHaveLength(1);
+    expect(calls.some(({ url }) => url.origin !== apiOrigin || url.searchParams.has("token"))).toBe(false);
+  });
+
+  it("reports a file the machine's user cannot write as a failed transfer", async () => {
+    const { create } = setup((call, next) => call.method === "PUT" ? failure(403, "permission_denied") : next());
+    const machine = await create();
+    await expect(machine.files.write("file", Uint8Array.of(1)))
+      .rejects.toMatchObject({ code: "TRANSFER_FAILED", providerCode: "permission_denied" });
+  });
+
+  it("reports an interrupted transfer without forwarding the transport error", async () => {
+    const { create } = setup((call, next) => call.method === "PUT" ? Promise.reject(new Error(apiKey)) : next());
+    const machine = await create();
+    const error = await machine.files.write("file", Uint8Array.of(1)).catch((reason: Error) => reason);
+    expect(error).toMatchObject({ code: "TRANSFER_FAILED" });
+    expect(String(error) + JSON.stringify(error)).not.toContain(apiKey);
+  });
+});

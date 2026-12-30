@@ -1,0 +1,64 @@
+# @runfn/e2b
+
+RunFn adapter for E2B sandboxes on Node.js 22.19 or later.
+
+```ts
+import { runfn } from "@runfn/core";
+import { e2b } from "@runfn/e2b";
+
+const run = runfn({ providers: [e2b({ apiKey })] });
+await run.machines.use(
+  { provider: "e2b", template: "base", maxLifeMs: 10 * 60_000 },
+  async (machine) => {
+    await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+  },
+);
+```
+
+## Options
+
+- `apiKey` is required. The adapter never reads it from the environment and sends it only to the E2B API, never to a sandbox.
+- `domain` selects another E2B domain. The default is `e2b.app`. The adapter refuses to start while `E2B_SANDBOX_URL` is set, because the SDK would send sandbox tokens to that address.
+- `plan` is `"pro"` (24 hours, the default) or `"hobby"` (1 hour). It sets `limits.maxLifeMs`.
+
+## Size
+
+The template sets the CPU, memory and disk of a sandbox. RunFn has no size option. Without a template the adapter uses E2B's `base`.
+
+## Lifetime
+
+Every sandbox starts with the lease as its E2B timeout, the action "kill" and auto-resume off. E2B takes a duration, not a time, so the adapter rounds down and keeps a small reserve for the request itself. A sandbox can therefore end a few seconds before `maxLifeMs`.
+
+RunFn stops an E2B sandbox when a renewal remains unverified so the sandbox cannot run longer than requested.
+
+A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available.
+
+## Commands and files
+
+Commands run in a login Bash shell. Relative paths belong to the home directory of the template's user. When the output stream breaks, the result is `RESULT_UNKNOWN`: E2B can reconnect to a process but does not say which output was missed. The adapter then asks E2B to kill the process and never runs the command again. E2B's kill covers the process it started. Children that detach can run until the machine ends.
+
+Output is text. E2B replaces bytes that are not valid UTF-8.
+
+`copyIn` and `copyOut` need `/bin/sh`, GNU `realpath`, `mv` and `tar` in the template. `copyOut` also needs GNU `find` and an `awk` that handles NUL-separated records. The target of `copyIn` must not exist.
+
+## Snapshots
+
+Snapshots hold files and memory. They outlive the machine and cost storage until you delete them. A name must not contain `/` or `:`. Creating a snapshot with an existing name replaces what that name points to, so use a new name each time.
+
+## Pause and resume
+
+E2B keeps a paused sandbox for at least one hour, and applies the same retention after a resumed run ends. To stay within the original deadline:
+
+- pausing or resuming needs at least 67 minutes before the deadline, otherwise it is `UNSUPPORTED`;
+- a paused machine is deleted about six minutes before the deadline;
+- after a resume, renewals stop 65 minutes before the deadline.
+
+The `"hobby"` plan has no pause, because its whole life is one hour.
+
+## Ports
+
+Sandboxes are created without public traffic. A port address needs the sandbox's own traffic token in the `e2b-traffic-access-token` header. E2B returns that token only when a sandbox is created or resumed, so an adapter that attached to a running machine cannot give a port address. A request for a public address is `UNSUPPORTED`.
+
+## Live test
+
+`src/__tests__/live.test.ts` is skipped unless `RUNFN_E2B_LIVE=1` is set. Set `RUNFN_E2B_KEY_FILE` to a file containing the dedicated test key. The test creates at most two sandboxes at a time, each with a five-minute limit.

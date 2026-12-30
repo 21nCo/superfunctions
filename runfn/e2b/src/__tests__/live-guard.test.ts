@@ -1,0 +1,56 @@
+import { RunFnError } from "@runfn/core";
+import { expect, it, vi } from "vitest";
+import { guardLiveE2B, LIFE } from "./live-guard.js";
+import { HOUR, setup } from "./fixture.js";
+
+const run = "test-run";
+const request = (idempotencyKey: string, maxLifeMs = LIFE) => ({ idempotencyKey, maxLifeMs });
+
+it("admits only two overlapping starts, bounds their timers, and cleans up only labelled machines", async () => {
+  const { adapter: real, sdk, add, boxes, count, calls } = setup();
+  const unrelated = add("base", { runfnLive: "other-run" }, HOUR);
+  const live = guardLiveE2B(real, sdk, run);
+  await expect(live.adapter.create(request("too-long", LIFE + 1))).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  const starts = await Promise.allSettled(["first", "second", "third"].map(key => live.adapter.create(request(key))));
+  expect(starts.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled", "rejected"]);
+  expect(count("create")).toBe(2);
+  for (const { args } of calls.filter(({ method }) => method === "create")) {
+    expect(args[1]).toMatchObject({ metadata: { runfnLive: run }, lifecycle: { onTimeout: "kill" } });
+    expect((args[1] as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(LIFE);
+  }
+  await live.adapter.stop(unrelated.id);
+  await live.cleanup();
+  expect([...boxes.keys()]).toEqual([unrelated.id]);
+  expect(calls.at(-1)?.method).toBe("list");
+});
+
+it("does not start a queued machine after the first refusal", async () => {
+  const { adapter: real, sdk } = setup();
+  const create = vi.fn().mockRejectedValue(new RunFnError("PROVIDER_BUSY"));
+  const live = guardLiveE2B({ ...real, secrets: real.secrets, create }, sdk, run);
+  const results = await Promise.allSettled(["first", "second"].map(key => live.adapter.create(request(key))));
+  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it("recovers an unacknowledged snapshot by exact name and confirms deletion", async () => {
+  const { adapter: real, sdk, snapshots, calls, state } = setup();
+  const live = guardLiveE2B(real, sdk, run);
+  const machine = await live.adapter.create(request("snapshot-source"));
+  const name = "runfn-suite-" + "00000000-0000-4000-8000-000000000001";
+  const neighbour = { snapshotId: "test-unrelated-snapshot", names: [name + "-unrelated"] };
+  snapshots.push(neighbour);
+  state.intercept = ({ method }, next) => {
+    const result = next();
+    if (method === "createSnapshot") throw new TypeError("test connection lost");
+    return result;
+  };
+  await expect(live.adapter.createSnapshot!(machine.id, { name })).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+  expect(snapshots).toHaveLength(2);
+  await live.adapter.deleteSnapshot!(neighbour.snapshotId);
+  await live.cleanup();
+  expect(snapshots).toEqual([neighbour]);
+  const deletes = calls.filter(({ method }) => method === "deleteSnapshot");
+  expect(deletes.map(({ args }) => args[0])).toEqual([`test-team/${name}:default`]);
+  expect(calls.at(-1)?.method).toBe("listSnapshots");
+});

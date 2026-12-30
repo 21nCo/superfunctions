@@ -1,0 +1,32 @@
+# @runfn/instabox
+
+RunFn adapter for Instabox on Node.js 20.19 or later.
+
+```ts
+import { runfn } from "@runfn/core";
+import { instabox } from "@runfn/instabox";
+
+const run = runfn({ providers: [instabox({ apiKey })] });
+await run.machines.use(
+  { provider: "instabox", maxLifeMs: 120_000, leaseMs: 120_000 },
+  async (machine) => {
+    await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+  },
+);
+```
+
+Use an API key with `machines:read`, `machines:write`, and `machines:delete`. The adapter sends it to `https://api.instabox.sh` by default. `apiOrigin` accepts an alternate HTTPS origin and `fetch` can supply a fixture transport. Every create disables the legacy Vault.
+
+`size: { vcpus, memMiB }` picks one of the sizes your plan offers. Without it a machine gets the account's default size. `maxLifeMs` lowers the longest life this adapter accepts, for example to one hour.
+
+Instabox accepts a delete timer of 60 to 86,400 seconds, so a lease is at least one minute and a life at most 24 hours. The lease is the timer. RunFn renews it by moving the timer, which needs the `machines:delete` right. The life limit counts from the machine's creation time on the server and is kept in two labels, `runfn.maxLifeMs` and `runfn.leaseMs`, which leaves 30 labels for you.
+
+**The life limit is not exact with renewals.** Instabox has no absolute delete time: it counts a new timer from the moment it handles the request. The adapter never asks for more than what is left until the limit, keeps ten seconds in reserve, reads the machine back when an answer is lost, and deletes the machine if the server reports a timer past the limit. One gap stays: a renewal that the service handles only after the adapter gave up and read the machine back can end the machine later than the limit, and it costs money until then. With the reserve, a machine can also end about ten seconds early. Set `leaseMs` equal to `maxLifeMs` for one fixed timer without renewals. Instabox starts the deletion within about a second of the timer, once no other operation is running on the machine.
+
+Instabox suspends a machine after 30 idle minutes and wakes it for the next command or file request. The free plan also limits how long a machine runs at a stretch.
+
+A create refused for capacity, quota, rate or spending gives `PROVIDER_BUSY`. `providerCode` names the reason, such as `spend_limit_reached`, and `retryAfterMs` is set only when Instabox names a wait. The adapter does not repeat a refused create.
+
+Commands use the sandbox's default working directory unless the caller sets `cwd`. Relative working directories and file paths resolve under `/data/home`. File downloads check the resolved path before returning bytes. Uploads check the parent directory and reject visible symlinks, but the API follows links and offers no atomic no-follow upload. Keep the destination path stable during uploads.
+
+Exec streams output for up to 600,000 ms and requires a terminal exit event. When cancellation leaves the exit unconfirmed, RunFn verifies the sandbox's deletion.
