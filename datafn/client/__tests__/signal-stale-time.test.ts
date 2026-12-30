@@ -4,6 +4,7 @@
  * local write may have changed it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getJoinStoreKey } from "@datafn/core";
 import { createDatafnClient, type DatafnClientConfig, type DatafnNativeSyncController } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { EventBus } from "../src/events/bus.js";
@@ -16,6 +17,11 @@ const schema = {
     { from: "note", to: "tag", type: "many-many" as const, relation: "tags", inverse: "notes" },
     { from: "folder", to: "tag", type: "one-many" as const, relation: "tags", inverse: "folder" },
   ],
+};
+/** `note` is always read from the server, so its reads can be counted next to a local copy. */
+const remoteNoteSchema = {
+  ...schema,
+  resources: schema.resources.map((resource) => ({ ...resource, isRemoteOnly: resource.name === "note" })),
 };
 const clients: Array<{ destroy(): Promise<void> }> = [];
 let queried: string[] = [];
@@ -283,8 +289,21 @@ describe("local writes while no one subscribes", () => {
   it.each([
     ["a silent write", (c: any) => c.mutate({ resource: "note", version: 1, ...insert({ silent: true }) })],
     ["a transaction", (c: any) => c.transact({ steps: [{ mutation: { resource: "note", version: 1, ...insert() } }] })],
+    ["clear()", (c: any) => c.clear()],
+    ["importData()", (c: any) => c.importData({
+      version: 1,
+      exportedAt: "2027-01-10T00:00:00.000Z",
+      schema: [{ name: "other", version: 1 }],
+      resources: { other: [{ id: "other:a", label: "a" }] },
+    })],
+    ["a key-value merge", (c: any) => c.kv.merge("example-key", { a: 1 })],
+    ["discarding held edits", (c: any) => c.sync.resolveHeldEdits("discard")],
   ])("%s counts from the moment it is called", async (_name, write) => {
-    const client = createClient();
+    const client = createClient({
+      schema: remoteNoteSchema,
+      storage: new MemoryStorageAdapter(),
+      sync: { remote: "http://example.com", offlinability: true },
+    });
     const list = client.table("note").signal({ sort: ["label"] }, fresh);
     await visit(list);
     const writing = write(client);
@@ -511,10 +530,7 @@ describe("local writes while no one subscribes", () => {
   });
 });
 
-it("re-reads through the native outbox drain when a queued push returns early", async () => {
-  let finishDrain!: () => void;
-  const drain = new Promise<void>((resolve) => { finishDrain = resolve; });
-  const schedulePush = vi.fn(async () => {}).mockReturnValueOnce(drain);
+function createNativeClient(schedulePush: () => Promise<void>): any {
   const noOp = async () => {};
   const syncController: DatafnNativeSyncController = {
     __datafnNativeBacked: true,
@@ -539,14 +555,8 @@ it("re-reads through the native outbox drain when a queued push returns early", 
     schedulePush,
     onEvent: () => () => {},
   };
-  const client = createClient({
-    schema: {
-      ...schema,
-      resources: schema.resources.map((resource) => ({
-        ...resource,
-        isRemoteOnly: resource.name === "note",
-      })),
-    },
+  return createClient({
+    schema: remoteNoteSchema,
     storage: Object.assign(new MemoryStorageAdapter(), { __datafnNativeBacked: true }),
     sync: {
       owner: "native",
@@ -556,6 +566,22 @@ it("re-reads through the native outbox drain when a queued push returns early", 
       native: { syncController, remoteMode: "datafn-server", expectedSchemaHash: "test-schema" },
     },
   });
+}
+
+it("a native push counts from the moment it is called", async () => {
+  const client = createNativeClient(async () => {});
+  const list = client.table("note").signal({}, fresh);
+  await visit(list);
+  const sending = client.sync.schedulePush();
+  expect((await comeBack(list)).requests).toBe(1);
+  await sending;
+});
+
+it("re-reads through the native outbox drain when a queued push returns early", async () => {
+  let finishDrain!: () => void;
+  const drain = new Promise<void>((resolve) => { finishDrain = resolve; });
+  const schedulePush = vi.fn(async () => {}).mockReturnValueOnce(drain);
+  const client = createNativeClient(schedulePush);
   const list = client.table("note").signal({}, fresh);
   await visit(list);
 
@@ -613,6 +639,56 @@ it("invalidates freshness before the outbox push hook finishes", async () => {
     finishHook();
     await settle();
   }
+});
+
+it.each([
+  ["after the repair", false],
+  ["while the repair reads the server, and after it", true],
+])("shows the server's row after a held edit is discarded to a reader who returns %s", async (_name, returnsEarly) => {
+  const storage = new MemoryStorageAdapter();
+  for (const { name } of schema.resources) {
+    await storage.setHydrationState(name, "hydrating");
+    await storage.setHydrationState(name, "ready");
+  }
+  await storage.upsertRecord("note", { id: "note:a", label: "a" });
+  await storage.upsertRecord("tag", { id: "tag:a", label: "local" });
+  const store = getJoinStoreKey("note", "tags", "tag");
+  const edge = { from: "note:a", to: "tag:a" };
+  await storage.upsertJoinRow(store, edge);
+  await storage.changelogAppend({
+    clientId: "test-client",
+    mutationId: "test-held-edit",
+    timestampMs: Date.now() - 13 * 60 * 60_000,
+    mutation: { resource: "tag", version: 1, operation: "merge", id: "tag:a", record: { label: "local" } },
+  });
+  const rows: Record<string, unknown[]> = {
+    note: [{ id: "note:a", label: "a" }], tag: [{ id: "tag:a", label: "server" }], folder: [],
+  };
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const clone = vi.spyOn(DefaultHttpTransport.prototype, "clone").mockImplementation(async ({ tables: [table] }: any) => {
+    await held;
+    return {
+      ok: true,
+      result: { ok: true, completePage: true, data: { [table]: rows[table] }, joins: { [store]: [edge] }, cursors: { [table]: "1" }, next: {} },
+    } as any;
+  });
+  const client = createClient({ storage, sync: { remote: "http://example.com", offlinability: true } });
+  const list = client.table("note").relation("tags").signal("note:a", {}, fresh);
+  try {
+    await visit(list);
+    expect(list.get()).toMatchObject([{ id: "tag:a", label: "local" }]);
+    expect(await client.sync.resolveHeldEdits("discard")).toBe(1);
+    await settle();
+    expect(clone).toHaveBeenCalled();
+    if (returnsEarly) await comeBack(list);
+  } finally {
+    answer();
+  }
+  await settle();
+  expect(await storage.getRecord("tag", "tag:a")).toMatchObject({ label: "server" });
+  await comeBack(list);
+  expect(list.get()).toMatchObject([{ id: "tag:a", label: "server" }]);
 });
 
 it("refreshes a subscribed query after a pull with an empty record bucket", async () => {
