@@ -318,6 +318,7 @@ it("masks a credential at every length limit that cuts it", () => {
 
 it.each([
   ["a line break", "Missing options:\n--password \nthen press return"],
+  ["a tab and a line break", "Missing:\n--password \t\nRun help"],
   ["a line break and another option", "Missing options:\n--password \r\n--user \nRun help"],
 ])("keeps the text when %s follows an option without a value on its own line", (_name, log) => {
   for (const levels of [1, 2]) {
