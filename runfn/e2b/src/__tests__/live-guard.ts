@@ -54,7 +54,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
 
   async function stop(id: string) {
     const info = await sdk.getInfo(id);
-    if (info?.sandboxId === id && info.metadata[LABEL] === run) await real.stop(id);
+    if (info?.sandboxId !== id || info.metadata[LABEL] !== run) return false;
+    await real.stop(id);
+    return true;
   }
 
   const adapter: RunFnAdapter = {
@@ -76,7 +78,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         throw error;
       }
     }),
-    stop: (id) => serial(() => stop(id)),
+    stop: (id) => serial(async () => { await stop(id); }),
     createSnapshot: (id, options) => serial(async () => {
       if (closing) throw new RunFnError("ABORTED");
       if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) || (!createdIds.has(id) && !(await ownedMachines()).has(id)) ||
@@ -128,7 +130,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       const stopped = new Set<string>();
       async function stopOnce(id: string) {
         if (stopped.has(id)) return;
-        await stop(id);
+        if (!(await stop(id))) return;
         stopped.add(id);
       }
       const ids = new Set(createdIds);

@@ -56,6 +56,18 @@ it("stops a machine only visible in the first cleanup poll", async () => {
   expect(boxes.has(machine.id)).toBe(false);
 });
 
+it("retries a listed machine after the first lookup misses it", async () => {
+  let lists = 0;
+  const { adapter, sdk, add, boxes } = setup({ intercept: ({ method }, next) => {
+    const result = next();
+    return method === "list" && ++lists === 3 ? [] : result;
+  } });
+  const machine = add("base", { runfnLive: run }, HOUR);
+  vi.spyOn(sdk, "getInfo").mockResolvedValueOnce(null);
+  await guardLiveE2B(adapter, sdk, run).cleanup();
+  expect(boxes.has(machine.id)).toBe(false);
+});
+
 it("reports only a validated RunFn error for a cleanup failure", async () => {
   const { adapter, sdk, state } = setup();
   const clean = new RunFnError("PROVIDER_BUSY");
