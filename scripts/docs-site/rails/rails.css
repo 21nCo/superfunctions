@@ -243,18 +243,8 @@ body {
   text-underline-offset: 3px;
 }
 .rails-brand-mark {
-  display: grid;
-  place-items: center;
   width: 24px;
   height: 24px;
-  /* The Superfunctions mark, as on the product sites. */
-  border-radius: 5px;
-  background: #196346;
-  color: #ffffff;
-  font-size: 19px;
-  line-height: 1;
-  font-style: italic;
-  font-family: Georgia, "Times New Roman", serif;
 }
 .rails-brand-family {
   color: var(--faint);
