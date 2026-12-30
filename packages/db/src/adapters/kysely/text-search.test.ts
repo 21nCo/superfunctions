@@ -1,10 +1,10 @@
 import { PGlite } from '@electric-sql/pglite';
 import Database from 'better-sqlite3';
 import {
-  DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresDialect, SqliteDialect, sql,
-  type RawBuilder,
+  DummyDriver, expressionBuilder, ExpressionWrapper, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler,
+  PostgresDialect, SqliteDialect, sql, ValueNode, type RawBuilder,
 } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Adapter, WhereClause } from '../../adapter/types.js';
 import { pgliteAsPool } from '../../testing/pglite-pool.mjs';
 import { executeDeleteReturning } from './delete-returning.js';
@@ -34,7 +34,7 @@ const literalSearches = ([
   { operator: 'ends_with' as const, value: `mid ${text}`, id },
 ]);
 
-const openPostgres = () => new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(new PGlite()) }) });
+const openPostgres = (pg = new PGlite()) => new Kysely<any>({ dialect: new PostgresDialect({ pool: pgliteAsPool(pg) }) });
 
 async function createItems(db: Kysely<any>) {
   await sql`CREATE TABLE items (id TEXT PRIMARY KEY, label TEXT)`.execute(db);
@@ -87,6 +87,85 @@ describe.each([
   });
 });
 
+describe('Kysely text search on PostgreSQL bytea columns', () => {
+  let db: Kysely<any>;
+  let adapter: Adapter;
+
+  beforeAll(async () => {
+    // node-postgres sends a string for a bytea parameter as text. PGlite's own bytea serializer (type 17) refuses one.
+    db = openPostgres(new PGlite({ serializers: { 17: (value: string) => value } }));
+    await sql`CREATE TABLE files (id TEXT PRIMARY KEY, body BYTEA)`.execute(db);
+    adapter = kyselyAdapter({ db, dialect: 'postgres', schema: { file: 'files' } });
+  }, 30_000);
+  beforeEach(async () => {
+    await db.deleteFrom('files').execute();
+    await sql`INSERT INTO files VALUES ('match', 'head! mid é tail'), ('other', 'A 50% tai')`.execute(db);
+  });
+  afterAll(() => db?.destroy());
+
+  const bodySearches = [['contains', ' mid é'], ['starts_with', 'head!'], ['ends_with', 'tail']] as const;
+
+  it.each(bodySearches)('%s finds rows by their bytes', async (operator, value) => {
+    const found = await adapter.findMany({ model: 'file', where: search(operator, value, 'body'), select: ['id'] });
+    expect(found).toEqual([{ id: 'match' }]);
+  });
+
+  it.each(bodySearches)('%s selects rows for a delete that returns them', async (operator, value) => {
+    const deleted = await adapter.transaction((trx) => trx.deleteManyReturning!<{ id: string }>(
+      { model: 'file', where: search(operator, value, 'body') }), isolation);
+    expect(deleted.map(({ id }) => id)).toEqual(['match']);
+  });
+
+  // PostgreSQL would read \101 in a bytea parameter as the letter A.
+  it.each(['50%', '_', '\\101'])('refuses %s instead of finding other rows', async (value) => {
+    await expect(adapter.findMany({ model: 'file', where: search('contains', value, 'body') }))
+      .rejects.toMatchObject({ code: '42883' });
+  });
+});
+
+describe('Kysely text search on SQLite', () => {
+  let database: Database.Database;
+  let adapter: Adapter;
+  let queries: Array<{ sql: string; parameters: readonly unknown[] }>;
+
+  beforeEach(() => {
+    database = new Database(':memory:');
+    queries = [];
+    const db = new Kysely<any>({
+      dialect: new SqliteDialect({ database }),
+      log: ({ query }) => { queries.push({ sql: query.sql, parameters: query.parameters }); },
+    });
+    adapter = kyselyAdapter({ db, dialect: 'sqlite', schema: { item: 'items' } });
+  });
+  afterEach(() => { database.close(); });
+
+  it.each(['contains', 'starts_with', 'ends_with'] as const)('%s calls a replaced two-argument like', async (operator) => {
+    // LIKE that ignores case in every language; SQLite's own does so for ASCII only.
+    database.function('like', { deterministic: true }, (pattern, value) => {
+      const source = String(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
+      return new RegExp(`^${source}$`, 'isu').test(String(value)) ? 1 : 0;
+    });
+    database.exec("CREATE TABLE items (id TEXT, label TEXT); INSERT INTO items VALUES ('word', 'ÄPFEL!'), ('percent', '5%'), ('digits', '55')");
+    expect(await adapter.findMany({ model: 'item', where: search(operator, 'äpfel!'), select: ['id'] })).toEqual([{ id: 'word' }]);
+    expect(await adapter.findMany({ model: 'item', where: search(operator, '5%'), select: ['id'] })).toEqual([{ id: 'percent' }]);
+  });
+
+  it('finds long text whose characters need no escape', async () => {
+    const label = '!'.repeat(30_000);
+    database.exec('CREATE TABLE items (id TEXT, label TEXT)');
+    database.prepare('INSERT INTO items VALUES (?, ?)').run('long', label);
+    expect(await adapter.count({ model: 'item', where: search('contains', label) })).toBe(1);
+  });
+
+  it('uses the index of a trigram full-text table', async () => {
+    database.exec("CREATE VIRTUAL TABLE items USING fts5(label, tokenize = 'trigram'); INSERT INTO items VALUES ('one mid'), ('two')");
+    expect(await adapter.findMany({ model: 'item', where: search('contains', 'mid') })).toEqual([{ label: 'one mid' }]);
+    const plan = database.prepare(`EXPLAIN QUERY PLAN ${queries[0].sql}`).all(...queries[0].parameters);
+    // FTS5 names the constraint it took from LIKE on column 0. A full scan ends with "INDEX 0:".
+    expect(plan).toMatchObject([{ detail: expect.stringMatching(/VIRTUAL TABLE INDEX 0:L0$/) }]);
+  });
+});
+
 it.each([
   ['contains', '%50!%!_!!!\\%'],
   ['starts_with', '50!%!_!!!\\%'],
@@ -127,13 +206,22 @@ describe('Kysely deletes that return rows found by text search', () => {
     expect(await remaining()).toEqual(allIds.filter((other) => other !== id));
   });
 
+  // References like the adapter's own, so that only the named part differs from an accepted predicate.
+  const { ref, val } = expressionBuilder<any, any>();
+  const literal = new ExpressionWrapper(ValueNode.createImmediate('%'));
+
+  it('accepts a plain column and a bound value', async () => {
+    const query = db.deleteFrom('items').where(sql<boolean>`${ref('label')} LIKE ${val('!%%')} ESCAPE '!'`).returningAll();
+    expect(await executeDeleteReturning(db, 'items', query, [])).toEqual([{ id: 'percent', label: labels.percent }]);
+  });
+
   it.each<[string, RawBuilder<boolean>]>([
-    ['another escape character', sql`${sql.ref('label')} LIKE ${'%'} ESCAPE '#'`],
-    ['another operator', sql`${sql.ref('label')} NOT LIKE ${'%'} ESCAPE '!'`],
-    ['an expression instead of a column', sql`${sql`lower(label)`} LIKE ${'%'} ESCAPE '!'`],
-    ['a column of another table', sql`${sql.ref('other.label')} LIKE ${'%'} ESCAPE '!'`],
-    ['a literal instead of a bound value', sql`${sql.ref('label')} LIKE ${sql.lit('%')} ESCAPE '!'`],
-    ['a column instead of a bound value', sql`${sql.ref('label')} LIKE ${sql.ref('id')} ESCAPE '!'`],
+    ['another escape character', sql`${ref('label')} LIKE ${val('%')} ESCAPE '#'`],
+    ['another operator', sql`${ref('label')} NOT LIKE ${val('%')} ESCAPE '!'`],
+    ['an expression instead of a column', sql`${sql`lower(label)`} LIKE ${val('%')} ESCAPE '!'`],
+    ['a column of another table', sql`${ref('other.label')} LIKE ${val('%')} ESCAPE '!'`],
+    ['a literal instead of a bound value', sql`${ref('label')} LIKE ${literal} ESCAPE '!'`],
+    ['a column instead of a bound value', sql`${ref('label')} LIKE ${ref('id')} ESCAPE '!'`],
   ])('refuses %s', async (_name, predicate) => {
     const query = db.deleteFrom('items').where(predicate).returningAll();
     await expect(executeDeleteReturning(db, 'items', query, [])).rejects.toThrow(/cannot verify the predicate/);
