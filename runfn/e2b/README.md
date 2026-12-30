@@ -68,3 +68,31 @@ Sandboxes are created without public traffic. A port address needs the sandbox's
 ## Live test
 
 `src/__tests__/live.test.ts` is skipped unless `RUNFN_E2B_LIVE=1` is set. Set `RUNFN_E2B_KEY_FILE` to a file containing the dedicated test key. The test creates at most two sandboxes at a time, each with a five-minute limit.
+
+## Manual live checks (RUN-14)
+
+From the repository root, install from the lockfile and build the manual entry point:
+
+```sh
+npm ci --ignore-scripts --workspace @runfn/core --workspace @runfn/e2b --include-workspace-root=false
+npm run build --workspace @runfn/core
+npm exec --no -- tsc -p runfn/e2b/tsconfig.live.json
+export RUNFN_E2B_KEY_FILE=/path/to/dedicated-e2b-key-file
+node runfn/e2b/build/live/scripts/live.js
+```
+
+The default command runs the checks below in order, with a clear skip for pause on the Hobby setting. Repeat `--only POINT` to select several checks. For all five on an existing Pro or Enterprise account, pass `--plan pro`.
+
+| Point | Arguments | Expected run |
+| --- | --- | --- |
+| Kill the caller during a command | `--only killed-caller` | One sandbox, about 30 seconds |
+| Renew up to the hard deadline | `--only renewals` | One sandbox, about two minutes |
+| Round-trip a 50 MiB folder | `--only transfer` | One sandbox, up to 75 seconds of transfer time |
+| Check for the key in output, errors and the guest environment | `--only key` | One sandbox, usually a few seconds |
+| Pause and resume | `--only pause --plan pro` | One sandbox, five-minute lease, 70-minute hard end. Stopped after verification. |
+
+Expect five starts on Pro or four on Hobby, with one sandbox at a time and roughly 3–6 minutes of wall time. The script refuses more than eight starts, stops on provider failure, and checks each run label for zero machines and zero snapshots before continuing. A refused pause permission skips that last point after cleanup. Ctrl-C and SIGTERM run the same cleanup. The account must already have the necessary plan and a spending-limited key.
+
+At the published base template rate of $0.00003025 per second, typical compute is around one cent. Reserving the entire hard lifetime of all five sandboxes gives a conservative estimate of under $0.15, excluding the existing plan subscription. The script reports elapsed time and its estimate for the points actually started. [E2B pricing](https://e2b.dev/pricing)
+
+RUN-16 (Instabox) can reuse the sequential point runner pattern, caller/parent handshake, deadline polling, and captured-output checks. Its provider listing and ownership rules, credential and Vault probes, and process-stop check will use Instabox-specific operations.

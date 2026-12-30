@@ -3,11 +3,17 @@ import { RunFnError, type RunFnAdapter } from "@runfn/core";
 import type { E2BSandbox } from "../sdk.js";
 
 export const LIFE = 5 * 60_000;
-const LABEL = "runfnLive";
+const MAX_LIFE = 75 * 60_000;
+export const LIVE_LABEL = "runfnLive";
+const READBACK_MS = 10_000;
 
-export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
+export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, maxLifeMs = LIFE) {
+  if (!Number.isSafeInteger(maxLifeMs) || maxLifeMs <= 0 || maxLifeMs > MAX_LIFE) {
+    throw new RunFnError("INVALID_INPUT");
+  }
   const operations = new Set<string>();
   const createdIds = new Set<string>();
+  const pendingMachines = new Set<string>();
   const names = new Set<string>();
   const ambiguousSnapshots = new Set<string>();
   const acknowledgedSnapshots = new Map<string, string>();
@@ -24,12 +30,12 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
 
   async function ownedMachines() {
     // Adapter.list hides expired machines. Cleanup needs the provider's listing.
-    const pages = sdk.list({ query: { metadata: { [LABEL]: run } } });
+    const pages = sdk.list({ query: { metadata: { [LIVE_LABEL]: run } } });
     const ids = new Set<string>();
     const cursors = new Set<string>();
     while (pages.hasNext) {
       for (const item of await pages.nextItems()) {
-        if (item.metadata[LABEL] === run) ids.add(item.sandboxId);
+        if (item.metadata[LIVE_LABEL] === run) ids.add(item.sandboxId);
       }
       const cursor = pages.nextToken;
       if (cursor && cursors.has(cursor)) throw new RunFnError("PROVIDER_UNAVAILABLE");
@@ -54,7 +60,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
 
   async function stop(id: string) {
     const info = await sdk.getInfo(id);
-    if (info?.sandboxId !== id || info.metadata[LABEL] !== run) return false;
+    if (info?.sandboxId !== id || info.metadata[LIVE_LABEL] !== run) return false;
     await real.stop(id);
     return true;
   }
@@ -65,12 +71,12 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
     create: (options, signal) => serial(async () => {
       if (closing) throw new RunFnError("ABORTED");
       if (refused) throw refused;
-      if (options.maxLifeMs > LIFE) throw new RunFnError("INVALID_INPUT");
+      if (options.maxLifeMs > maxLifeMs) throw new RunFnError("INVALID_INPUT");
       // Keep a slot even if we cannot tell whether this operation allocated.
       if (!operations.has(options.idempotencyKey) && operations.size >= 2) throw new RunFnError("UNSUPPORTED");
       operations.add(options.idempotencyKey);
       try {
-        const machine = await real.create({ ...options, metadata: { ...options.metadata, [LABEL]: run } }, signal);
+        const machine = await real.create({ ...options, metadata: { ...options.metadata, [LIVE_LABEL]: run } }, signal);
         createdIds.add(machine.id);
         return machine;
       } catch (error) {
@@ -114,8 +120,11 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
   Object.defineProperty(adapter, "secrets", { enumerable: false });
   return {
     adapter,
+    ownedMachines,
+    rememberMachine: (id: string) => { createdIds.add(id); },
+    pendingMachines: () => [...pendingMachines],
     refusal: () => refused,
-    async cleanup() {
+    async cleanup({ verifyRun = false, watchForLateStart = false } = {}) {
       closing = true;
       await queue;
       const failures: RunFnError[] = [];
@@ -134,8 +143,12 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         stopped.add(id);
       }
       const ids = new Set(createdIds);
+      for (const id of ids) pendingMachines.add(id);
       await record(async () => {
-        for (const id of await ownedMachines()) ids.add(id);
+        for (const id of await ownedMachines()) {
+          ids.add(id);
+          pendingMachines.add(id);
+        }
       });
       for (const id of ids) await record(() => stopOnce(id));
       for (const name of names) {
@@ -159,12 +172,27 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       await record(async () => {
         let waiting = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<false>(resolve => { timer = setTimeout(resolve, 10_000, false); });
+        const observeUntil = Date.now() + (watchForLateStart ? READBACK_MS - 1_000 : 0);
+        const timeout = new Promise<false>(resolve => { timer = setTimeout(resolve, READBACK_MS, false); });
         async function waitForEmptyList() {
           while (waiting) {
             const listed = await ownedMachines();
             if (!waiting) return false;
-            if (!listed.size) return true;
+            for (const id of listed) {
+              ids.add(id);
+              pendingMachines.add(id);
+            }
+            if (verifyRun) {
+              const unlisted = [...ids].filter(id => !listed.has(id));
+              const details = await Promise.all(unlisted.map(id => sdk.getInfo(id)));
+              if (!waiting) return false;
+              for (const [index, info] of details.entries()) {
+                if (info) listed.add(unlisted[index]);
+              }
+            }
+            pendingMachines.clear();
+            for (const id of listed) pendingMachines.add(id);
+            if (!listed.size && Date.now() >= observeUntil) return true;
             await Promise.all([...listed].map(stopOnce));
             if (waiting) await new Promise(resolve => setTimeout(resolve, 250));
           }
@@ -179,6 +207,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");
         if (deletedSnapshots.has(name)) acknowledgedSnapshots.delete(name);
+      });
+      if (verifyRun && !names.has(`runfn-suite-${run}`)) await record(async () => {
+        if ((await snapshotIds(`runfn-suite-${run}`)).size) throw new RunFnError("RESULT_UNKNOWN");
       });
       if (failures.length) {
         const ids = [...acknowledgedSnapshots.values()];
