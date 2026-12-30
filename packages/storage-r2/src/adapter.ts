@@ -182,9 +182,34 @@ interface XmlElement {
   unreadable: boolean;
 }
 
-/** True when `raw` holds a reference `decodeXml` leaves as it is, or bytes that were not UTF-8. */
+// Every character XML 1.0 does not allow, written out or as a reference.
+const XML_FORBIDDEN = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+const XML_REFERENCE = /&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g;
+
+/**
+ * True when written-out characters (text or CDATA) have no single reading: XML
+ * forbids one, a carriage return stands for a line feed, or U+FFFD may replace
+ * bytes that were not UTF-8. A name that really holds U+FFFD is not told apart
+ * from that and stays unconfirmed; only `&#xFFFD;` is certain.
+ */
+function hasUnclearCharacter(characters: string): boolean {
+  return XML_FORBIDDEN.test(characters) || /[\r\uFFFD]/.test(characters);
+}
+
+/** True when text outside CDATA has no single reading. Stricter than `decodeXml`, which also takes `&#X41;`. */
 function isUnreadable(raw: string): boolean {
-  return raw.includes('\uFFFD') || (raw.match(/&[^;&]*;?/g) ?? []).some((reference) => decodeXml(reference) === reference);
+  const withoutReferences = raw.replace(XML_REFERENCE, (reference) => {
+    const character = decodeXml(reference);
+    return character === reference || XML_FORBIDDEN.test(character) ? reference : '';
+  });
+  return withoutReferences.includes('&') || raw.includes(']]>') || hasUnclearCharacter(raw);
+}
+
+/** True when XML does not allow this comment, processing instruction or DOCTYPE inside an element. */
+function isMisplacedSection(start: string, content: string): boolean {
+  if (XML_FORBIDDEN.test(content)) return true;
+  if (start === '<!--') return content.includes('--') || content.endsWith('-');
+  return start !== '<?' || !/^(?!xml(?:\s|$))[a-z_:][\w.:-]*(?:\s|$)/i.test(content);
 }
 
 interface S3Document {
@@ -244,10 +269,9 @@ function readS3Document(xml: string): S3Document {
       const [start, end] = section;
       const endAt = xml.indexOf(end, at + start.length);
       if (endAt < 0) return -1;
-      if (start === XML_CDATA) {
-        const text = xml.slice(at + start.length, endAt);
-        addText(text, text.includes('\uFFFD'));
-      }
+      const content = xml.slice(at + start.length, endAt);
+      if (start === XML_CDATA) addText(content, hasUnclearCharacter(content));
+      else addText('', isMisplacedSection(start, content));
       return endAt + end.length;
     }
     XML_CLOSE_TAG.lastIndex = XML_OPEN_TAG.lastIndex = at;

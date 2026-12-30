@@ -88,7 +88,7 @@ const storageKey = 'test-object&AMP;key';
 const escapedKey = 'test-object&amp;AMP;key';
 
 /** Deletes a file whose object delete R2 answers with a 404 and `fields`, and returns the objects still recorded. */
-async function recordedAfterDelete(fields: string) {
+async function recordedAfterDelete(fields: string, key = storageKey) {
   const database = memoryAdapter();
   const storage = createR2StorageAdapter({
     accountId: 'test-account', bucket: 'test-bucket', accessKeyId: 'test-access-key', secretAccessKey: 'test-secret-key',
@@ -98,7 +98,7 @@ async function recordedAfterDelete(fields: string) {
   });
   const { files } = createFileFn({ database, storage, policies: [DOCS_POLICY] }).services;
   const { file } = await files.importObject({
-    storageKey, principalId: 'test-owner', policy: DOCS_POLICY.name, fileName: 'test.txt', mimeType: 'text/plain', size: 10,
+    storageKey: key, tenantId: null, principalId: 'test-owner', policy: DOCS_POLICY.name, fileName: 'test.txt', mimeType: 'text/plain', size: 10,
   });
   await files.deleteFile(file.fileId, { principalId: 'test-owner' });
   const records = await database.findMany<{ storageKey: string }>({ model: 'fileArtifacts', namespace: 'filefn' });
@@ -119,5 +119,18 @@ describe.each([['plain', 'NoSuchKey'], ['CDATA', '<![CDATA[NoSuchKey]]>']])('R2 
     ['has no closing tag', '<Key>test-other-key', [storageKey]],
   ])('keeps the record unless this object is gone, when the answer %s', async (_label, fields, recorded) => {
     expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`)).toEqual(recorded);
+  });
+
+  it.each([
+    ['a carriage return in text', 'test\robject', '<Key>test\robject</Key>', false],
+    ['a carriage return in CDATA', 'test\robject', '<Key><![CDATA[test\robject]]></Key>', false],
+    ['a carriage return and line feed', 'test\r\nobject', '<Key>test\r\nobject</Key>', false],
+    ['a carriage return as a reference', 'test\robject', '<Key>test&#13;object</Key>', true],
+    ['a reference with an upper-case X', 'test-object', '<Key>test&#X2D;object</Key>', false],
+    ['a reference with a lower-case x', 'test-object', '<Key>test&#x2D;object</Key>', true],
+    ['a written-out "]]>"', 'test]]>object', '<Key>test]]>object</Key>', false],
+    ['an escaped "]]>"', 'test]]>object', '<Key>test]]&gt;object</Key>', true],
+  ])('drops the record only for a name with one reading: %s', async (_label, key, fields, gone) => {
+    expect(await recordedAfterDelete(`<Code>${code}</Code>${fields}`, key)).toEqual(gone ? [] : [key]);
   });
 });

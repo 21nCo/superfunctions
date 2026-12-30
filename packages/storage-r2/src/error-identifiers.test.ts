@@ -40,10 +40,29 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'an unreadable value beside a clear one', fields: '<Key>a&AMP;b</Key><Key>a&amp;AMP;b</Key>', Key: null },
   { label: 'text that only looks like a reference', fields: '<Key>a&amp;AMP;b</Key><UploadId><![CDATA[a&AMP;b]]></UploadId>', Key: 'a&AMP;b', UploadId: 'a&AMP;b' },
   { label: 'a replaced character', fields: '<Key>a\uFFFDb</Key><UploadId><![CDATA[a\uFFFDb]]></UploadId>', Key: null, UploadId: null },
+  { label: 'a hexadecimal reference with an upper-case X', fields: '<Key>a&#X41;b</Key><UploadId>test&#X2D;upload</UploadId>', Key: null, UploadId: null },
+  ...['&#0;', '&#1;', '&#x1F;', '&#xD800;', '&#xFFFE;', '&#65535;'].map((reference) => (
+    { label: `${reference}, a character XML does not allow`, fields: `<Key>a${reference}b</Key>`, Key: null }
+  )),
+  { label: 'written-out characters XML does not allow', fields: '<Key>a\u0001b</Key><UploadId><![CDATA[a\uFFFEb]]></UploadId>', Key: null, UploadId: null },
+  { label: 'the first and last characters XML allows', fields: '<Key>&#9;&#10;&#x20;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;\t\n\u{1F600}</Key>', Key: '\t\n \uD7FF\uE000\uFFFD\u{10000}\u{10FFFF}\t\n\u{1F600}' },
+  ...[['a carriage return', '\r'], ['a carriage return and line feed', '\r\n']].map(([label, end]) => (
+    { label: `${label} in text and in CDATA`, fields: `<Key>a${end}b</Key><UploadId><![CDATA[a${end}b]]></UploadId>`, Key: null, UploadId: null }
+  )),
+  { label: 'a carriage return as a reference', fields: '<Key>a&#13;b</Key><UploadId>a&#xD;\nb</UploadId>', Key: 'a\rb', UploadId: 'a\r\nb' },
+  { label: 'a carriage return outside the names', fields: '\r\n<Key>test-key</Key>\r\n', Key: 'test-key' },
+  { label: 'a written-out "]]>"', fields: '<Key>a]]>b</Key><UploadId><![CDATA[a]]>]]></UploadId>', Key: null, UploadId: null },
+  { label: 'a written-out "]]>" after CDATA', fields: '<Key><![CDATA[a]]>]]>b</Key>', Key: null },
+  { label: 'an allowed form of "]]>"', fields: '<Key>a]]&gt;b>c]]</Key><UploadId>a]]<!-- -->>b</UploadId>', Key: 'a]]>b>c]]', UploadId: 'a]]>b' },
+  { label: 'an instruction inside the value', fields: '<Key>a<?test-note x?>b</Key>', Key: 'ab' },
+  ...['<!-- a -- b -->', '<!-- a --->', '<!-- \u0001 -->', '<?xml version="1.0"?>', '<? note?>', '<!DOCTYPE a>'].map((markup) => (
+    { label: `${JSON.stringify(markup)}, which XML does not allow inside the value`, fields: `<Key>a${markup}b</Key>`, Key: null }
+  )),
   { label: 'an unknown reference in another field', fields: '<Message>a&AMP;b</Message><Key>test-key</Key>', Key: 'test-key' },
   ...['Bucket', 'BucketName'].flatMap((tag) => [
     { label: `this bucket in ${tag}`, fields: `<${tag}>test-bucket</${tag}><Key>test-key</Key>`, Key: 'test-key' },
     { label: `another bucket in ${tag}`, fields: `<${tag}>test-other</${tag}><Key>test-key</Key>`, Key: null, UploadId: null },
+    { label: `a malformed reference to this bucket in ${tag}`, fields: `<${tag}>test&#X2D;bucket</${tag}><Key>test-key</Key>`, Key: null, UploadId: null },
     { label: `an unreadable bucket in ${tag}`, fields: `<${tag}/><Key>test-key</Key>`, Key: null, UploadId: null },
   ]),
   { label: 'two different buckets', fields: '<Bucket>test-bucket</Bucket><BucketName>test-other</BucketName>', Key: null, UploadId: null },
