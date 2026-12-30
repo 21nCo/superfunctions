@@ -369,6 +369,9 @@ optional peer that the root entry never loads:
 npm install catchfn @watchfn/browser@0.0.4
 ```
 
+Serve the WatchFn router on your app's origin and configure its `bugReports`
+option as shown in the [WatchFn server setup](https://github.com/21nCo/superfunctions/blob/dev/watchfn/typescript/README.md#bug-reports-and-issue-delivery).
+
 ```ts
 import { catchFn, CatchFnDeliveryError } from "catchfn/reporter";
 
@@ -377,7 +380,7 @@ const reporter = catchFn({
   release: "1.4.0",
   enableConsoleCapture: true,
   enableNetworkCapture: true,
-  watch: { endpoint: "https://watch.example/ingest", apiKey: () => currentWatchKey },
+  watch: { endpoint: "/ingest", apiKey: () => currentWatchKey },
 });
 
 reporter.addBreadcrumb({ type: "user", message: "clicked pay" });
@@ -397,7 +400,8 @@ A report holds the title, description, steps, severity, tags, user and metadata
 you pass, the breadcrumbs, the captured console and network activity, the page
 URL and device information. Console entries carry the level and argument count,
 never the arguments. Breadcrumbs are on by default; console and network capture
-are off.
+are off. WatchFn requires the report's top-level timestamp, so privacy rules
+for timing fields can omit evidence timing while the envelope keeps that timestamp.
 
 ### Delivery and retry
 

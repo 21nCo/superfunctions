@@ -1,5 +1,5 @@
 import { utf8Length } from "../utils/serialization.js";
-import type { AttachmentReference, CatchFnConfig } from "./types.js";
+import type { ReportedAttachmentReference, CatchFnConfig } from "./types.js";
 
 function trimAttachmentPart(text: string, isWhitespace: (character: string) => boolean): string {
   let start = 0;
@@ -65,11 +65,11 @@ function decodeDataUrl(dataUrl: string, fallbackType: string): Blob {
  * of the payload without any inline data.
  */
 export async function placeAttachments(
-  attachments: AttachmentReference[],
+  attachments: ReportedAttachmentReference[],
   used: number,
   { maxPayloadSize, reporter, uploadAttachment }: CatchFnConfig & { maxPayloadSize: number },
   keep: { url: boolean; size: boolean },
-): Promise<AttachmentReference[]> {
+): Promise<ReportedAttachmentReference[]> {
   const inlineLimit = reporter?.maxInlineBytes ?? 65_536;
   const items = attachments.map((attachment) => {
     const blob = attachment.dataUrl ? decodeDataUrl(attachment.dataUrl, attachment.type) : undefined;

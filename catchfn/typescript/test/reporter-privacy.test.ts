@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { clientReporter } from "./reporter-helpers.js";
 import type { AttachmentReference } from "../src/reporter/index.js";
 
@@ -166,6 +166,35 @@ describe("reporter privacy", () => {
     });
   });
 
+  it.each(["%31%31%31%31", "11%311"])("masks encoded card digits while leaving other escapes in place (%s)", async (group) => {
+    const card = Array(4).fill(group).join("%2D");
+    const url = `/pay/${card}?q=card%20${card}&safe=%31%2F#${card}`;
+    const masked = url.replaceAll(card, "XXXX-XXXX-XXXX-XXXX");
+    const { catcher, sent } = clientReporter();
+    await catcher.captureBug({ title: "Encoded card", metadata: { pageUrl: url } });
+    expect(sent().context.custom).toEqual({ pageUrl: masked });
+  });
+
+  it.each([["^ts$", "^durationMs$"], ["^timestamp$", "^duration$"]])(
+    "omits timing evidence when privacy rules name %s and %s", async (consoleField, networkField) => {
+      const { catcher, sent } = clientReporter({
+        sensitiveFields: [consoleField, networkField],
+        beforeSend: (event) => ({
+          ...event,
+          consoleLogs: [{ level: "info", argumentCount: 1, timestamp: 123 }],
+          networkRequests: [{ url: "/request", method: "GET", timestamp: 456, duration: 789 }],
+        }),
+      });
+      await catcher.captureBug({ title: "Timing" });
+      expect(sent().timestamp).toMatch(/^\d{4}-/);
+      expect(sent().context.console).toEqual([{ level: "info", argumentCount: 1 }]);
+      expect(sent().context.networkLogs).toEqual([expect.objectContaining({ method: "GET" })]);
+      const [request] = sent().context.networkLogs as object[];
+      expect(request).not.toHaveProperty("duration");
+      expect(request).not.toHaveProperty("durationMs");
+    },
+  );
+
   it.each(["/safe", undefined])("lets an async hook set the captured page URL to %s", async (url) => {
     vi.stubGlobal("location", { href: "https://example.test/original" });
     vi.stubGlobal("navigator", { language: "en" });
@@ -272,6 +301,25 @@ describe("reporter privacy", () => {
     expect(sent().attachments?.[0]?.url).toBe(sensitive ? undefined : url);
     expect(sent().attachments?.[0]?.annotationScene).toEqual(annotationScene);
     expect(sent().attachments?.[0]).not.toHaveProperty("dataUrl");
+  });
+
+  it("omits sensitive sizes from both attachment callbacks", async () => {
+    const { catcher } = clientReporter({
+      sensitiveFields: ["^size$"],
+      reporter: { maxInlineBytes: 1 },
+      beforeSend: (event) => {
+        const attachment = event.attachments![0]!;
+        expectTypeOf(attachment.size).toEqualTypeOf<number | undefined>();
+        expect(attachment).not.toHaveProperty("size");
+        return event;
+      },
+      uploadAttachment: async (_blob, attachment) => {
+        expectTypeOf(attachment.size).toEqualTypeOf<number | undefined>();
+        expect(attachment).not.toHaveProperty("size");
+        return { url: "https://files.example/f" };
+      },
+    });
+    await catcher.captureBug({ title: "Upload", attachments: [{ id: "a", name: "n", type: "text/plain", size: 2, dataUrl: "data:,ok" }] });
   });
 
   it.each([false, true])("refuses credentialed attachment URLs before the next hook (added by hook: %s)", async (fromHook) => {

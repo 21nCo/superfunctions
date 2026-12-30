@@ -1,7 +1,7 @@
 import { redactHeaders, redactObject, redactString, redactUrl, type NetworkCollectorOptions } from "../index.js";
 import { MAX_ENTRY_BYTES, truncateToBytes } from "../utils/serialization.js";
 import { assertAttachmentUrl } from "./attachments.js";
-import type { AttachmentReference, BugIntegrationHint } from "./types.js";
+import type { ReportedAttachmentReference, BugIntegrationHint } from "./types.js";
 
 type Fields = Record<string, unknown>;
 type HeaderOptions = Pick<NetworkCollectorOptions, "allowedHeaders" | "blockedHeaders">;
@@ -16,8 +16,9 @@ const LISTS = new Set(["steps", "tags", "breadcrumbs", "consoleLogs", "networkRe
 // WatchFn's BotFn store uses these project names when it registers routes.
 const GITHUB_PROJECT = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LINEAR_PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
-// Card groups as a URL encodes the space or dash between them. An escape before the number is no part of it.
-const URL_CARD = /(\b|%[\da-f]{2})\d{4}(?:(?:[\s+-]|%20|%2D)?\d{4}){3}\b/gi;
+// Match literal and encoded digits without consuming digits inside other percent escapes.
+const URL_DIGIT = String.raw`(?:%3\d|(?<!%|%[\da-f])\d)`;
+const URL_CARD = new RegExp(String.raw`(?<!%3\d)(?:(?<!\w)|(?<=%[\da-f]{2}))${URL_DIGIT}{4}(?:(?:[\s+-]|%20|%2D)?${URL_DIGIT}{4}){3}(?!\w|%3\d)`, "gi");
 
 export function isRecord(value: unknown): value is Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -137,7 +138,7 @@ export class ReportRedactor {
    * An attachment's URL can be a presigned capability and its data URL holds
    * encoded bytes: rewriting either would break it. A sensitive one is left out.
    */
-  #attachment(source: Fields): AttachmentReference {
+  #attachment(source: Fields): ReportedAttachmentReference {
     const result: Fields = {};
     for (const [key, value] of fields(source)) {
       const exact = key === "url" || key === "dataUrl";
@@ -152,7 +153,7 @@ export class ReportRedactor {
         set(result, key, REDACTED);
       }
     }
-    return result as unknown as AttachmentReference;
+    return result as unknown as ReportedAttachmentReference;
   }
 
   #value(field: string, value: unknown, whole = false): unknown {
@@ -186,6 +187,6 @@ export class ReportRedactor {
     const query = base.includes("?") ? names(base.slice(base.indexOf("?") + 1)) : [];
     // A fragment can be parameters (`#state=x`) or a route with a query (`#/page?state=x`).
     const inFragment = [fragment, fragment.slice(fragment.indexOf("?") + 1)].some((part) => part.includes("=") && names(part).length > 0);
-    return redactString(redactUrl(inFragment ? `${base}#${REDACTED}` : input, query)).replace(URL_CARD, "$1XXXX-XXXX-XXXX-XXXX");
+    return redactUrl(inFragment ? `${base}#${REDACTED}` : input, query).replace(URL_CARD, "XXXX-XXXX-XXXX-XXXX");
   }
 }

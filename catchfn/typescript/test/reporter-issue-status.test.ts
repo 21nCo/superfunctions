@@ -62,6 +62,33 @@ describe("issue status polling", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("ends a pending poll when an async status observer rejects", async () => {
+    const failure = new Error("test status observer failed");
+    const rejected = Promise.reject(failure);
+    void rejected.catch(() => {});
+    const read = vi.fn(async () => pending);
+    const result = polling({ read, maxAttempts: 2 }).pollIssueStatus("one", { onStatus: () => rejected });
+    await expect(result).rejects.toBe(failure);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes a linked poll while a status observer is still pending", async () => {
+    const read = vi.fn(async () => linked);
+    await expect(polling({ read }).pollIssueStatus("one", { onStatus: never })).resolves.toEqual(linked);
+  });
+
+  it("enforces the application name limit only for WatchFn status polling", async () => {
+    const endpoint = "https://example.test/ingest";
+    const issueStatus = { enabled: true };
+    const name = "n".repeat(201);
+    expect(() => catchFn({ name, watch: { endpoint }, issueStatus })).toThrow(/200/);
+    expect(() => reporter({ name: name.slice(1), watch: { endpoint }, issueStatus })).not.toThrow();
+    expect(() => reporter({ name, watch: { endpoint } })).not.toThrow();
+    const read = vi.fn(async () => null);
+    await reporter({ name, watch: { endpoint }, issueStatus: { ...issueStatus, read, maxAttempts: 1 } }).pollIssueStatus("one");
+    expect(read).toHaveBeenCalledWith({ app: name, reportId: "one" }, expect.anything());
+  });
+
   it("stops on abort and ignores a late answer", async () => {
     let answer!: (status: BrowserBugIssueStatus) => void;
     const read = vi.fn((_reference: unknown, _options: { signal: AbortSignal }) => new Promise<BrowserBugIssueStatus>((resolve) => { answer = resolve; }));

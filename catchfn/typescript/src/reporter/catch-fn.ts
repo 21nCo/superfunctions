@@ -23,7 +23,10 @@ function checkConfig(config: CatchFnConfig): void {
   if (typeof config.name !== "string" || !config.name.trim()) throw new TypeError("Application name is required");
   integrationHint(config.integration);
   checkIssueStatusConfig(config.issueStatus);
-  const { maxPayloadSize, watch } = config;
+  const { issueStatus, maxPayloadSize, watch } = config;
+  if (watch && !("client" in watch) && issueStatus?.enabled && !issueStatus.read && config.name.length > 200) {
+    throw new RangeError("WatchFn status polling requires an application name of at most 200 characters");
+  }
   if (maxPayloadSize === undefined) return;
   if (!Number.isInteger(maxPayloadSize) || maxPayloadSize <= 0) throw new RangeError("maxPayloadSize must be positive");
   if (watch && !("client" in watch) && maxPayloadSize > WATCH_EVENT_BYTES) throw new RangeError("WatchFn ingestion permits at most 64 KiB per event");
@@ -88,7 +91,12 @@ export class CatchFn {
       this.#network = new NetworkCollector(this.#config.maxNetworkRequests, options ?? network);
     }
     this.#console?.start();
-    this.#network?.start();
+    try {
+      this.#network?.start();
+    } catch (error) {
+      this.#console?.stop();
+      throw error;
+    }
   }
 
   addBreadcrumb(breadcrumb: BreadcrumbInput): void {
@@ -255,10 +263,16 @@ export class CatchFn {
   /** Builds the WatchFn envelope from the report and its captured context. */
   #envelope(report: BugReportEvent, captured: EnvelopeFields): WatchBugReportEvent {
     const context: Record<string, unknown> = { ...captured.context, ...this.#redactor.report({ env: report.environment, release: report.release }), url: report.url };
+    const keepTimestamp = !this.#redactor.isSensitive("timestamp") && !this.#redactor.isSensitive("ts");
+    const keepDuration = !this.#redactor.isSensitive("duration") && !this.#redactor.isSensitive("durationMs");
     const redacted = {
       device: report.deviceInfo,
-      console: report.consoleLogs?.map(({ level, argumentCount, timestamp }) => ({ level, argumentCount, ts: timestamp })),
-      networkLogs: report.networkRequests?.map((request) => ({ ...request, durationMs: request.duration })),
+      console: report.consoleLogs?.map(({ level, argumentCount, timestamp }) => ({ level, argumentCount, ts: keepTimestamp ? timestamp : undefined })),
+      networkLogs: report.networkRequests?.map((request) => ({
+        ...request,
+        duration: keepDuration ? request.duration : undefined,
+        durationMs: keepDuration ? request.duration : undefined,
+      })),
       breadcrumbs: report.breadcrumbs,
       custom: report.metadata,
     };

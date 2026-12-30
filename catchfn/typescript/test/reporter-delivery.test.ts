@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { CatchFnDeliveryError, UnknownDeliveryOutcomeError, catchFn, type AttachmentReference, type CatchFn, type CatchFnConfig } from "../src/reporter/index.js";
 import { clientReporter, fakeWatch, reporter } from "./reporter-helpers.js";
@@ -13,6 +14,15 @@ const base64 = (size: number, fill = 1) => `data:text/plain;base64,${Buffer.allo
 
 describe("delivery to a WatchFn endpoint", () => {
   const quiet = { retries: 0, onError: () => undefined };
+
+  it("documents a same-origin quickstart for the WatchFn bug report route", () => {
+    const catchDocs = readFileSync(new URL("../front-door.template.md", import.meta.url), "utf8");
+    const watchDocs = readFileSync(new URL("../../../watchfn/typescript/README.md", import.meta.url), "utf8");
+    expect(watchDocs).toContain("`POST /ingest`");
+    expect(catchDocs).toContain('watch: { endpoint: "/ingest", apiKey: () => currentWatchKey }');
+    expect(catchDocs).toContain("watchfn/typescript/README.md#bug-reports-and-issue-delivery");
+    expect(catchDocs).toContain("`bugReports`");
+  });
 
   it("records only parseable POST batches at the ingest path", async () => {
     const watch = await fakeWatch(202);
@@ -137,6 +147,31 @@ describe("delivery to a WatchFn endpoint", () => {
     expect(reporter({ watch }).getConfig().maxPayloadSize).toBe(65_536);
     expect(() => catchFn({ name: "test-app", maxPayloadSize: 65_537, watch })).toThrow("64 KiB");
   });
+
+  it("keeps both canceled status requests out of evidence until their fetches settle", async () => {
+    const endpoint = "https://watch.example/ingest";
+    const pending: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => url.endsWith("/issues/status")
+      ? new Promise<Response>((resolve) => pending.push(resolve))
+      : Promise.resolve(new Response(null, { status: 202 }))));
+    const catcher = reporter({ watch: { endpoint, ...quiet }, issueStatus: { enabled: true }, enableNetworkCapture: true });
+    try {
+      const cancel = new AbortController();
+      const polls = ["one", "two"].map((id) => catcher.pollIssueStatus(id, { signal: cancel.signal }));
+      expect(pending).toHaveLength(2);
+      cancel.abort();
+      for (const poll of polls) await expect(poll).rejects.toThrow("canceled");
+      pending.shift()!(new Response(null, { status: 404 }));
+      await fetch("https://watch.example/normal");
+      pending.shift()!(new Response(null, { status: 404 }));
+      await fetch("https://watch.example/normal-again");
+      const report = await catcher.captureBug({ title: "After cancellation" });
+      expect(report.networkRequests?.map(({ url }) => url)).toEqual(["https://watch.example/normal", "https://watch.example/normal-again"]);
+    } finally {
+      catcher.stop();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("delivery through an injected client", () => {
@@ -250,6 +285,26 @@ describe("hooks and context", () => {
     expect(() => catchFn({ name: "test-app", enableConsoleCapture: true, enableNetworkCapture: true, maxNetworkRequests: -1 })).toThrow(RangeError);
     expect(console.info).toBe(before);
     expect(() => catchFn({ name: " " })).toThrow("name");
+  });
+
+  it("restores console, fetch and XHR open when XHR send cannot be patched", () => {
+    const consoleInfo = console.info;
+    const fetch = globalThis.fetch;
+    class StubXhr {
+      open() {}
+      send() {}
+    }
+    const open = StubXhr.prototype.open;
+    Object.defineProperty(StubXhr.prototype, "send", { writable: false });
+    vi.stubGlobal("XMLHttpRequest", StubXhr);
+    try {
+      expect(() => catchFn({ name: "test-app", enableConsoleCapture: true, enableNetworkCapture: true })).toThrow(TypeError);
+      expect([console.info, globalThis.fetch, StubXhr.prototype.open]).toEqual([consoleInfo, fetch, open]);
+    } finally {
+      console.info = consoleInfo;
+      globalThis.fetch = fetch;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("removes the oldest context first until the envelope fits", async () => {
@@ -439,7 +494,7 @@ describe("attachments", () => {
   });
 
   it("makes room for a long upload URL, keeping the submitted order", async () => {
-    const uploadAttachment = vi.fn(async (_blob: Blob, { id }: AttachmentReference) => ({ url: `https://files.example/${id === "large" ? "l".repeat(9000) : "s"}` }));
+    const uploadAttachment = vi.fn(async (_blob: Blob, { id }: Pick<AttachmentReference, "id">) => ({ url: `https://files.example/${id === "large" ? "l".repeat(9000) : "s"}` }));
     const { catcher, sent } = clientReporter({ maxPayloadSize: 12_000, reporter: { maxInlineBytes: 3000 }, uploadAttachment });
     await catcher.captureBug({ title: "Order", attachments: [file("small", base64(2900)), file("large", base64(3100))] });
     expect(sent().attachments?.map(({ id, dataUrl }) => [id, dataUrl])).toEqual([["small", undefined], ["large", undefined]]);

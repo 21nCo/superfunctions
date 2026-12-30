@@ -33,15 +33,15 @@ export async function pollStatus(
 ): Promise<BrowserBugIssueStatus | null> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let end!: (message: string) => void;
+  let end!: (reason: unknown) => void;
   const ended = new Promise<never>((_, reject) => {
-    end = (message) => {
-      reject(new Error(message));
+    end = (reason) => {
+      reject(reason);
       controller.abort();
     };
   });
-  const cancel = () => end("Issue status polling canceled");
-  const deadline = setTimeout(() => end("Issue status polling timed out"), timeoutMs);
+  const cancel = () => end(new Error("Issue status polling canceled"));
+  const deadline = setTimeout(() => end(new Error("Issue status polling timed out")), timeoutMs);
   const signals = [signal, stopped];
   for (const each of signals) each?.addEventListener("abort", cancel, { once: true });
 
@@ -50,7 +50,11 @@ export async function pollStatus(
       const value = await read({ ...reference }, { signal: controller.signal });
       if (controller.signal.aborted) return null; // `ended` already rejected.
       const status = value === null ? null : parseBugIssueStatus(value, reference);
-      onStatus?.(status && { ...status });
+      if (onStatus) {
+        void Promise.resolve(onStatus(status && { ...status })).catch((reason: unknown) => {
+          if (!controller.signal.aborted) end(reason);
+        });
+      }
       if (status?.state === "linked" || status?.state === "reconciliation" || attempt >= maxAttempts) return status;
       await new Promise<void>((resolve) => {
         timer = setTimeout(resolve, intervalMs);

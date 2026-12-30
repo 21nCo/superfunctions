@@ -42,6 +42,11 @@ export interface AttachmentReference {
   annotationScene?: unknown;
 }
 
+/** Attachment metadata after the reporter applies privacy rules. */
+export interface ReportedAttachmentReference extends Omit<AttachmentReference, "size"> {
+  size?: number;
+}
+
 /** Selects an issue destination the WatchFn server already allows. */
 export interface BugIntegrationHint {
   target?: "github" | "linear";
@@ -74,13 +79,14 @@ export interface BugReportEvent {
   user?: BugReportUser;
   environment?: string;
   release?: string;
-  attachments?: AttachmentReference[];
+  attachments?: ReportedAttachmentReference[];
   integration?: BugIntegrationHint & { issueId?: string; issueUrl?: string };
   metadata?: Record<string, unknown>;
 }
 
 export interface CaptureBugOptions
-  extends Pick<BugReportEvent, "title" | "description" | "steps" | "tags" | "user" | "environment" | "release" | "metadata" | "attachments"> {
+  extends Pick<BugReportEvent, "title" | "description" | "steps" | "tags" | "user" | "environment" | "release" | "metadata"> {
+  attachments?: AttachmentReference[];
   severity?: BugSeverity;
   integration?: BugIntegrationHint;
   includeConsoleLogs?: boolean;
@@ -113,7 +119,7 @@ export interface WatchBugReportEvent {
   sessionId: string;
   context: Record<string, unknown>;
   report: Pick<BugReportEvent, "title" | "description" | "steps" | "severity" | "tags">;
-  attachments?: AttachmentReference[];
+  attachments?: ReportedAttachmentReference[];
   integration?: BugReportEvent["integration"];
 }
 
@@ -166,5 +172,5 @@ export interface CatchFnConfig {
     maxInlineBytes?: number;
   };
   /** Stores an attachment that is too large to send inline. */
-  uploadAttachment?: (blob: Blob, attachment: AttachmentReference) => Promise<{ url: string }>;
+  uploadAttachment?: (blob: Blob, attachment: ReportedAttachmentReference) => Promise<{ url: string }>;
 }
