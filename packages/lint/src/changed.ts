@@ -47,7 +47,8 @@ export async function changedSince(cwd: string, ref: string) {
       if (!physical || !contains(root, physical)) return;
       const spelling = relative(root, physical);
       // Only add alternate filesystem spellings of the same path, never a symlink's unrelated target.
-      if (spelling.normalize('NFC').toLowerCase() === file.normalize('NFC').toLowerCase()) return spelling;
+      return spelling.normalize('NFC').toLowerCase() === file.normalize('NFC').toLowerCase()
+        ? spelling : undefined;
     }));
     for (const alias of aliases) if (alias !== undefined) files.add(alias);
   }

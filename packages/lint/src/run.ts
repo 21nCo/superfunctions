@@ -8,11 +8,11 @@ import { readDirectives } from './directives.js';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
-import { checkVersionLag } from './lag.js';
+import { checkVersionLag, type LagEvidence } from './lag.js';
 import { compile } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
-import { checkSupply, SUPPLY_RULES } from './supply.js';
+import { checkSupply, SUPPLY_RULES, type SupplyFinding } from './supply.js';
 
 export interface Finding {
   rule: string;
@@ -101,7 +101,7 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   const loaded = await loadSource();
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
-  const lagEvidence = new Map<Finding, { dependency: string; registryUnavailable?: boolean }>();
+  const lagEvidence = new Map<Finding, LagEvidence>();
   const scannedSources = new Set<string>();
   const root = await realpath(project.cwd);
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
@@ -115,15 +115,16 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
   const supply = await checkSupply(project, notes, policy, root, sourcePaths);
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
-  for (const diagnostic of [...supply.findings, ...versionLag.findings]) {
-    const { rule, file, fn, severity, message, match, severityResolved } = diagnostic;
+  const diagnostics: (SupplyFinding & Partial<LagEvidence>)[] = [...supply.findings, ...versionLag.findings];
+  for (const diagnostic of diagnostics) {
+    const { rule, file, fn, severity, message, match, severityResolved, dependency, registryUnavailable } = diagnostic;
     const path = relativePath(project.cwd, file);
     const configured = severityResolved ? severity : policy.forFile(file)(rule, fn, severity);
     const key = JSON.stringify([rule, path, 0, match]);
     const finding: Finding = { rule, pack: 'superfunctions', file: path, line: 1, column: 1, match, message,
       fingerprint: fingerprint(rule, path, match), severity: configured, ...(fn && { fn }),
     };
-    if ('dependency' in diagnostic) lagEvidence.set(finding, diagnostic);
+    if (dependency !== undefined) lagEvidence.set(finding, { dependency, registryUnavailable });
     findings.set(key, finding);
   }
   for (const { scope, exception } of policy.expired) {

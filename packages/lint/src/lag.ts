@@ -12,7 +12,12 @@ export interface VersionLagCandidate {
 export const VERSION_LAG_RULE = 'superfunctions/version-lag';
 export const UNKNOWN_VERSION_LAG_RULE = 'superfunctions/version-lag-unknown';
 
-type VersionLagFinding = SupplyFinding & { dependency: string; registryUnavailable?: boolean };
+export interface LagEvidence {
+  dependency: string;
+  registryUnavailable?: boolean;
+}
+
+type VersionLagFinding = SupplyFinding & LagEvidence;
 
 const DEFAULT_MAX_MINORS_BEHIND = 2;
 const MAX_CONCURRENT_LOOKUPS = 8;
