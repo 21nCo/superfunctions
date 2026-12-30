@@ -288,13 +288,13 @@ test("excludes only explicitly excluded catalog workspaces and enforces floors o
     ),
   );
 
-  lockfile.packages["uifn/catalogs/vue"] = {
+  lockfile.packages["uifn/catalogs/extra"] = {
     dependencies: { vinxi: "0.4.3" },
   };
   const withNonExcludedCatalog = verifyCatalogToolchainLockfile(lockfile);
   assert.equal(withNonExcludedCatalog.ok, false);
   assert.equal(withNonExcludedCatalog.violations.length, 1);
-  assert.equal(withNonExcludedCatalog.violations[0].catalog, "uifn/catalogs/vue");
+  assert.equal(withNonExcludedCatalog.violations[0].catalog, "uifn/catalogs/extra");
   assert.equal(withNonExcludedCatalog.violations[0].package, "vite");
   assert.equal(withNonExcludedCatalog.violations[0].target, "node_modules/vite");
 });

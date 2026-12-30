@@ -30,6 +30,7 @@
       ]
     },
     "build": {
+      "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/datafn/**",

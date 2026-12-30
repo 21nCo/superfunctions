@@ -164,8 +164,11 @@ test('publish-tag.yml: WatchFn builds its locked workspace dependencies before p
   assert.ok(install < build && build < names.indexOf('Generate, build, typecheck, test and pack exact artifact'));
   assert.equal(steps[install].if, "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@watchfn/core'");
   assert.equal(steps[build].if, steps[install].if);
+  assert.match(steps[install].run, /^pnpm install --frozen-lockfile /);
+  const filters = steps[install].run.split(/\s+/);
+  assert.ok(filters.includes('--filter=@watchfn/core...'));
   for (const name of ['@superfunctions/observability', '@superfunctions/http', '@superfunctions/db']) {
-    assert.ok(steps[install].run.includes(`--workspace ${name}`), name);
+    assert.ok(filters.includes(`--filter=${name}...`), name);
     assert.ok(steps[build].run.includes(`--workspace ${name}`), name);
   }
   assert.ok(steps[names.indexOf('Install package dependencies')].if.includes("steps.resolve.outputs.pkg_name != '@watchfn/core'"));
