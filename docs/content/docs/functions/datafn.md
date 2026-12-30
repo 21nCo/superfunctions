@@ -22,7 +22,7 @@ DataFn is a self-hosted data framework built around a shared schema and declarat
 npm install @datafn/server @superfunctions/db@^0.4.4
 ```
 
-The `@superfunctions/db@^0.4.4` range matches the database adapter version used by `@datafn/server`. Add `@datafn/client` (and `@datafn/svelte` for Svelte apps) for browser clients, or `@datafn/cli` for schema code generation. See [Package map](/docs/packages) for shared package releases.
+The published `@datafn/server` 0.10.2 depends on `@superfunctions/db` 0.4.4, so the `^0.4.4` range installs one shared copy. Add `@datafn/client` (and `@datafn/svelte` for Svelte apps) for browser clients, or `@datafn/cli` for schema code generation. See [Package map](/docs/packages) for shared package releases.
 
 ## Smallest example
 

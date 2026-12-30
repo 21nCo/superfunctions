@@ -22,7 +22,7 @@ FileFn is a self-hosted file management kernel you mount inside your own backend
 npm install filefn @superfunctions/db@^0.4.4 @superfunctions/storage-local
 ```
 
-`filefn` re-exports `@filefn/server`, and `@superfunctions/db@^0.4.4` matches the database adapter version it uses. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production, and add `@filefn/client` for browser uploads or `@filefn/processing` for background transforms.
+`filefn` re-exports `@filefn/server`. The published 0.8.4 release depends on `@superfunctions/db` 0.4.4, so the `^0.4.4` range installs one shared copy. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production, and add `@filefn/client` for browser uploads or `@filefn/processing` for background transforms.
 
 ## Smallest example
 
