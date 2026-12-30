@@ -1,6 +1,6 @@
 ---
 title: "Cursor"
-description: "Wire DataFn into Cursor with project rules, raw-markdown lookups, and MCP."
+description: "Wire DataFn into Cursor with project rules, raw-markdown lookups, and snippets."
 audience: guide
 applies_to: both
 ---
@@ -52,24 +52,9 @@ fetch https://datafn.dev/docs/api/docs/raw/dfql/queries.mdx
 
 Cursor also accepts `@docs` references in the chat panel. If you've added DataFn as a docs source (Cursor settings → Indexing → Docs → Add → `https://datafn.dev/docs`), every page is searchable as `@docs:datafn`.
 
-## 3. MCP server
+A docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp) for what works today.
 
-Cursor 0.43+ supports MCP servers. Register `datafn-mcp` in `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["./tools/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-Once registered, the `search_docs`, `fetch_page`, `get_route`, and `get_error` tools become available to Cursor's agent mode. See the [MCP](/docs/ai-resources/mcp) page for the reference implementation.
-
-## 4. Snippets
+## 3. Snippets
 
 Save the following as `.cursor/snippets/datafn.json` to get quick scaffolds:
 

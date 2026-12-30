@@ -7,7 +7,7 @@ export type DatafnRelationFkField = {
   optional: boolean;
 };
 
-function htreeFkField(relation: DatafnRelationSchema): string {
+export function relationFkFieldForHtree(relation: DatafnRelationSchema): string {
   return relation.fkField || relation.foreignKey || relation.inverse || "parentId";
 }
 
@@ -25,7 +25,7 @@ function fkResourceFieldForRelation(
 ): string {
   if (relation.fkResourceField) return relation.fkResourceField;
   if (relation.type === "htree") {
-    return `${htreeFkField(relation).replace(/Id$/, "")}Resource`;
+    return `${relationFkFieldForHtree(relation).replace(/Id$/, "")}Resource`;
   }
   const base = side === "to"
     ? (relation.relation || "target")
@@ -77,7 +77,7 @@ export function getRelationFkFieldsForResource(
     } else if (relation.type === "htree" && endpointIncludes(relation.to, resourceName)) {
       const fromResources = endpointList(relation.from);
       add(
-        htreeFkField(relation),
+        relationFkFieldForHtree(relation),
         fromResources.length > 1 ? fkResourceFieldForRelation(relation, "from") : undefined,
       );
     }

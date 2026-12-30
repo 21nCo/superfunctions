@@ -483,6 +483,18 @@
     z-index: 60;
   }
 
+  /* The page-wide tooltip also names controls inside a dialog, so it paints above one. */
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer]) {
+    z-index: 60;
+  }
+
+  :where([data-uifn-component="tooltip"][data-uifn-part="positioner"][data-uifn-tooltip-layer] kbd) {
+    margin-inline-start: var(--uifn-space-1, .25rem);
+    color: var(--uifn-component-fg-muted);
+    font-family: var(--uifn-typography-family-mono, monospace);
+    font-size: var(--uifn-typography-size-xs, inherit);
+  }
+
   :where([data-uifn-component="context-menu"][data-uifn-part="positioner"]:has([data-uifn-context-menu-scroll])) {
     inline-size: max-content;
     max-inline-size: min(
@@ -676,6 +688,24 @@
   ) {
     background: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
     color: var(--uifn-color-accent-text, var(--uifn-component-fg));
+  }
+
+  /* A dangerous item keeps its colour at rest and fills with it when it is about to be chosen. */
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+    color: color-mix(in srgb, var(--uifn-component-danger) 65%, var(--uifn-component-fg));
+  }
+
+  :where(a[data-uifn-component="menu"][data-uifn-part="item"]) {
+    text-decoration: none;
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    background: var(--uifn-component-danger);
+    color: var(--uifn-component-danger-contrast);
+  }
+
+  :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"] kbd) {
+    color: inherit;
   }
 
   :where(
@@ -1969,11 +1999,12 @@
 
   /*
    * Scroll area: the viewport scrolls with a thin themed native scrollbar and draws its focus ring inside the
-   * clipped root. Custom scrollbar and thumb parts keep the core's own layout here: the core positions the
-   * thumb, and the native bar stays the accurate one until that travel matches the track.
+   * clipped root. While the root renders a styled custom scrollbar with its thumb, that bar replaces the native
+   * one. The core sizes and moves the thumb as a share of its track.
    */
   :where([data-uifn-component="scroll-area"][data-uifn-part="root"]) {
     position: relative;
+    isolation: isolate;
     inline-size: min(100%, 28rem);
     block-size: 12rem;
     border: var(--uifn-component-border-width) solid var(--uifn-component-border);
@@ -1986,6 +2017,7 @@
     inline-size: 100%;
     block-size: 100%;
     overflow: auto;
+    isolation: isolate;
     border-radius: inherit;
     padding: var(--uifn-data-padding-inline);
     scrollbar-color: var(--uifn-component-border-strong) transparent;
@@ -1994,6 +2026,98 @@
 
   :where([data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible) {
     outline-offset: calc(max(2px, .125rem) * -1);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+    scrollbar-width: none;
+  }
+
+  /* Hiding the native bar hides it on both axes, so content that overflows both ways with one custom bar keeps it. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-corner]:not([data-corner="false"]):not(:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"])):has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"]) > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([hidden], [data-uifn-unstyled="true"]))) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"]) {
+    scrollbar-width: thin;
+  }
+
+  /* Keep the bars above the viewport and its sticky content without moving that content. */
+  :where(
+    [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"],
+    [data-uifn-component="scroll-area"][data-uifn-part="corner"]
+  ) {
+    --uifn-scroll-area-bar-size: min(var(--uifn-data-padding-inline), var(--uifn-space-3, .75rem));
+    position: absolute;
+    z-index: 1;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]) {
+    padding: calc(var(--uifn-scroll-area-bar-size) / 4);
+    transition: var(--uifn-data-transition);
+  }
+
+  /* The binding verifies the rendered boxes, including styles a consumer adds to a track or thumb. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars] > [data-uifn-part="viewport"]) {
+    scrollbar-width: thin;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"][data-uifn-native-scrollbars]:not([data-uifn-checking-scrollbars]) > :is([data-uifn-part="scrollbar"], [data-uifn-part="corner"])) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]) {
+    inset-block-start: 0;
+    inline-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]) {
+    inset-inline-start: 0;
+    block-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  /* With both bars shown, each stops at the corner between them. */
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]) {
+    inset-block-end: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="vertical"]:not([hidden], [data-uifn-unstyled="true"])) > [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"][data-orientation="horizontal"]) {
+    inset-inline-end: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="corner"]) {
+    inline-size: var(--uifn-scroll-area-bar-size);
+    block-size: var(--uifn-scroll-area-bar-size);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:is(:hover, :focus-visible, :has(> [data-uifn-component="scroll-area"][data-uifn-part="thumb"]:active))) {
+    background: var(--uifn-component-bg-muted);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]:focus-visible) {
+    outline-offset: calc(max(2px, .125rem) * -1);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]) {
+    border-radius: var(--uifn-radius-full, 999px);
+    background: var(--uifn-component-border-strong);
+    transition: var(--uifn-data-transition);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="vertical"]) {
+    inline-size: 100%;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"][data-orientation="horizontal"]) {
+    block-size: 100%;
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:hover) {
+    background: var(--uifn-component-fg-muted);
+  }
+
+  :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:active) {
+    background: var(--uifn-component-fg);
   }
 
   /* A separator spans its container: horizontal by default, vertical with data-orientation="vertical". */
@@ -2678,6 +2802,16 @@
     --uifn-badge-fg: var(--uifn-color-success-contrast, var(--uifn-component-bg));
   }
 
+  :where([data-uifn-component="badge"]:is([data-variant="warning"], [data-uifn-variant="warning"])) {
+    --uifn-badge-bg: var(--uifn-color-warning-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-warning-contrast, var(--uifn-component-bg));
+  }
+
+  :where([data-uifn-component="badge"]:is([data-variant="info"], [data-uifn-variant="info"])) {
+    --uifn-badge-bg: var(--uifn-color-info-solid, var(--uifn-component-fg));
+    --uifn-badge-fg: var(--uifn-color-info-contrast, var(--uifn-component-bg));
+  }
+
   :where([data-uifn-component="breadcrumb"][data-uifn-part="root"]) {
     inline-size: 100%;
   }
@@ -3204,11 +3338,22 @@
     opacity: 1;
   }
 
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"])) {
+    --uifn-native-select-font-size: var(--uifn-selection-font-size-override, var(--uifn-typography-size-md, .875rem));
+    inline-size: 100%;
+    border: var(--uifn-component-border-width) solid var(--uifn-component-border);
+    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    background-color: var(--uifn-component-bg);
+    padding: var(--uifn-selection-padding-block) var(--uifn-selection-padding-inline);
+    font-size: var(--uifn-native-select-font-size);
+  }
+
   :where(
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"][data-uifn-part="root"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:hover:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])), :focus-visible) {
     border-color: var(--uifn-component-border-strong);
@@ -3218,6 +3363,7 @@
     [data-uifn-component="input"][data-uifn-part="root"],
     [data-uifn-component="textarea"][data-uifn-part="root"],
     [data-uifn-component="password-input"][data-uifn-part="input"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where([aria-invalid="true"], [data-invalid="true"]),
   :where(
@@ -3230,7 +3376,8 @@
       > [data-uifn-component="input-group"][data-uifn-part="control"] >
         [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"]):is([aria-invalid="true"], [data-invalid="true"]):not([data-uifn-unstyled="true"])
     )
-  ) {
+  ),
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]):user-invalid) {
     border-color: var(--uifn-component-danger);
   }
 
@@ -3240,11 +3387,39 @@
     [data-uifn-component="password-input"][data-uifn-part="input"],
     [data-uifn-component="input-group"]:is([data-uifn-part="input"], [data-uifn-part="textarea"], [data-uifn-part="button"]),
     [data-uifn-component="password-input"][data-uifn-part="visibilityTrigger"],
+    select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"]),
     [data-uifn-component="field"][data-uifn-part="control"]:not([data-uifn-unstyled="true"]) > :is(input, textarea)
   ):where(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"])) {
     background: var(--uifn-disabled-control-bg, var(--uifn-component-bg-muted));
     color: var(--uifn-color-text-disabled, var(--uifn-component-fg-muted));
     cursor: not-allowed;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"])) {
+    /* A text field can grow beyond the control token when its line and padding need more room. */
+    appearance: none;
+    inline-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
+    block-size: max(var(--uifn-control-block-size), calc(1lh + 2 * (var(--uifn-control-padding-block) + var(--uifn-component-border-width))));
+    padding: var(--uifn-space-1, .25rem);
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"], :disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    cursor: pointer;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-webkit-color-swatch {
+    border: 0;
+    forced-color-adjust: none;
+  }
+
+  :where(input[type="color"][data-uifn-component="input"][data-uifn-part="root"]:not([data-uifn-unstyled="true"]))::-moz-color-swatch {
+    border: 0;
+    forced-color-adjust: none;
+    padding: 0;
   }
 
   :where(
@@ -3365,6 +3540,7 @@
     --uifn-selection-gap-override: initial;
     --uifn-selection-padding-block-override: initial;
     --uifn-selection-padding-inline-override: initial;
+    --uifn-selection-font-size-override: initial;
   }
 
   :where(
@@ -3374,12 +3550,14 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="sm"], [data-uifn-portal-size="sm"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="sm"], [data-uifn-portal-size="sm"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="sm"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-sm, 2rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-sm, .375rem);
     --uifn-selection-padding-block-override: var(--uifn-space-1, .25rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-2, .5rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-sm, .8125rem);
   }
 
   :where(
@@ -3389,12 +3567,14 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="md"], [data-uifn-portal-size="md"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="md"], [data-uifn-portal-size="md"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="md"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-md, 2.5rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-md, .5rem);
     --uifn-selection-padding-block-override: var(--uifn-space-2, .5rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-3, .75rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-md, .875rem);
   }
 
   :where(
@@ -3404,12 +3584,30 @@
       [data-uifn-component="toggle-group"], [data-uifn-component="switch"], [data-uifn-component="checkbox"],
       [data-uifn-component="checkbox-group"], [data-uifn-component="radio-group"],
       [data-uifn-component="menu"], [data-uifn-component="context-menu"]
-    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="lg"], [data-uifn-portal-size="lg"]:not([data-uifn-size]))
+    ):is([data-uifn-part="root"], [data-uifn-part="positioner"], [data-uifn-part="content"], [data-uifn-portal-id]):is([data-uifn-size="lg"], [data-uifn-portal-size="lg"]:not([data-uifn-size])),
+    select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="lg"]
   ) {
     --uifn-selection-size-override: var(--uifn-control-size-lg, 3rem);
     --uifn-selection-gap-override: var(--uifn-control-gap-lg, .75rem);
     --uifn-selection-padding-block-override: var(--uifn-space-3, .75rem);
     --uifn-selection-padding-inline-override: var(--uifn-space-5, 1.25rem);
+    --uifn-selection-font-size-override: var(--uifn-typography-size-lg, 1rem);
+  }
+
+  /* Native list boxes keep their intrinsic height and appearance. */
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"], [multiple]):is(:not([size]), [size="0"], [size="1"])) {
+    appearance: none;
+    block-size: max(var(--uifn-selection-size), calc(1lh + 2 * (var(--uifn-selection-padding-block) + var(--uifn-component-border-width))));
+    padding-inline-end: calc(2 * var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size));
+    /* The chevron is drawn from its left and right halves, in the size of the select trigger's own. */
+    background-image: linear-gradient(45deg, transparent calc(50% - .7px), currentColor calc(50% - .4px) calc(50% + .4px), transparent calc(50% + .7px)), linear-gradient(-45deg, transparent calc(50% - .7px), currentColor calc(50% - .4px) calc(50% + .4px), transparent calc(50% + .7px));
+    background-size: calc(var(--uifn-component-icon-size) * .375) calc(var(--uifn-component-icon-size) * .375);
+    background-position: right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center, right calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) * .125) center;
+    background-repeat: no-repeat;
+  }
+
+  :where(select[data-uifn-component="select"][data-uifn-part="native"]:dir(rtl)) {
+    background-position: left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) * .125) center, left calc(var(--uifn-selection-padding-inline) + var(--uifn-component-icon-size) / 2) center;
   }
 
   /* Select and combobox fields: one bordered control holding the trigger or input and its buttons. */
@@ -4463,11 +4661,17 @@
       font-size: max(16px, var(--uifn-typography-size-md, .875rem));
     }
 
-    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+    :where(
+      [data-uifn-component][data-uifn-part="root"][data-uifn-size="sm"]:is(input, textarea, select):not([data-uifn-unstyled="true"]),
+      select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="sm"]:not([data-uifn-unstyled="true"])
+    ) {
       font-size: max(16px, var(--uifn-typography-size-sm, .8125rem));
     }
 
-    :where([data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select):not([data-uifn-unstyled="true"])) {
+    :where(
+      [data-uifn-component][data-uifn-part="root"][data-uifn-size="lg"]:is(input, textarea, select):not([data-uifn-unstyled="true"]),
+      select[data-uifn-component="select"][data-uifn-part="native"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])
+    ) {
       font-size: max(16px, var(--uifn-typography-size-lg, 1rem));
     }
 
@@ -4509,6 +4713,30 @@
     :where([data-uifn-component][aria-disabled="true"], [data-uifn-component]:disabled) {
       color: GrayText;
       opacity: 1;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]) {
+      border-inline-start: var(--uifn-border-width-strong, var(--uifn-component-border-width)) dashed currentColor;
+    }
+
+    :where([data-uifn-component="menu"][data-uifn-part="item"][data-tone="danger"]:is(:hover, :active, [data-highlighted]:not([data-highlighted="false"])):not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    /* Forced colors suppress the gradient. The browser's arrow uses the system palette. */
+    :where(select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"], [data-uifn-unstyled="true"], [multiple]):is(:not([size]), [size="0"], [size="1"])) {
+      appearance: auto;
+      background-image: none;
+      padding-inline-end: var(--uifn-selection-padding-inline);
+    }
+
+    :where(
+      select[data-uifn-component="select"][data-uifn-part="native"]:not([hidden], [aria-hidden="true"]),
+      input[type="color"][data-uifn-component="input"][data-uifn-part="root"]
+    ):where(:not([data-uifn-unstyled="true"]):is([aria-invalid="true"], [data-invalid="true"], :user-invalid)) {
+      border-style: dashed;
     }
 
     /*
@@ -4580,6 +4808,22 @@
       [data-uifn-component="meter"][data-uifn-part="range"]
     ):where(:not([data-uifn-unstyled="true"])) {
       background: CanvasText;
+    }
+
+    /* Forced colors flatten token fills to Canvas, so the custom scrollbar draws with system colors. */
+    :where(
+      [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"],
+      [data-uifn-component="scroll-area"][data-uifn-part="corner"]
+    ):where(:not([data-uifn-unstyled="true"])) {
+      background: Canvas;
+    }
+
+    :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:not([data-uifn-unstyled="true"])) {
+      background: CanvasText;
+    }
+
+    :where([data-uifn-component="scroll-area"][data-uifn-part="thumb"]:is(:hover, :active):not([data-uifn-unstyled="true"])) {
+      background: Highlight;
     }
 
     :where(

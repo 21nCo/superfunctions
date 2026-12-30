@@ -18,6 +18,7 @@ import { createAuthFnRateLimitMiddleware } from 'authfn/core/rate-limit';
 import {
   assertValidCsrf, authenticateSessionToken, getCookieSessionState, hashSecret
 } from 'authfn/core/sessions';
+import { supportsTransactions } from 'authfn/core/transactions';
 import { findUserById, isAuthFnUserDisabled } from 'authfn/core/users';
 
 interface AuthenticatedPasswordChangeContext {
@@ -77,11 +78,6 @@ export async function handleChangePassword(
 
   await commitPasswordChange(ctx.config, auth, write, applyUpdate);
   return { passwordUpdated: true };
-}
-
-/** Without transactions there are no password changes, and so none to wait for. */
-export function supportsTransactions({ database }: RuntimeConfig): boolean {
-  return database.capabilities?.transactions?.supported === true;
 }
 
 function changeUnavailable(): AuthFnError {

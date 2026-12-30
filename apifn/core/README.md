@@ -377,7 +377,10 @@ Redaction can also mask harmless data in these cases.
 - An attribute such as `type="text"` on an empty credential element can also mask the word `text` elsewhere in the report.
 - A second pass with the same credential registry can mask the number appended to distinguish identical masked JSON address keys.
 - A percent-encoded `@` in the query of an inner IPv6 address can cause its host and query to be masked.
+- A percent-encoded `@` in the query of an inner address with a port can cause its host, port and part of its query to be masked.
 - An oversized attribute on an empty credential element can cause other strings in the same JSON value to be withheld.
+- An address in a JSON key can be masked as a whole when only its numbered form, such as `<address> (2)`, is configured as a credential name.
+- An attribute value with `//` on a credential element can cause the whole text to be withheld, in some cases only on a second pass.
 
 ## Exports
 

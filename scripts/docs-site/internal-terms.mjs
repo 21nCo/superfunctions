@@ -87,11 +87,15 @@ export function findInternalTerms(text, { site } = {}) {
   const findings = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const reported = new Set();
     for (const rule of INTERNAL_TERMS) {
       if (reported.has(rule.id)) continue;
-      const pattern = site === "superfunctions" && rule.id === "super-console" ? /\bSuperConsole\b/i : rule.pattern;
-      const match = pattern.exec(lines[index]);
+      // This site uses the public product name, the exact lowercase npm name and its source folder.
+      const match = site === "superfunctions" && rule.id === "super-console"
+        ? [...line.matchAll(/(?:@[\w.-]+\/)?[\w-]+(?:\.+[\w-]+)*/g)]
+          .find(([name]) => name !== "superconsole" && /superconsole/i.test(name))
+        : rule.pattern.exec(line);
       if (!match) continue;
       reported.add(rule.id);
       findings.push({ line: index + 1, id: rule.id, match: match[0], hint: rule.hint });

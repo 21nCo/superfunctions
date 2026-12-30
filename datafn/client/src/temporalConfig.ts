@@ -148,6 +148,22 @@ function unnamedPeriods(query: unknown): DatafnTemporalClause[] {
   return getTemporalClauses(query ?? {}).filter(isUnnamedPeriod);
 }
 
+/**
+ * Whether a query groups by the user's timezone with the app's own function.
+ * That function may answer differently at any time, and may need the record, so
+ * no key can tell whether a result still holds.
+ */
+export function groupsByAppTimezone(query: unknown, temporal: DatafnTemporalConfig | undefined): boolean {
+  if (!temporal?.timezoneResolver) return false;
+  try {
+    return getTemporalClauses(query ?? {}).some((clause) =>
+      clause.groupBy !== undefined && periodTimezone(clause, temporal) === "user");
+  } catch {
+    // The read of the query reports the error.
+    return true;
+  }
+}
+
 function periodTimezone(clause: DatafnTemporalClause, config: DatafnTemporalConfig): string {
   return (clause.timezone ?? configuredTimezone(config)) || "user";
 }

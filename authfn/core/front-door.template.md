@@ -68,6 +68,20 @@ An AuthFn gateway configured with resource routes requires an absolute, non-root
 
 An unknown route returns `404 AUTHFN_NOT_FOUND`. A known route called with an unsupported method returns `405 AUTHFN_METHOD_NOT_ALLOWED` with the supported methods in `Allow`. Both responses use the AuthFn error envelope and have `retryable: false`.
 
+## Password resets
+
+A reset ends the account's sessions as its last step, after the new password is saved; if that step fails, the answer is a 500 error although the password is already changed, and resetting it once more also ends the sessions.
+
+On a PostgreSQL database whose default isolation level was changed to `repeatable read`, a sign-in or a password change for the same account at the same moment can make the reset fail; `read committed` avoids it. When a reset fails this way, the old password still works, and the reset has to be repeated with a new code. This applies to the Prisma adapter in every version, and to the Kysely adapter of `@superfunctions/db` below 0.4.0.
+
+PostgreSQL uses `read committed` unless you change it. To set it back:
+
+```sql
+ALTER DATABASE your_database SET default_transaction_isolation = 'read committed';
+```
+
+The setting applies to new connections. A setting on the database user overrides it, so check `SHOW default_transaction_isolation` on a new connection of your app.
+
 ## Release notes
 
 Upgrade notes for releases that change behavior or need a migration; every release is listed on

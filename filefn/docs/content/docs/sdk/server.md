@@ -62,8 +62,8 @@ See [DB adapters](../adapters/db).
 | `defaultChunkSizeBytes` | `number` | `5 MiB` | Multipart chunk floor. |
 | `uploadSessionTtlSeconds` | `number` | `86400` | Session TTL. |
 | `signedUrlTtlSeconds` | `number` | `900` | Per-part signed URL TTL. |
-| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, dedup hashing); a completion taken over publishes nothing. |
-| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Content-addressable storage. |
+| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, checksums); a completion taken over publishes nothing. |
+| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing` | `{ enabled, processors?, flowFn? }` | `{ enabled: false }` | Processing pipeline. |
 
 ## Migrating from 0.1.x
@@ -149,7 +149,12 @@ its version row. If the version row is missing, FileFn needs a saved bucket or a
 confirmed policy target to verify the object. Until then, the session stays as
 it is, since its file may use the object, and deleting that file can answer
 `409`. When deleting a file, FileFn also leaves an upload ID for the sweep if
-the session lacks both a saved bucket and its policy. An expired multipart session's
+the session lacks both a saved bucket and its policy, and it leaves the part
+rows and objects of a proxy upload whose policy is missing. A file service built
+without a policy registry tries the default bucket for a session with no saved
+bucket, but does not take `NoSuchUpload` from it as proof. The sweep finishes
+these sessions from the policy's target once they expire and the policy is
+registered. An expired multipart session's
 own object, which a failed or stalled completion may have finalized, is deleted
 once the sweep has ended the session as aborted (a version or artifact that
 references the object keeps it), and a failed delete keeps the session unless

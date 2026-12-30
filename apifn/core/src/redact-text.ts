@@ -32,10 +32,8 @@ import {
   normalize,
   percentDecode,
 } from "./redact-keys.js";
-import { KNOWN_AUTH_SCHEMES, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD } from "./redact-syntax.js";
-export { REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD };
-/** Report markers: a value inside one is never registered, so scrubbing a sanitized text again changes nothing. */
-export const MARKERS = [REDACTED, WITHHELD, TOO_DEEP, REPEATED, TOO_LARGE];
+import { KNOWN_AUTH_SCHEMES, MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD } from "./redact-syntax.js";
+export { MARKERS, REPEATED, TOO_DEEP, TOO_LARGE, WITHHELD };
 
 /** Sorted ranges with every report marker in text cut out of them, so scrubbing a sanitized text changes nothing. */
 export function withoutMarkers(text: string, ranges: Array<[number, number]>): Array<[number, number]> {
@@ -339,25 +337,47 @@ export function applySpans(text: string, spans: Array<[number, number]>): string
   return spans.length === 0 ? text : applyEdits(text, mergeSpans(spans).map(([start, end]) => [start, end, REDACTED]));
 }
 
-const TAG_LABEL = /<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+const TAG_LABEL = /<\/?[\p{L}_][\p{L}\p{N}_.:-]{0,318}(?=[\s/>])/u;
+/** A comment, CDATA section or processing instruction, or else a tag's name (as TAG_LABEL, or of any length). */
+const LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_][\p{L}\p{N}_.:-]{0,318})(?=[\s/>])/gu;
+const FULL_LABEL = /<!--|<!\[CDATA\[|<\?|<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu;
 export const firstTagStart = (text: string): number => text.search(TAG_LABEL);
 
-function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false): Generator<[string, number, number]> {
-  const open = new Set<string>();
-  const tags = fullAttributes ? /<(\/?)([\p{L}_:][\p{L}\p{M}\p{N}_.:\u00B7-]*)(?=[\s/>])/gu : new RegExp(TAG_LABEL);
+function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = false, names: ReadonlySet<string> = new Set()): Generator<[string, number, number]> {
+  const [open, unclosed] = [new Set<string>(), new Set<string>()];
+  // Where the last comment, CDATA section or processing instruction ends, and the last quoted attribute value.
+  let [sectionEnd, quotedEnd] = [0, 0];
+  const tags = new RegExp(fullAttributes ? FULL_LABEL : LABEL);
   const attribute = fullAttributes && new RegExp(XML_ATTRIBUTE);
   for (let match; (match = tags.exec(text)); ) {
     const [label, closing, name] = match;
+    if (name === undefined) {
+      // A name collected from a value counts wherever it stands; a copy inside these sections is text, not a name.
+      // With full attributes a comment or CDATA section is skipped wherever it opens, also in a processing instruction.
+      if (!pairedClosers || ((!fullAttributes || label === "<?") && match.index < Math.max(sectionEnd, quotedEnd))) continue;
+      const closer = label === "<!--" ? "-->" : label === "<?" ? "?>" : "]]>";
+      const end = unclosed.has(closer) ? -1 : text.indexOf(closer, tags.lastIndex);
+      if (fullAttributes && closer !== "?>") {
+        if (end < 0) break;
+        tags.lastIndex = end + closer.length;
+      } else if (end < 0) unclosed.add(closer); // An opener that nothing closes starts no section.
+      else sectionEnd = end + closer.length;
+      continue;
+    }
+    // The tags of a credential element are read in a section too, so their names stay.
+    const literal = match.index < sectionEnd && !isTextKeyword(name.slice(name.lastIndexOf(":") + 1), names);
+    // The full attributes of a literal opener are still read past: a quoted value holds no tags.
+    if (literal && (closing || !attribute)) continue;
     if (closing && pairedClosers && !open.has(name)) continue;
     const end = match.index! + label.length;
-    yield [name, match.index!, end];
+    if (!literal) yield [name, match.index!, end];
     if (closing) continue;
-    if (pairedClosers) open.add(name);
+    if (pairedClosers && !literal) open.add(name);
     if (attribute) {
       attribute.lastIndex = end;
       for (let part; (part = attribute.exec(text)); ) {
         const start = part.index + part[0].search(/\S/);
-        if (part[0].includes("=")) yield [part[1], start, start + part[1].length];
+        if (!literal && part[0].includes("=")) yield [part[1], start, start + part[1].length];
         tags.lastIndex = attribute.lastIndex;
       }
       continue;
@@ -366,6 +386,7 @@ function* markupLabels(text: string, pairedClosers: boolean, fullAttributes = fa
     const attributes = text.slice(end, end + 640);
     for (const part of attributes.matchAll(/"(?:[^"]*)"|'(?:[^']*)'|\s+([\p{L}_][\p{L}\p{N}_.:-]*)(?=\s*=)|[<>"']/gu)) {
       if (part[0].length === 1) break;
+      if (/["']/.test(part[0][0])) quotedEnd = end + part.index! + part[0].length;
       if (part[1]) {
         const start = end + part.index! + part[0].length - part[1].length;
         yield [part[1], start, start + part[1].length];
@@ -384,8 +405,8 @@ export function tagLabelNames(text: string): Set<string> {
 }
 
 /** The parts of a match that fall outside tag and attribute labels. */
-export function outsideTagLabels(text: string, spans: UrlRange[], fullAttributes = false): UrlRange[] {
-  const tags = Array.from(markupLabels(text, true, fullAttributes), ([, start, end]): UrlRange => [start, end]);
+export function outsideTagLabels(text: string, spans: UrlRange[], names: ReadonlySet<string>, fullAttributes = false): UrlRange[] {
+  const tags = Array.from(markupLabels(text, true, fullAttributes, names), ([, start, end]): UrlRange => [start, end]);
   return partitionSpans(spans, mergeSpans(tags))[0];
 }
 

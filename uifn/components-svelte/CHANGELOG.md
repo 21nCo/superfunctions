@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.51
+
+- Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
+- Input and Textarea: typed text stays when another prop changes, a value the app takes away empties the field, and a form reset goes back to the `defaultValue`; see `@uifn/svelte` 0.0.52.
+- Add composed `Switch` and `SegmentGroup`: one tag each, with bindable `checked` and `value`, accessible names, keyboard use and form support.
+- Add composed `TooltipLayer`: put it on the page once, and every element with `data-uifn-tip` gets its tooltip, with an optional shortcut in `data-uifn-tip-keys`.
+- The composed `Dialog` and `Menu` take a `triggerControl` snippet for the app's own button or link, and a `container`.
+- The composed `Menu` takes `placement`; its items take `href`, `target` and `rel` for links, and `tone: 'danger'`.
+- The composed `Tooltip` passes `container` on to its bubble.
+- Badge accepts the `warning` and `info` variants.
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.49
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
 ## 0.0.48
 
 - Update dependency pins for the arrow-key focus fixes in @uifn/core.

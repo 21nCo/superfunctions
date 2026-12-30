@@ -1,6 +1,6 @@
 ---
 title: "Claude"
-description: "Wire DataFn into Claude Code and Claude Desktop with project memory, raw-markdown lookups, and MCP."
+description: "Wire DataFn into Claude Code with project memory, skills, and raw-markdown lookups."
 audience: guide
 applies_to: both
 ---
@@ -57,23 +57,7 @@ Each skill is a short Markdown file. Claude Code loads them based on the current
 
 ## Claude Desktop
 
-Claude Desktop supports MCP servers via `claude_desktop_config.json`:
-
-**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows:** `%APPDATA%/Claude/claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "datafn": {
-      "command": "node",
-      "args": ["/abs/path/to/datafn-mcp/index.js"]
-    }
-  }
-}
-```
-
-After restart, Claude Desktop exposes the DataFn MCP tools as native skills. See [MCP](/docs/ai-resources/mcp) for the reference server.
+DataFn has nothing to install in Claude Desktop yet: a docs helper for coding tools is planned and not released. See [MCP](/docs/ai-resources/mcp) for what works today.
 
 ## One-click open
 
