@@ -2,7 +2,7 @@
 
 ## 0.0.52
 
-- Refresh the catalog and preset pins for the Svelte textarea fix and the matching UIfn package versions.
+- Refresh the catalog and preset pins for the Svelte Input and Textarea fix and the matching UIfn package versions.
 
 ## 0.0.51
 

@@ -148,6 +148,25 @@ export function describeTextValue(parts: string, roots: Record<Element, Componen
       },
     );
 
+    it.runIf(element === 'input' && drawn)('keeps a cleared date input empty after a swap with an invalid default', async () => {
+      const invalidDefault = '2026-12-24T00:00';
+      const { setField, swap } = await show({ mode: 'none', field: { type: 'date', defaultValue: invalidDefault } });
+      const original = field();
+      expect([original.defaultValue, shown()]).toEqual([invalidDefault, '']);
+      await type('2026-12-25');
+      expect(shown()).toBe('2026-12-25');
+      await type('');
+      expect(shown()).toBe('');
+
+      await swap();
+      expect(field()).not.toBe(original);
+      expect([field().defaultValue, shown()]).toEqual([invalidDefault, '']);
+
+      await setField({ type: 'date', defaultValue: '2026-12-31' });
+      expect(field().defaultValue).toBe('2026-12-31');
+      expect(shown()).toBe('');
+    });
+
     it.runIf(element === 'textarea' && drawn).each([['untouched', false], ['emptied and reset', true]] as const)(
       'follows a new default after swapping a textarea that was %s',
       async (_state, resetAfterEdit) => {
