@@ -24,6 +24,11 @@ function checkLabel(kind: 'service' | 'name', value: unknown): void {
 
 export function checkService(service: unknown): void {
   checkLabel('service', service);
+  // Windows files an entry as `<name>.<service>`, so with a dot here two services could share one entry. Refused on
+  // every system, so that a program does not find out only on Windows.
+  if ((service as string).includes('.')) {
+    throw new KeyStoreError('failed', 'The service must not contain a dot, because on Windows two services could then share one entry.');
+  }
 }
 
 export function checkName(name: unknown): void {

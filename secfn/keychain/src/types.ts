@@ -1,5 +1,8 @@
 export interface KeyStoreOptions {
-  /** The name the entries are filed under in the system's key store. The person sees it there. */
+  /**
+   * The name the entries are filed under in the system's key store. The person sees it there.
+   * It must not contain a dot, on any system: on Windows two services could then share one entry.
+   */
   service: string;
   /** How long one call may take, in milliseconds, before it answers `locked`. Default: 60 seconds. */
   timeoutMs?: number;

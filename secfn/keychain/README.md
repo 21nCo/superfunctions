@@ -10,7 +10,7 @@ npm install @secfn/keychain
 ```ts
 import { KeyStoreError, openKeyStore } from '@secfn/keychain';
 
-const keys = openKeyStore({ service: 'My Program' });
+const keys = openKeyStore({ service: 'My Program' }); // no dot in the service
 
 const state = await keys.available(); // { ok: true } or { ok: false, reason }
 if (!state.ok) throw new Error(`No key store: ${state.reason}`);
@@ -82,9 +82,9 @@ On Linux the connection to the Secret Service is made on the main thread, before
 
 - **Windows size limit.** One credential holds 2,560 bytes. `set` refuses a longer secret with `failed` before it writes
   anything, so an earlier value stays. Secrets are not split over several entries.
-- **Windows names.** An entry is filed as `<name>.<service>` without regard to case. Names that differ only in case are
-  the same entry. With dots, two pairs can meet: name `a.b` of service `c` is the entry of name `a` of service `b.c`.
-  `names()` of service `c` also lists the entries of service `b.c`. Use a service name without a dot, and no `*` or `?`.
+- **Windows names.** An entry is filed as `<name>.<service>` without regard to case. Names or services that differ only in
+  case share an entry. Other services of this package never do, because a service must not contain a dot. `names()` of
+  service `c` still lists what another program filed under a name that ends in `.c`. Use no `*` or `?` in a service.
 - **Who can read.** The macOS permission belongs to the program that saved the entry, which is `node` itself. Another
   script run by the same `node` can read the entry without a question. After Node is updated or replaced, macOS may ask
   again. On Windows and on most Linux desktops every program of the signed-in person can read the entries.
@@ -102,7 +102,8 @@ Keep your own list of names when you can, and use `get` for one entry.
 
 ## Limits of the input
 
-`service` and names: not empty, no control characters, at most 255 bytes in UTF-8. A secret: not empty and valid
+`service` and names: not empty, no control characters, at most 255 bytes in UTF-8. `service`: also no dot, on every
+system, because on Windows two services could then share one entry. Names may contain dots. A secret: not empty and valid
 Unicode. `timeoutMs`: above 0 and at most 2,147,483,647. Anything else is `failed`, before the library is loaded.
 
 ## Tests

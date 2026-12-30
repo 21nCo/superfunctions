@@ -284,6 +284,14 @@ describe('input', () => {
     expect(fake.state.loads).toBe(0);
   });
 
+  it.each(['darwin', 'linux', 'win32'] as const)('refuses a service with a dot, but not such a name (%s)', async (platform) => {
+    const fake = fakeKeyring(platform);
+    expect(() => fake.open({ service: 'b.c' })).toThrow(expect.objectContaining({ reason: 'failed', message: expect.stringContaining('must not contain a dot') }));
+    expect(fake.state.loads).toBe(0);
+    await fake.open({ service: 'c' }).set('a.b', 'test-secret');
+    expect(await fake.open({ service: 'c' }).names()).toEqual(['a.b']);
+  });
+
   it('accepts spaces, other scripts and 255 bytes', async () => {
     const store = fakeKeyring().open({ service: 'Subset Usage 東京' });
     await store.set('x'.repeat(255), 'test-secret');
