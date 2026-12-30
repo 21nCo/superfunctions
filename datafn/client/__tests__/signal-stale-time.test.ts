@@ -4,7 +4,7 @@
  * local write may have changed it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getJoinStoreKey } from "@datafn/core";
+import { getJoinStoreKey, KV_RESOURCE_NAME } from "@datafn/core";
 import { createDatafnClient, type DatafnClientConfig, type DatafnNativeSyncController } from "../src/client.js";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { EventBus } from "../src/events/bus.js";
@@ -337,14 +337,9 @@ describe("local writes while no one subscribes", () => {
       encrypt: async () => { throw new Error("no key"); },
       decrypt: async () => new Uint8Array(),
     };
-    const client = createClient({
-      e2ee: {
-        enabled: true,
-        provider,
-        plaintextFields: ({ resource }: { resource: string }) => resource === "note" ? ["label"] : [],
-      } as any,
-    });
-    const list = client.table("note").signal({}, fresh);
+    const client = createClient({ e2ee: { enabled: true, provider } });
+    // With encryption, only the key-value table is read from the server.
+    const list = client.table(KV_RESOURCE_NAME).signal({}, fresh);
     await visit(list);
     const steps = [{ mutation: { resource: "other", version: 1, ...insert() } }];
     await expect(client.transact({ steps })).rejects.toThrow();
