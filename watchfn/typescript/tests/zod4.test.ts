@@ -88,6 +88,42 @@ it("accepts the legacy configuration as 0.0.5 did", () => {
     .toMatchObject([{ code: "invalid_type", path: ["auth", "apiKey"] }]);
 });
 
+it("keeps the legacy configuration schema composable, with the same refusals", () => {
+  const { shape } = WatchFnConfigSchema;
+  const auth = shape.auth.unwrap();
+  expect(Object.keys(shape)).toEqual(["name", "projectId", "storage", "auth"]);
+  expect(Object.keys(auth.shape)).toEqual(["enabled", "apiKey"]);
+
+  const extended = WatchFnConfigSchema.extend({ region: shape.name });
+  expectTypeOf(extended.parse({ name: "example", region: "example-region" }))
+    .toExtend<WatchFnConfig & { region: string }>();
+  expect(extended.parse({ name: "example", region: "example-region", extra: true }))
+    .toEqual({ name: "example", region: "example-region" });
+  expect(extended.safeParse({ name: "example" }).error?.issues).toMatchObject([{ path: ["region"] }]);
+  expect(WatchFnConfigSchema.pick({ name: true }).parse({ name: "example", projectId: "left-out" })).toEqual({ name: "example" });
+  expect(WatchFnConfigSchema.omit({ name: true }).parse({ projectId: "example-project" })).toEqual({ projectId: "example-project" });
+  expect(WatchFnConfigSchema.strict().safeParse({ name: "example", extra: true }).success).toBe(false);
+  expect(auth.extend({ role: shape.name }).parse({ role: "example-role" })).toEqual({ role: "example-role" });
+
+  for (const schema of [WatchFnConfigSchema.partial(), auth, auth.extend({}), extended.partial()]) {
+    expect(schema.safeParse({}).success).toBe(true);
+    for (const value of [new Date(0), new Map(), new Set(), Promise.resolve()]) {
+      expect(schema.safeParse(value).error?.issues).toMatchObject([{ code: "invalid_type", path: [] }]);
+    }
+  }
+});
+
+it("never reads an unknown catch field of the legacy configuration or its auth", () => {
+  const withCatchGetter = (fields: object) => Object.defineProperty({ ...fields }, "catch", {
+    enumerable: true,
+    get() { throw new Error("catch was read"); },
+  });
+  const auth = { apiKey: "example-api-key" };
+  expect(WatchFnConfigSchema.parse(withCatchGetter({ name: "example", auth: withCatchGetter(auth) })))
+    .toEqual({ name: "example", auth });
+  expect(WatchFnConfigSchema.parse(withCatchGetter({ name: "example", then: "not callable" }))).toEqual({ name: "example" });
+});
+
 it("keeps the 0.0.5 types assignable in both directions", () => {
   type BugReport005 = Record<string, unknown> & {
     id: string;

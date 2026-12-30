@@ -2,18 +2,31 @@ import { z } from "zod";
 import type { QueryOptions } from "../query/types";
 
 function isBuiltIn(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   if (value instanceof Date || value instanceof Map || value instanceof Set) return true;
-  const { then, catch: onRejected } = (value ?? {}) as { then?: unknown; catch?: unknown };
-  return typeof then === "function" && typeof onRejected === "function";
+  // Read `catch` only behind a callable `then`: otherwise it is an unknown field, which is never read.
+  const candidate = value as { then?: unknown; catch?: unknown };
+  return typeof candidate.then === "function" && typeof candidate.catch === "function";
 }
 
-/** Refuses dates, maps, sets and promises, which z.object() alone would read as objects. */
+/**
+ * An object schema that refuses dates, maps, sets and promises, which z.object() alone would read as
+ * objects. Schemas derived from it, such as with .extend() or .pick(), are built by the same
+ * constructor and refuse them too.
+ */
+const ConfigObject = z.core.$constructor<z.ZodObject>("WatchFnConfigObject", (schema, definition) => {
+  z.ZodObject.init(schema, definition);
+  const parse = schema._zod.parse;
+  schema._zod.parse = (payload, context) => {
+    if (!isBuiltIn(payload.value)) return parse(payload, context);
+    payload.issues.push({ code: "invalid_type", expected: "object", input: payload.value, inst: schema });
+    return payload;
+  };
+});
+
 function configObject<Shape extends z.ZodRawShape>(shape: Shape) {
-  return z.preprocess((value, context) => {
-    if (!isBuiltIn(value)) return value;
-    context.issues.push({ code: "invalid_type", expected: "object", input: value });
-    return z.NEVER;
-  }, z.object(shape));
+  const schema = z.object(shape);
+  return new ConfigObject(schema.def) as unknown as typeof schema;
 }
 
 export const WatchFnConfigSchema = configObject({
