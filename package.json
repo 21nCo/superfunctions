@@ -59,6 +59,7 @@
     "memoryfn/docs",
     "memoryfn/bare",
     "secfn/core",
+    "secfn/keychain",
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
