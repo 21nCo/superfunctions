@@ -56,7 +56,7 @@ it("awaits a deletion that is still running when the cleanup deadline passes", a
     const { adapter, calls, connection } = setup(async ({ method, url }, next) => {
       if (delayOwnership && method === "GET" && url.pathname.endsWith(machineId)) {
         delayOwnership = false;
-        await new Promise(resolve => setTimeout(resolve, 9_500));
+        await new Promise(resolve => setTimeout(resolve, 44_500));
       }
       if (method === "DELETE") {
         await new Promise(resolve => setTimeout(resolve, 1_000));
@@ -69,7 +69,7 @@ it("awaits a deletion that is still running when the cleanup deadline passes", a
     delayOwnership = true;
     let cleanupFinished = false;
     const result = live.cleanup().catch(error => error).finally(() => { cleanupFinished = true; });
-    await vi.advanceTimersByTimeAsync(10_001);
+    await vi.advanceTimersByTimeAsync(45_001);
     const finishedAtDeadline = cleanupFinished;
     await vi.advanceTimersByTimeAsync(1_000);
     expect(finishedAtDeadline).toBe(false);
@@ -77,6 +77,27 @@ it("awaits a deletion that is still running when the cleanup deadline passes", a
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
     expect(await result).toMatchObject({ errors: [{ code: "STOP_FAILED" }] });
     expect(await adapter.get(machineId)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("starts deletion immediately and confirms absence when the list clears after 20 seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const { adapter, calls, connection } = setup();
+    let beforeDeletion: Awaited<ReturnType<typeof adapter.list>> | undefined;
+    const began = Date.now();
+    const list: typeof adapter.list = filter => beforeDeletion && Date.now() < began + 20_000
+      ? Promise.resolve(beforeDeletion) : adapter.list(filter);
+    const live = guardLiveInstabox({ ...adapter, list }, run, connection);
+    await live.adapter.create(request);
+    beforeDeletion = await adapter.list({ runfnLive: run });
+    const result = live.cleanup().catch(error => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toBeUndefined();
   } finally {
     vi.useRealTimers();
   }
@@ -116,7 +137,7 @@ it("keeps an unacknowledged create open after a repeated stop of an older machin
   vi.useFakeTimers();
   try {
     const outcome = live.cleanup().catch(error => error);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     expect(await outcome).toMatchObject({ errors: [{ code: "RESULT_UNKNOWN" }] });
   } finally {
     vi.useRealTimers();
@@ -139,7 +160,7 @@ it.each(["still present", "read failure"])("checks a previously stopped machine 
     await live.adapter.stop(first.id);
     verify = true;
     const cleanup = live.cleanup().catch(error => error);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     expect(await cleanup).toMatchObject({ errors: [{ code: "STOP_FAILED" }] });
     expect(reads).toBeGreaterThan(1);
   } finally {
@@ -156,18 +177,26 @@ it("accepts a direct missing result when the run's active machine is already gon
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
-it("still stops a known machine when the run listing fails", async () => {
-  let failList = false;
-  const { adapter, calls, connection } = setup(({ url }, next) =>
-    failList && url.pathname === "/v1/machines" ? failure(503, "host_unavailable") : next());
+it.each(["once", "every time"])("still stops a known machine when the run listing fails %s", async failures => {
+  let listReads = 0;
+  let cleaning = false;
+  const { adapter, calls, connection } = setup(({ url }, next) => {
+    if (cleaning && url.pathname === "/v1/machines" && (++listReads === 1 || failures === "every time")) {
+      return failure(503, "host_unavailable");
+    }
+    return next();
+  });
   const live = guardLiveInstabox(adapter, run, connection);
   const machine = await live.adapter.create(request);
-  failList = true;
+  cleaning = true;
   vi.useFakeTimers();
   try {
     const result = live.cleanup().catch(error => error);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(await result).toMatchObject({ errors: expect.arrayContaining([expect.objectContaining({ code: "STOP_FAILED" })]) });
+    await vi.advanceTimersByTimeAsync(failures === "once" ? 250 : 45_000);
+    if (failures === "once") expect(await result).toBeUndefined();
+    else expect(await result).toMatchObject({
+      message: expect.stringContaining("The machine list could not be read."), errors: [{ code: "STOP_FAILED" }],
+    });
     expect(await adapter.get(machine.id)).toBeNull();
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
   } finally {
@@ -182,8 +211,10 @@ it("does not delete a foreign machine mislabelled in the list", async () => {
   vi.useFakeTimers();
   try {
     const cleanup = guardLiveInstabox({ ...adapter, list }, run, connection).cleanup().catch(error => error);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(await cleanup).toMatchObject({ errors: [{ code: "STOP_FAILED" }] });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(await cleanup).toMatchObject({
+      message: expect.stringContaining("The machine was still listed at the end of cleanup."), errors: [{ code: "STOP_FAILED" }],
+    });
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(0);
   } finally {
     vi.useRealTimers();

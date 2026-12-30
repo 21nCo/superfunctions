@@ -41,6 +41,7 @@ function fixture({ problem, guest, comparison }: {
   let queued: { metadata: Record<string, string>; acceptedAt: number } | undefined;
   let operationReads = 0;
   let marked = false;
+  let processUnreadable = false;
   let complete: ReadableStreamDefaultController<Uint8Array> | undefined;
   const starts: Record<string, unknown>[] = [];
   const deleted: string[] = [];
@@ -122,6 +123,7 @@ function fixture({ problem, guest, comparison }: {
         } }));
       }
       if (argv[2].includes("ps -p")) {
+        if (processUnreadable) return sse(exit(4));
         if (!marked) return sse(exit(3));
         if (argv.at(-1) === "stop" && problem !== "ignore stop") {
           marked = false;
@@ -140,8 +142,9 @@ function fixture({ problem, guest, comparison }: {
     options: { open: (run: string, comparison?: typeof secret) => openSession(connection, run, comparison),
       signal: new AbortController().signal, log },
     starts, deleted, calls, place, expiry, log,
-    finishCaller(survives: boolean) {
-      marked = survives;
+    finishCaller(outcome: "ended" | "survived" | "unreadable") {
+      marked = outcome === "survived";
+      processUnreadable = outcome === "unreadable";
       complete?.enqueue(Buffer.from(exit(137)));
       complete?.close();
       complete = undefined;
@@ -203,7 +206,7 @@ it.each(["settles", "stays queued", "cannot delete"] as const)("handles an inter
     const result = runPoints([point], { ...provider.options, signal: controller.signal }).catch(error => error);
     await vi.advanceTimersByTimeAsync(100);
     controller.abort(new Error("test interruption"));
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(46_000);
     const outcome = await result;
     expect(provider.starts).toHaveLength(1);
     if (comparison === "settles") {
@@ -229,7 +232,7 @@ it("deletes a visible comparison machine even when the create status stays unava
     const deleteAt = new Date(Date.now() + MINUTE).toISOString();
     const point: Point = ({ use }) => use(async session => { await session.start(MINUTE); }, secret);
     const result = runPoints([point], provider.options).catch(error => error);
-    await vi.advanceTimersByTimeAsync(11_000);
+    await vi.advanceTimersByTimeAsync(46_000);
     expect(provider.deleted).toEqual([machineId]);
     expect(await result).toMatchObject({
       message: "Machine cleanup could not be confirmed. Comparison machine " + machineId + ". Scheduled automatic deletion: " + deleteAt + ".",
@@ -348,7 +351,11 @@ it.each([false, true])("checks process absence after stopping via RunFn (ignored
   }
 });
 
-it.each([false, true])("requires the process to survive the killed caller (survives: %s)", async survives => {
+it.each([
+  ["ended", "command ended with its caller"],
+  ["survived", "command survived SIGKILL"],
+  ["unreadable", undefined],
+] as const)("checks lease expiry when the process status after SIGKILL is %s", async (outcome, message) => {
   vi.useFakeTimers();
   try {
     const provider = fixture();
@@ -361,7 +368,7 @@ it.each([false, true])("requires the process to survive the killed caller (survi
         ? Promise.reject(new DOMException("Test caller exited.", "AbortError")) : provider.connection.fetch(...input);
       Object.assign(events, { kill: () => {
         exited = true;
-        provider.finishCaller(survives);
+        provider.finishCaller(outcome);
         queueMicrotask(() => events.emit("exit", null, "SIGKILL"));
         return true;
       } });
@@ -377,14 +384,55 @@ it.each([false, true])("requires the process to survive the killed caller (survi
     await vi.advanceTimersByTimeAsync(MINUTE + 10_000);
     expect(provider.calls.filter(call => call.startsWith("PATCH "))).toEqual([]);
     await childRun;
-    if (survives) {
+    if (message) {
       expect(await result).toBeUndefined();
-      expect(provider.log).toHaveBeenCalledWith(expect.stringContaining("command survived SIGKILL"));
+      expect(provider.log).toHaveBeenCalledWith(`Killed caller: ${message}.`);
+      expect(provider.log).toHaveBeenCalledWith("Killed caller: machine deletion confirmed after lease expiry.");
       expect(provider.deleted).toHaveLength(0);
     } else {
-      expect(await result).toMatchObject({ message: "The command did not survive the caller exit." });
+      expect(await result).toMatchObject({ message: "The process query failed." });
+      expect(provider.log).not.toHaveBeenCalledWith(expect.stringContaining("Killed caller:"));
       expect(provider.deleted).toHaveLength(1);
     }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["disappears after 20 seconds", undefined],
+  ["recovers from a failed list read", undefined],
+  ["stays listed", "The machine was still listed at the end of the check."],
+  ["never gets a readable list", "The machine list could not be read."],
+] as const)("checks lease deletion when the machine %s", async (outcome, message) => {
+  vi.useFakeTimers();
+  try {
+    const leaseEnd = Date.now() + MINUTE;
+    const deletionPending = () => outcome === "disappears after 20 seconds" && Date.now() < leaseEnd + 20_000;
+    let listReads = 0;
+    const ctx = {
+      run: "test-run",
+      signal: new AbortController().signal,
+      detail: async () => {
+        if (Date.now() < leaseEnd) {
+          return { state: "running", metadata: { runfnLive: "test-run" }, deleteAt: new Date(leaseEnd).toISOString() };
+        }
+        return deletionPending() ? { state: "deleting" } : null;
+      },
+      list: async () => {
+        listReads++;
+        if (outcome === "never gets a readable list" || (outcome === "recovers from a failed list read" && listReads === 1)) {
+          throw new Error("Test list read failed.");
+        }
+        return outcome === "stays listed" || deletionPending()
+          ? [{ id: machineId, metadata: { runfnLive: "test-run" }, expiresAt: leaseEnd }] : [];
+      },
+    } satisfies Pick<PointSession, "run" | "signal" | "detail" | "list">;
+    const result = confirmLeaseGone(ctx, { id: machineId, leaseEnd, hardEnd: leaseEnd + 2 * MINUTE }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(MINUTE + (message ? 45_000 : 20_000));
+    expect(listReads).toBeGreaterThan(1);
+    if (message) expect(await result).toMatchObject({ message: expect.stringContaining(message) });
+    else expect(await result).toBeUndefined();
   } finally {
     vi.useRealTimers();
   }

@@ -2,7 +2,8 @@ import { RunFnError, type RunFnAdapter } from "@runfn/core";
 import { connect, getMachine, record } from "../http.js";
 
 export const MAX_LIFE_MS = 240_000;
-const READBACK_MS = 10_000;
+export const CLEANUP_CONFIRM_MS = 45_000;
+const DETAIL_TIMEOUT_MS = 10_000;
 
 export type TrackedCreate = {
   id: string;
@@ -35,7 +36,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     return (await real.list(label)).filter(({ metadata }) => metadata?.runfnLive === run);
   }
 
-  function details(id: string, signal = AbortSignal.timeout(READBACK_MS)) {
+  function details(id: string, signal = AbortSignal.timeout(DETAIL_TIMEOUT_MS)) {
     return getMachine(api, id, signal);
   }
 
@@ -123,10 +124,10 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       const hasCandidate = () => [...knownIds, ...observed].some(appeared);
       const controller = new AbortController();
       const { signal } = controller;
-      const deadline = Date.now() + READBACK_MS;
-      const timer = setTimeout(() => controller.abort(), READBACK_MS);
+      const deadline = Date.now() + CLEANUP_CONFIRM_MS;
+      const timer = setTimeout(() => controller.abort(), CLEANUP_CONFIRM_MS);
       let listedOnce = false;
-      let listFailed = false;
+      let listed: Awaited<ReturnType<typeof owned>> | undefined;
       let absent = false;
       let confirmed = false;
       let following = false;
@@ -140,7 +141,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
             following = true;
             void create.wait(signal).then(() => { ended = create; }, () => {}).finally(() => { following = false; });
           }
-          const listed = await owned().catch(() => { listFailed = true; return undefined; });
+          listed = await owned().catch(() => undefined);
           if (signal.aborted || Date.now() >= deadline) {
             absent = false;
             break;
@@ -175,9 +176,14 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       }
       const failures: RunFnError[] = [];
       const unresolved = uncertain !== undefined || (watch && !hasCandidate());
-      if (listFailed || (!confirmed && (!absent || !unresolved))) failures.push(new RunFnError("STOP_FAILED"));
+      if (listed === undefined || (!confirmed && (!absent || !unresolved))) failures.push(new RunFnError("STOP_FAILED"));
       if (unresolved) failures.push(new RunFnError("RESULT_UNKNOWN"));
-      if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");
+      if (failures.length) {
+        let message = "Instabox live test cleanup could not be confirmed.";
+        if (listed === undefined) message += " The machine list could not be read.";
+        else if (listed.length > 0) message += " The machine was still listed at the end of cleanup.";
+        throw new AggregateError(failures, message);
+      }
     },
   };
 }

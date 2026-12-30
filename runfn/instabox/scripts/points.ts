@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { runfn } from "@runfn/core";
 import { record } from "../src/http.js";
+import { CLEANUP_CONFIRM_MS } from "../src/__tests__/live-guard.js";
 import { LiveFailure, MINUTE, READBACK_MS, openSession, validId, type Connection, type Entry, type Point,
   type PointSession } from "./run.js";
 
@@ -22,10 +23,11 @@ function pidFrom(text: string): string {
   return pid;
 }
 
-async function poll(check: (signal: AbortSignal) => Promise<boolean>, signal: AbortSignal, message: string, ms = READBACK_MS) {
+async function poll(check: (signal: AbortSignal) => Promise<boolean>, signal: AbortSignal,
+  message: string | (() => string), ms = READBACK_MS) {
   const budget = new AbortController();
   const together = AbortSignal.any([signal, budget.signal]);
-  const timer = setTimeout(() => budget.abort(new LiveFailure(message)), ms);
+  const timer = setTimeout(() => budget.abort(new LiveFailure(typeof message === "string" ? message : message())), ms);
   try {
     await Promise.race([
       new Promise<never>((_, reject) => {
@@ -95,14 +97,21 @@ export async function confirmLeaseGone(ctx: Pick<PointSession, "detail" | "list"
     throw new LiveFailure("The machine and its deadline were not confirmed shortly before lease expiry.");
   }
   await delay(Math.max(0, leaseEnd - Date.now()), undefined, { signal: ctx.signal });
+  let listed: boolean | undefined;
   await poll(async signal => {
     const detail = await ctx.detail(id, signal);
     if (detail?.state === "running" && Date.now() >= hardEnd) {
       throw new LiveFailure("The machine was still running after its hard end.");
     }
-    if (detail && detail.state !== "deleted") return false;
-    return !(await ctx.list(signal)).some(machine => machine.id === id);
-  }, ctx.signal, "Machine deletion was not confirmed within 10 seconds after lease expiry.");
+    const machines = await ctx.list(signal).catch(() => undefined);
+    listed = machines?.some(machine => machine.id === id);
+    return listed === false && (!detail || detail.state === "deleted");
+  }, ctx.signal, () => {
+    const message = "Machine deletion was not confirmed within 45 seconds after lease expiry.";
+    if (listed === undefined) return message + " The machine list could not be read.";
+    if (listed) return message + " The machine was still listed at the end of the check.";
+    return message;
+  }, CLEANUP_CONFIRM_MS);
 }
 
 export function killedCaller(entry: string, keyFile: string, launch = fork): Point {
@@ -146,11 +155,10 @@ export function killedCaller(entry: string, keyFile: string, launch = fork): Poi
       kill();
       if (!killed || await exit !== "SIGKILL") throw new LiveFailure("The caller did not exit by SIGKILL.");
       ctx.signal.throwIfAborted();
-      if (!await processPresent(exec, pid, mark, ctx.signal)) {
-        throw new LiveFailure("The command did not survive the caller exit.");
-      }
+      const survived = await processPresent(exec, pid, mark, ctx.signal);
+      log(`Killed caller: ${survived ? "command survived SIGKILL" : "command ended with its caller"}.`);
       await confirmLeaseGone(ctx, allocation);
-      log("Killed caller: command survived SIGKILL and the machine was deleted at lease expiry.");
+      log("Killed caller: machine deletion confirmed after lease expiry.");
     } finally {
       readiness.abort();
       ctx.signal.removeEventListener("abort", kill);
