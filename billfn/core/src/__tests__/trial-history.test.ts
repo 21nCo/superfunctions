@@ -637,17 +637,31 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
-  it('applies an active state of a price without a trial while billing events cannot be read', async () => {
+  it.each([
+    ['applies', 'without', 'billingEvents'], ['applies', 'without', 'checkoutSessions'],
+    ['applies', 'without', 'replacedProviderReferences'],
+    ['does not apply', 'with', 'checkoutSessions'], ['does not apply', 'with', 'replacedProviderReferences']
+  ] as const)('%s an active state of a price %s a trial while %s cannot be read', async (outcome, _trial, model) => {
+    const applies = outcome === 'applies';
     const env = await setup(false, 'stripe');
     const instance = env.server(false, env.catalog.plans.map((plan) =>
-      ({ ...plan, prices: plan.prices.map((price) => ({ ...price, trialDays: undefined })) })));
+      ({ ...plan, prices: plan.prices.map((price) => ({ ...price, trialDays: applies ? undefined : 7 })) })));
     const { checkoutSession } = await env.checkout('basic', instance);
     env.setVerification(async () => observation('failed'));
     expect((await env.verify(checkoutSession, instance)).ok).toBe(true);
-    const repair = rejectRead(env, 'billingEvents', new Error('test billing event read failure'));
-    await env.deliver(observation('active'), later, instance, checkoutSession.checkoutSessionId, 'metadata');
-    repair();
-    expect(await env.subscriptions()).toMatchObject([{ status: 'active' }]);
+    const failure = new Error('test history read failure');
+    if (model === 'billingEvents') rejectRead(env, model, failure);
+    else {
+      env.hooks.afterFindMany = (args) => {
+        if (args.model === model && (model !== 'checkoutSessions' || args.orderBy)) throw failure;
+      };
+    }
+    const delivery = env.deliver(observation('active'), later, instance, checkoutSession.checkoutSessionId, 'metadata');
+    if (applies) await delivery;
+    else await expect(delivery).rejects.toThrow(failure.message);
+    env.hooks.afterFindOne = undefined;
+    env.hooks.afterFindMany = undefined;
+    expect(await env.subscriptions()).toMatchObject([{ status: applies ? 'active' : 'failed' }]);
     expect(await env.consumed()).toEqual([]);
   });
 

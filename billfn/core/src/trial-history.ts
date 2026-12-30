@@ -73,10 +73,10 @@ function hasDodoTrial(provider: BillingProviderName, reference: string | undefin
     typeof duration === 'number' && Number.isSafeInteger(duration) && duration > 0;
 }
 
-/** An optional history lookup for a checkout whose price has no catalog trial must not delay restoring access. */
-function offersNoTrial(deps: TrialDeps, checkout: BillFnCheckoutSession) {
-  const price = resolvePlan(deps.catalog, checkout.planKey)?.prices.find((candidate) =>
-    candidate.provider === checkout.provider && candidate.priceId === checkout.priceId
+/** An optional history lookup for a checkout or subscription whose price has no catalog trial must not delay restoring access. */
+function offersNoTrial(deps: TrialDeps, purchase: Pick<BillFnSubscription, 'planKey' | 'provider' | 'priceId'>) {
+  const price = resolvePlan(deps.catalog, purchase.planKey)?.prices.find((candidate) =>
+    candidate.provider === purchase.provider && candidate.priceId === purchase.priceId
   );
   return Boolean(price) && !(typeof price?.trialDays === 'number' && price.trialDays > 0);
 }
@@ -129,12 +129,20 @@ async function checkoutOwner(deps: TrialDeps, storage: TrialStorage, checkout: B
   return { reference: typeof providerSubscriptionId === 'string' ? providerSubscriptionId : undefined, contested: true };
 }
 
-/** The checkout that belongs to the row by a reference it holds, or held before the provider replaced it. */
+/**
+ * The checkout that belongs to the row by a reference it holds, or held before the provider replaced it. `null`: the
+ * lookup failed and no trial is at stake.
+ */
 async function boundCheckout(
   deps: TrialDeps, storage: TrialStorage, subscription: BillFnSubscription, allowUnavailable: boolean
 ) {
   const { provider, billingAccountId, providerCheckoutId, providerSubscriptionId, providerChargeId } = subscription;
-  const replaced = await storage.replacedReferencesOf(deps, subscription);
+  const unavailable = (error: unknown) => {
+    if (!allowUnavailable || !offersNoTrial(deps, subscription)) throw error;
+    return null;
+  };
+  const replaced = await storage.replacedReferencesOf(deps, subscription).catch(unavailable);
+  if (!replaced) return null;
   const bindings = {
     providerCheckoutId: [providerCheckoutId],
     providerSubscriptionId: [providerSubscriptionId, ...replaced],
@@ -152,7 +160,8 @@ async function boundCheckout(
       ],
       orderBy: [{ field: 'createdAt', direction: 'asc' }],
       namespace: deps.namespace
-    });
+    }).catch(unavailable);
+    if (!checkouts) return null;
     for (const checkout of checkouts) {
       const value = checkout[field as keyof typeof bindings];
       if (checkout.billingAccountId !== billingAccountId || !value || !values.includes(value)) continue;
@@ -196,7 +205,8 @@ async function findTrialCheckout(
   // Only the checkout reference led another subscription's state to this row. Neither the row nor the checkout is its own.
   if (checkout && providerSubscriptionId && state.providerSubscriptionId && providerSubscriptionId !== state.providerSubscriptionId &&
       (!state.providerChargeId || state.providerChargeId !== providerChargeId)) return { unproven: checkout };
-  const bound = await boundCheckout(deps, storage, subscription, allowUnavailable);
+  const bound = await boundCheckout(deps, storage, subscription, allowUnavailable && (!checkout || offersNoTrial(deps, checkout)));
+  if (bound === null) return {};
   if (bound) return { checkout: bound };
   if (!checkout) return {};
   if (!sameAccount) return { unproven: checkout };
@@ -262,7 +272,7 @@ async function storedTrialFamily(
   const optional = allowUnavailable && !dodoTrial && status !== 'trialing';
   const { checkout, unproven }: TrialCheckout = dodoTrial
     ? await findTrialCheckout(deps, storage, { subscription, state: { ...state, raw } })
-    : { checkout: await boundCheckout(deps, storage, subscription, optional) };
+    : { checkout: await boundCheckout(deps, storage, subscription, optional) ?? undefined };
   if (unproven) return undefined;
   const offer = checkout && await findTrialOffer(deps, storage, checkout, optional);
   const family = offer?.family;
