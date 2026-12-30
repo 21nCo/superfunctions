@@ -106,6 +106,8 @@ version 3. Other adapters should apply the generated schema diff for the same in
 A runtime request reads only the rows of its own tenant, and a request without a tenant
 only the rows stored without one, also when it names their namespace or environment by ID.
 A request with a token that belongs to a tenant must name that tenant, also when it uses IDs.
+A namespace without a tenant whose label has no letters (a-z) or digits cannot be named by
+that label when a token is created; its ID works.
 If a request without a tenant no longer finds a secret or set after the update from 0.0.4,
 reveal it by its ID as an operator of all tenants and save it again without a tenant.
 A caller bound to a namespace reads that namespace's audit events by its ID, also after a
