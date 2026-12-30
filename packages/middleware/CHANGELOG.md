@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+Epoch-aligned windows can store compact counters. With
+`epochCounterFormat: 'compact'`, a counter is a plain number at
+`<keyPrefix><key>:<window number>` that expires one window duration after its
+last hit. It can live in a `persistence` store without `incr`; then only checks
+of one limiter are counted exactly, and a cost above 1 is refused. The default
+format, `retained`, does not change.
+
 ## 0.4.1
 
 The rate limiter checks the type of every store answer it decides on. A wrong
