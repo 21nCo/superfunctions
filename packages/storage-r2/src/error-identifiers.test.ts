@@ -63,13 +63,30 @@ describe.each(codes)('identifiers of an S3 error with a %s code', (_kind, code) 
 });
 
 describe('S3 error fields', () => {
-  it('reads the Error element of a wrapped document, and the root when there is none', async () => {
+  it('reads the Error element of a wrapped document', async () => {
     const wrapped = await abortError(
       '<Response><UploadId>test-upload</UploadId><Error><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Error><RequestId>test-request</RequestId></Response>'
     );
     expect(wrapped).toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other', $metadata: { requestId: 'test-request' } });
-    expect(await abortError('<Response><Code>NoSuchUpload</Code><UploadId>test-other</UploadId></Response>'))
-      .toMatchObject({ name: 'NoSuchUpload', UploadId: 'test-other' });
+  });
+
+  it.each(codes)('names nothing for certain without an Error element, with a %s code', async (_kind, code) => {
+    expect(await abortError(`<Response><Code>${code}</Code><Key>test-key</Key><UploadId>test-upload</UploadId></Response>`))
+      .toMatchObject({ name: 'NoSuchUpload', Key: null, UploadId: null });
+    expect(await abortError(`<Response><Code>${code}</Code></Response>`)).toMatchObject({ Key: null, UploadId: null });
+  });
+
+  it.each(codes)('never takes the code of an Error from another element, with a %s code', async (_kind, code) => {
+    const nested = `<Code>${code}</Code><UploadId>test-other</UploadId>`;
+    for (const body of [
+      `<Error><Code/><Details>${nested}</Details></Error>`,
+      `<Error><Code><![CDATA[]]></Code><Details>${nested}</Details></Error>`,
+      `<Error><Details>${nested}</Details></Error>`,
+      `<Error><Error>${nested}</Error></Error>`,
+      `<Response>${nested}<Error><Code/></Error></Response>`,
+    ]) {
+      expect((await abortError(body)).name, body).toBe('R2RequestError');
+    }
   });
 
   it.each([

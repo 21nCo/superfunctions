@@ -178,13 +178,18 @@ interface XmlElement {
 }
 
 interface S3Document {
-  /** Text of the first non-empty `name` element, preferring a direct child of the `Error` (or root) element. */
+  /**
+   * Text of the first non-empty `name` element, preferring a direct child of
+   * the `Error` (or root) element. The `Code` of an `Error` is only ever its
+   * own: a nested one may be about another object or upload.
+   */
   text(name: string): string | undefined;
   /**
-   * What direct children of the `Error` (or root) element say `name` is:
-   * `undefined` when there is none, `null` when they are empty, nested or
-   * contradictory, or when the document breaks off, is malformed or holds more
-   * than one root or `Error`, since another part could name something else.
+   * What direct children of the `Error` element say `name` is: `undefined`
+   * when there is none, `null` when they are empty, nested or contradictory, or
+   * when the document has elements but no `Error`, breaks off, is malformed or
+   * holds more than one root or `Error`, since another part could name
+   * something else.
    */
   identifier(name: string): string | null | undefined;
 }
@@ -258,8 +263,8 @@ function readS3Document(xml: string): S3Document {
   const complete = at >= 0 && open.length === 0 && single;
 
   return {
-    text: (name) => direct.get(name) ?? anywhere.get(name),
-    identifier: (name) => (complete ? direct.get(name) : null),
+    text: (name) => direct.get(name) ?? (name === 'Code' && owner?.name === 'Error' ? undefined : anywhere.get(name)),
+    identifier: (name) => (complete && (!owner || owner.name === 'Error') ? direct.get(name) : null),
   };
 }
 

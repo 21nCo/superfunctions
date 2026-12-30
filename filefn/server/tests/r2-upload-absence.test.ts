@@ -6,8 +6,8 @@ import { DOCS_POLICY } from './local-storage-harness.js';
 
 const uploadId = 'test-upload';
 
-/** Sweeps an expired multipart upload whose abort R2 answers with a 404 and `fields` in its error. */
-async function sweep(fields: string) {
+/** Sweeps an expired multipart upload whose abort R2 answers with a 404 and `fields` in its `root` element. */
+async function sweep(fields: string, root = 'Error') {
   const database = memoryAdapter();
   const storage = createR2StorageAdapter({
     accountId: 'test-account', bucket: 'test-bucket', accessKeyId: 'test-access-key', secretAccessKey: 'test-secret-key',
@@ -16,7 +16,7 @@ async function sweep(fields: string) {
         return new Response(`<InitiateMultipartUploadResult><UploadId>${uploadId}</UploadId></InitiateMultipartUploadResult>`);
       }
       return url.includes(`uploadId=${uploadId}`)
-        ? new Response(`<Error>${fields}</Error>`, { status: 404 })
+        ? new Response(`<${root}>${fields}</${root}>`, { status: 404 })
         : new Response(null, { status: 204 });
     },
   });
@@ -53,6 +53,16 @@ describe.each([['plain', 'NoSuchUpload'], ['CDATA', '<![CDATA[NoSuchUpload]]>']]
     ['names two uploads', `<UploadId>${uploadId}</UploadId><UploadId>test-other</UploadId>`],
   ])('keeps the session and its upload ID when the answer %s', async (_label, fields) => {
     const { deletedSessions, session } = await sweep(`<Code>${code}</Code>${fields}`);
+    expect(deletedSessions).toBe(0);
+    expect(session).toMatchObject({ storageUploadId: uploadId });
+  });
+
+  it.each([
+    ['has no Error element', `<Code>${code}</Code><UploadId>${uploadId}</UploadId>`, 'Response'],
+    ['has only a nested code, beside an empty one', `<Code/><Details><Code>${code}</Code><UploadId>test-other</UploadId></Details>`, 'Error'],
+    ['has only a nested code', `<Details><Code>${code}</Code><UploadId>test-other</UploadId></Details>`, 'Error'],
+  ])('keeps the session and its upload ID when the answer %s', async (_label, fields, root) => {
+    const { deletedSessions, session } = await sweep(fields, root);
     expect(deletedSessions).toBe(0);
     expect(session).toMatchObject({ storageUploadId: uploadId });
   });
