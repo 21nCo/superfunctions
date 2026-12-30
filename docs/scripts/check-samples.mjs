@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import matter from "gray-matter";
@@ -11,7 +10,6 @@ import { readDocsContent } from "./content.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const defaultContent = join(repoRoot, "docs/content");
-const require = createRequire(import.meta.url);
 
 // Put `skip-check: <reason>` after ts or tsx on a fence for a deliberately incomplete sample.
 function* samplesIn(node) {
@@ -19,7 +17,7 @@ function* samplesIn(node) {
   for (const child of node.children ?? []) yield* samplesIn(child);
 }
 
-async function readSamples(directory) {
+export async function readSamples(directory = defaultContent) {
   const pages = await readDocsContent(directory);
   return Object.keys(pages).sort().filter((path) => /\.mdx?$/.test(path)).flatMap((path) => {
     const source = pages[path];
@@ -36,32 +34,35 @@ async function readSamples(directory) {
   });
 }
 
-function workspaceImports(samples, packages) {
-  const names = new Set();
-  for (const { code } of samples) {
-    for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
-      const name = /^(@[^/]+\/[^/]+|[^/@][^/]*)/.exec(fileName)?.[0];
-      if (name && packages[`node_modules/${name}`]?.link) names.add(name);
-    }
-  }
-  return [...names].sort();
+function packageName(specifier) {
+  return /^(@[^/]+\/[^/]+|[^/@.][^/]*)/.exec(specifier)?.[0];
 }
 
-async function buildWorkspaceImports(samples) {
+export async function workspaceImports(samples) {
   const { packages } = JSON.parse(await readFile(join(repoRoot, "package-lock.json"), "utf8"));
-  const names = workspaceImports(samples, packages);
-  if (names.length === 0) return 0;
+  const workspaces = new Map();
+  for (const { code } of samples) {
+    for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
+      const name = packageName(fileName);
+      const entry = packages[`node_modules/${name}`];
+      if (entry?.link) workspaces.set(name, entry.resolved);
+    }
+  }
+  return workspaces;
+}
 
-  // Turbo builds the workspace declarations and their dependencies so TypeScript can use the real export maps.
+function buildWorkspaceImports(workspaces) {
+  if (process.env.TURBO_HASH || workspaces.size === 0) return 0;
+
   const { status, error } = spawnSync(process.execPath, [
-    require.resolve("turbo/bin/turbo"), "run", "build", "--concurrency=1",
-    ...names.map((name) => `--filter=${name}`),
+    "scripts/build-outside-turbo.mjs", "--concurrency=1",
+    ...[...workspaces.keys()].sort().map((name) => `--filter=${name}`),
   ], { cwd: repoRoot, stdio: "inherit" });
   if (error) throw error;
   return status ?? 1;
 }
 
-function diagnosticsFor(samples) {
+function diagnosticsFor(samples, workspaces) {
   const files = new Map(samples.map((sample) => [sample.virtualFile, sample]));
   const options = {
     target: ts.ScriptTarget.ES2022,
@@ -86,10 +87,17 @@ function diagnosticsFor(samples) {
 
   const program = ts.createProgram([...files.keys()], options, host);
   return ts.getPreEmitDiagnostics(program).map((diagnostic) => {
-    const message = `TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`;
+    let message = `TS${diagnostic.code}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`;
     const sample = files.get(diagnostic.file?.fileName);
     if (!sample) return message;
     const { line } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+    if (process.env.TURBO_HASH && [2307, 2882, 7016].includes(diagnostic.code)) {
+      const specifier = sample.code.slice(diagnostic.start, diagnostic.start + diagnostic.length).replace(/^['"]|['"]$/g, "");
+      const name = packageName(specifier);
+      if (workspaces.has(name)) {
+        message += ` Check the export and ensure "${name}#build" is in docs/turbo.json tasks.test.dependsOn.`;
+      }
+    }
     return `${location(sample.file, sample.line + line + 1)} ${message}`;
   });
 }
@@ -119,12 +127,15 @@ async function main(directory) {
     }
   }
 
-  const buildStatus = await buildWorkspaceImports(checked);
+  const workspaces = await workspaceImports(checked);
+  const buildStatus = buildWorkspaceImports(workspaces);
   if (buildStatus) return buildStatus;
-  const diagnostics = checked.length ? diagnosticsFor(checked) : [];
+  const diagnostics = checked.length ? diagnosticsFor(checked, workspaces) : [];
   for (const diagnostic of diagnostics) console.error(diagnostic);
   console.log(`TypeScript samples: ${checked.length} checked, ${skipped} skipped, ${diagnostics.length + missingReasons} errors`);
   return diagnostics.length || missingReasons ? 1 : 0;
 }
 
-process.exitCode = await main(process.argv[2] === undefined ? defaultContent : resolve(process.argv[2]));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv[2] === undefined ? defaultContent : resolve(process.argv[2]));
+}

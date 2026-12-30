@@ -1,12 +1,43 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { readSamples, workspaceImports } from "./check-samples.mjs";
 
 const checker = fileURLToPath(new URL("./check-samples.mjs", import.meta.url));
+
+test("docs test builds and watches every workspace imported by checked samples", async () => {
+  const { dependsOn, inputs } = JSON.parse(readFileSync(new URL("../turbo.json", import.meta.url), "utf8")).tasks.test;
+  const imports = await workspaceImports((await readSamples()).filter((sample) => !sample.skip));
+  const missing = [];
+  for (const [name, dir] of [...imports].sort()) {
+    const build = `${name}#build`;
+    const input = `$TURBO_ROOT$/${dir}/**`;
+    if (!dependsOn?.includes(build)) missing.push(`tasks.test.dependsOn: "${build}"`);
+    if (!inputs?.includes(input)) missing.push(`tasks.test.inputs: "${input}"`);
+  }
+  assert.deepEqual(missing, [], `Add these entries to docs/turbo.json:\n${missing.join("\n")}`);
+});
+
+test("a missing workspace build inside Turbo names the docs task dependency", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "docs-samples-build-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const content = join(root, "content");
+  const workspace = join(root, "node_modules", "authfn");
+  mkdirSync(content);
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "package.json"), '{"name":"authfn","exports":"./dist/index.js"}');
+  writeFileSync(join(content, "example.md"), "---\ntitle: Example\n---\n\n```ts\nimport 'authfn';\n```\n");
+
+  const result = spawnSync(process.execPath, [checker, content], {
+    env: { ...process.env, TURBO_HASH: "test-hash" }, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /example\.md:6 TS\d+: [^\n]*"authfn#build" is in docs\/turbo\.json tasks\.test\.dependsOn/);
+});
 
 test("rejects and accepts calls against a package export and lists justified skips", () => {
   const root = mkdtempSync(join(tmpdir(), "docs-samples-"));
