@@ -318,4 +318,4 @@ export type { SearchIndexUpdate, SearchProvider } from "./search-provider.js";
 
 export * from "./regional-route.js";
 
-export { htreeLinkClosesCycle, linkedHtreeChildren, selectLinkedHtreeRows } from "./htree-links.js";
+export { htreeLinkClosesCycle, indexLinkedHtreeChildren, linkedHtreeChildren, selectLinkedHtreeRows } from "./htree-links.js";

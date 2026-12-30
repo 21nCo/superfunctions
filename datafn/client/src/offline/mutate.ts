@@ -197,15 +197,17 @@ async function applyInactivePropagation(
       if (relation.inheritsInactive !== true) continue;
       if (relation.type === "htree" && endpointIncludes(relation.from, seed.resource)) {
         const targetResource = firstEndpoint(relation.to);
-        const childPath = joinHtreePath(source[htreePathField(relation)], seed.id);
+        const pathField = htreePathField(relation);
+        const childPath = joinHtreePath(source[pathField], seed.id);
         const rows = await storage.listRecords(targetResource);
         const children = [
-          ...rows.filter((child) => child[htreePathField(relation)] === childPath),
+          ...rows.filter((child) => child[pathField] === childPath),
           ...linkedHtreeChildren(relation, rows, seed.id),
         ];
         for (const child of children) {
           const changed = await updateAncestorInactive(storage, schema, targetResource, child);
-          if (changed) queue.push({ resource: targetResource, id: child.id as string });
+          // Legacy linked rows can still have stale descendants even when their own flag is current.
+          if (changed || child[pathField] == null) queue.push({ resource: targetResource, id: child.id as string });
         }
       } else if (relation.type === "many-one" && endpointIncludes(relation.to, seed.resource)) {
         const fkField = relationFkFieldForManyOne(relation);

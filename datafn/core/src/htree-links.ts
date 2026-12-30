@@ -6,18 +6,17 @@ import type { DatafnRelationSchema, DatafnResourceSchema, DatafnSchema } from ".
 
 type Row = Record<string, unknown>;
 
-/**
- * The parent a row of a self-tree is linked to by its parent field alone.
- * Undefined for a row with a stored path of any kind, the empty root path
- * included: such a row is placed by its path only.
- */
-function linkedHtreeParentId(relation: DatafnRelationSchema, row: Row): string | undefined {
+function selfHtreeParentId(relation: DatafnRelationSchema, row: Row): string | undefined {
   const [from, ...otherFrom] = endpointList(relation.from);
   const [to, ...otherTo] = endpointList(relation.to);
   if (from !== to || otherFrom.length > 0 || otherTo.length > 0) return undefined;
-  if (row[relation.pathField || "parentPath"] != null) return undefined;
   const parentId = row[relationFkFieldForHtree(relation)];
-  return typeof parentId === "string" && parentId && parentId !== row.id ? parentId : undefined;
+  return typeof parentId === "string" && parentId ? parentId : undefined;
+}
+
+/** A stored path, including the empty root path, takes precedence over a link. */
+function linkedHtreeParentId(relation: DatafnRelationSchema, row: Row): string | undefined {
+  return row[relation.pathField || "parentPath"] == null ? selfHtreeParentId(relation, row) : undefined;
 }
 
 /** Rows linked directly to `parentId`, for writes that pass state down the tree. */
@@ -26,25 +25,42 @@ export function linkedHtreeChildren(
   rows: readonly Row[],
   parentId: string,
 ): Row[] {
-  return rows.filter((row) => linkedHtreeParentId(relation, row) === parentId);
+  return rows.filter((row) => row.id !== parentId && linkedHtreeParentId(relation, row) === parentId);
+}
+
+export function indexLinkedHtreeChildren(
+  relation: DatafnRelationSchema,
+  rows: Iterable<Row>,
+): Map<string, Row[]> {
+  const byParent = new Map<string, Row[]>();
+  for (const row of rows) {
+    const parentId = linkedHtreeParentId(relation, row);
+    if (parentId === undefined || parentId === row.id) continue;
+    const siblings = byParent.get(parentId);
+    if (siblings) siblings.push(row);
+    else byParent.set(parentId, [row]);
+  }
+  return byParent;
 }
 
 /**
- * Whether the link of a row without a stored path leads back to the row. Such a
- * link passes no inactivity on, or its rows would keep each other inactive.
+ * Whether the row names itself as parent or a chain of pathless links leads
+ * back to it. Passing inactivity through these links would keep the rows inactive.
  */
 export async function htreeLinkClosesCycle(
   relation: DatafnRelationSchema,
   row: Row,
   load: (id: string) => Promise<Row | null | undefined>,
 ): Promise<boolean> {
-  const field = relationFkFieldForHtree(relation);
+  const parentId = selfHtreeParentId(relation, row);
+  if (parentId !== undefined && parentId === row.id) return true;
   const seen = new Set<string>();
-  let id: unknown = linkedHtreeParentId(relation, row);
-  while (typeof id === "string" && id && !seen.has(id)) {
+  let id = row[relation.pathField || "parentPath"] == null ? parentId : undefined;
+  while (id !== undefined && !seen.has(id)) {
     if (id === row.id) return true;
     seen.add(id);
-    id = (await load(id))?.[field];
+    const parent = await load(id);
+    id = parent ? linkedHtreeParentId(relation, parent) : undefined;
   }
   return false;
 }
@@ -82,14 +98,7 @@ export function selectLinkedHtreeRows(options: {
   const treeFields = [relation.pathField || "parentPath", relationFkFieldForHtree(relation)];
   if (!resource || !canReadFields(schema, resource, treeFields)) return selected;
 
-  const byParent = new Map<string, Row[]>();
-  for (const row of rows) {
-    const parentId = linkedHtreeParentId(relation, row);
-    if (parentId === undefined) continue;
-    const siblings = byParent.get(parentId);
-    if (siblings) siblings.push(row);
-    else byParent.set(parentId, [row]);
-  }
+  const byParent = indexLinkedHtreeChildren(relation, rows);
 
   const capabilities = resolveCapabilities(schema.capabilities, resource.capabilities);
   const hidesArchived = metadata?.includeArchived !== true && capabilities.includes("archivable");

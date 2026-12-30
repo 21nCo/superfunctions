@@ -3,7 +3,7 @@ import type { Adapter } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
-import { collectDeletePropagationSeeds } from "../relations.js";
+import { applyInactivePropagation, collectDeletePropagationSeeds } from "../relations.js";
 import {
   recomputeAncestorInactive,
   recomputeAncestorInactiveAll,
@@ -248,6 +248,43 @@ describe("isAncestorInactive as a system field (server)", () => {
         expect((await get("goals", "goal:a")).isAncestorInactive).toBe(false);
         expect((await get("goals", "goal:c")).isAncestorInactive).toBe(inactive);
       }
+    });
+
+    it.each([undefined, ""])("shows a self-linked row with path %s again after unarchiving", async (parentPath) => {
+      await seed({ id: "goal:self", parentId: "goal:self", parentPath });
+      await mutate("mutation", "archive", "goal:self");
+      await mutate("mutation", "unarchive", "goal:self");
+      const { body } = await post("query", { resource: "goals", version: 1 });
+      expect(body.result.data).toMatchObject([{ id: "goal:self" }]);
+    });
+
+    it("inherits inactivity from a stored root with a stale link back to the child", async () => {
+      await seed({ id: "goal:root", parentPath: "", parentId: "goal:child", isArchived: true });
+      await mutate("mutation", "insert", "goal:child", { record: { parentId: "goal:root" } });
+      expect(await get("goals", "goal:child")).toMatchObject({ isAncestorInactive: true });
+    });
+
+    it.each(["archive", "delete"])("bounds tree reads during %s propagation", async (operation) => {
+      const ids = Array.from({ length: 8 }, (_, index) => `goal:chain-${index}`);
+      await seed(...ids.map((id, index) => ({
+        id,
+        parentId: ids[index - 1] ?? "goal:root",
+        isAncestorInactive: operation === "delete",
+      })));
+      const root = { resource: "goals", id: "goal:root" };
+      if (operation === "archive") await seed({ id: root.id, isArchived: true, parentPath: "" });
+      const seeds = operation === "archive" ? [root] : await collectDeletePropagationSeeds(db, schema, root, [], NS);
+      const findMany = vi.spyOn(db, "findMany");
+      const findOne = vi.spyOn(db, "findOne");
+      const changes = await applyInactivePropagation(db, schema, seeds, NS);
+      const goalReads = ({ model }: { model: string }) => model === "goals";
+      const fullReads = findMany.mock.calls.map(([input]) => input as { model: string; where: unknown[] })
+        .filter((input) => goalReads(input) && input.where.length === 0);
+      const pointReads = findOne.mock.calls.map(([input]) => input as { model: string }).filter(goalReads);
+      expect.soft(fullReads.length).toBeLessThanOrEqual(1);
+      expect.soft(pointReads.length).toBeLessThanOrEqual(5 * ids.length);
+      expect(changes.map(({ id, record }) => [id, record?.isAncestorInactive]))
+        .toEqual(ids.map((id) => [id, operation === "archive"]));
     });
 
     it.each([true, false])("finds linked rows after a delete with parent field declared: %s", async (declared) => {

@@ -11,6 +11,7 @@ import {
   getJoinStoreKey,
   getRelationJoinTableName,
   htreeLinkClosesCycle,
+  indexLinkedHtreeChildren,
   linkedHtreeChildren,
   normalizeRelationPayload,
   RELATION_CAPABILITY_FIELD_DEFS,
@@ -176,6 +177,8 @@ async function listRecords(
   }) as Record<string, unknown>[];
 }
 
+type LoadHtreeLink = (resource: string, id: string) => Promise<Record<string, unknown> | null>;
+
 /**
  * Computes whether `record` should carry `isAncestorInactive` based on the
  * current state of its parents across all `inheritsInactive` relations.
@@ -186,6 +189,7 @@ export async function resolveAncestorInactive(
   resource: string,
   record: Record<string, unknown>,
   namespace: string,
+  loadHtreeLink: LoadHtreeLink = (resource, id) => findOneRecord(adapter, resource, id, namespace),
 ): Promise<boolean> {
   for (const relation of schema.relations ?? []) {
     if (relation.inheritsInactive !== true) continue;
@@ -200,7 +204,7 @@ export async function resolveAncestorInactive(
         namespace,
       );
       if (isRecordEffectivelyInactive(parent) && !await htreeLinkClosesCycle(relation, record, (id) =>
-        findOneRecord(adapter, resource, id, namespace))) return true;
+        loadHtreeLink(resource, id))) return true;
     } else if (relation.type === "many-one") {
       const parentId = record[relationFkFieldForManyOne(relation)];
       if (typeof parentId !== "string" || parentId.length === 0) continue;
@@ -232,9 +236,10 @@ async function updateAncestorInactive(
   resource: string,
   record: Record<string, unknown>,
   namespace: string,
+  loadHtreeLink: LoadHtreeLink,
 ): Promise<Record<string, unknown> | null> {
   if (!resourceSupportsAncestorInactive(schema, resource)) return null;
-  const next = await resolveAncestorInactive(adapter, schema, resource, record, namespace);
+  const next = await resolveAncestorInactive(adapter, schema, resource, record, namespace, loadHtreeLink);
   if (record.isAncestorInactive === next) return null;
   await adapter.update({
     model: resource,
@@ -243,6 +248,19 @@ async function updateAncestorInactive(
     namespace,
   });
   return { ...record, isAncestorInactive: next };
+}
+
+function indexHtreePlacement(relation: DatafnRelationSchema, rows: ReadonlyMap<string, Record<string, unknown>>) {
+  const pathField = htreePathField(relation);
+  const byPath = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows.values()) {
+    const path = row[pathField];
+    if (typeof path !== "string") continue;
+    const siblings = byPath.get(path);
+    if (siblings) siblings.push(row);
+    else byPath.set(path, [row]);
+  }
+  return { byPath, byParent: indexLinkedHtreeChildren(relation, rows.values()) };
 }
 
 export async function applyInactivePropagation(
@@ -257,6 +275,13 @@ export async function applyInactivePropagation(
   const changes: RelationMutationChange[] = [];
   const queue = [...seeds];
   const processed = new Set<string>();
+  const rowsByResource = new Map<string, Map<string, Record<string, unknown>>>();
+  const placementByRelation = new Map<DatafnRelationSchema, ReturnType<typeof indexHtreePlacement>>();
+  // Propagation changes flags only. Placement and link checks can use the same snapshot.
+  const loadHtreeLink: LoadHtreeLink = async (resource, id) => {
+    const rows = rowsByResource.get(resource);
+    return rows ? rows.get(id) ?? null : findOneRecord(adapter, resource, id, namespace);
+  };
   while (queue.length > 0) {
     const seed = queue.shift();
     if (!seed) continue;
@@ -265,7 +290,7 @@ export async function applyInactivePropagation(
     processed.add(key);
     const record = await findOneRecord(adapter, seed.resource, seed.id, namespace);
     if (!record) continue;
-    const updated = await updateAncestorInactive(adapter, schema, seed.resource, record, namespace);
+    const updated = await updateAncestorInactive(adapter, schema, seed.resource, record, namespace, loadHtreeLink);
     const source = updated ?? record;
     if (updated) {
       changes.push({ resource: seed.resource, id: seed.id, op: "merge", record: updated });
@@ -275,13 +300,25 @@ export async function applyInactivePropagation(
       if (relation.type === "htree" && endpointIncludes(relation.from, seed.resource)) {
         const targetResource = firstEndpoint(relation.to);
         const childPath = joinHtreePath(source[htreePathField(relation)], seed.id);
-        const rows = await listRecords(adapter, targetResource, namespace);
+        let placement = placementByRelation.get(relation);
+        if (!placement) {
+          let rows = rowsByResource.get(targetResource);
+          if (!rows) {
+            rows = new Map((await listRecords(adapter, targetResource, namespace)).map((row) => [row.id as string, row]));
+            rowsByResource.set(targetResource, rows);
+          }
+          placement = indexHtreePlacement(relation, rows);
+          placementByRelation.set(relation, placement);
+        }
         const children = [
-          ...rows.filter((child) => child[htreePathField(relation)] === childPath),
-          ...linkedHtreeChildren(relation, rows, seed.id),
+          ...(placement.byPath.get(childPath) ?? []),
+          ...(placement.byParent.get(seed.id) ?? []),
         ];
         for (const child of children) {
-          const changed = await updateAncestorInactive(adapter, schema, targetResource, child, namespace);
+          // A previous edge may have updated this row's flag during the pass.
+          const current = await findOneRecord(adapter, targetResource, child.id as string, namespace);
+          if (!current) continue;
+          const changed = await updateAncestorInactive(adapter, schema, targetResource, current, namespace, loadHtreeLink);
           if (changed) {
             changes.push({ resource: targetResource, id: child.id as string, op: "merge", record: changed });
             queue.push({ resource: targetResource, id: child.id as string });
@@ -296,7 +333,7 @@ export async function applyInactivePropagation(
             namespace,
           }) as Record<string, unknown>[];
           for (const child of children) {
-            const changed = await updateAncestorInactive(adapter, schema, childResource, child, namespace);
+            const changed = await updateAncestorInactive(adapter, schema, childResource, child, namespace, loadHtreeLink);
             if (changed) {
               changes.push({ resource: childResource, id: child.id as string, op: "merge", record: changed });
               queue.push({ resource: childResource, id: child.id as string });
@@ -312,7 +349,7 @@ export async function applyInactivePropagation(
             namespace,
           }) as Record<string, unknown>[];
           for (const child of children) {
-            const changed = await updateAncestorInactive(adapter, schema, childResource, child, namespace);
+            const changed = await updateAncestorInactive(adapter, schema, childResource, child, namespace, loadHtreeLink);
             if (changed) {
               changes.push({ resource: childResource, id: child.id as string, op: "merge", record: changed });
               queue.push({ resource: childResource, id: child.id as string });

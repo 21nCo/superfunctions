@@ -141,7 +141,8 @@ function hasHtreePath(
 }
 
 function htreePath(record: Record<string, unknown>, relation: DatafnRelationSchema): string {
-  return (record[pathFieldForHtree(relation)] as string | undefined) || "";
+  const path = record[pathFieldForHtree(relation)];
+  return typeof path === "string" ? path : "";
 }
 
 function recordResourceName(

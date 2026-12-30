@@ -203,6 +203,29 @@ describe("public htree query parity", () => {
     expect(await fromServer("root", "children.*")).toBe("");
   });
 
+  it.each(["*", "**"])("does not expand links for a custom tree relation with %s", async (directive) => {
+    await start([{ id: "root", lineage: "" }, { id: "linked", upperId: "root" }],
+      { ...schema, relations: [{ ...schema.relations![0], relation: "descendants" }] });
+    const select = [`descendants.${directive}`];
+    const response = await server.router.handle(new Request(`${baseUrl}/query`, {
+      method: "POST",
+      body: JSON.stringify({ resource: "objective", version: 1, filters: { id: "root" }, select }),
+    }), {});
+    const body = await response.json();
+    expect(body.ok).toBe(true);
+    const offline = await client.table("objective").select("root", { select }) as Row;
+    expect(offline.descendants ?? []).toEqual(body.result.data[0].descendants ?? []);
+  });
+
+  it("leaves a malformed object path unplaced in a recursive server query", async () => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "placed", lineage: "root" },
+      { id: "malformed", lineage: { parent: "root" }, upperId: "root" },
+    ]);
+    expect(await fromServer("root", "children.**")).toBe("placed");
+  });
+
   it("archives and restores a linked branch through the public route", async () => {
     await start([
       { id: "root", lineage: "" },
@@ -222,8 +245,8 @@ describe("public htree query parity", () => {
     }
   });
 
-  // DATA-321: these answers are the ones given before links were followed, kept on
-  // purpose, also where server and client differ. Columns: anchor, then server
+  // DATA-321: keep placement behavior from before links were followed. The server
+  // now skips malformed paths in deep reads. Columns: anchor, then server
   // `children.*` and `children.**`, then client `children.*` and `children.**`.
   it.each<[string, Row[], string[][]]>([
     ["paths relative to a parent without a path", [
@@ -271,7 +294,7 @@ describe("public htree query parity", () => {
       { id: "list", lineage: ["root"], upperId: "root" },
       { id: "deep-list", lineage: ["root", "list"], upperId: "list" },
     ], [
-      ["root", "text", "error 400", "list text", "list text deep-list"],
+      ["root", "text", "text", "list text", "list text deep-list"],
       ["list", "no key", "no key", "deep-list", "deep-list"],
     ]],
   ])("keeps the earlier answer for %s", async (_name, rows, expected) => {
@@ -288,10 +311,10 @@ describe("public htree query parity", () => {
   });
 });
 
-it("refreshes linked rows after offline writes", async () => {
+it.each([false, true])("refreshes linked rows after offline writes with a child flag of %s", async (alreadyInactive) => {
   const storage = new MemoryStorageAdapter();
   for (const row of [{ id: "root", lineage: "" }, { id: "child", upperId: "root" }, { id: "leaf", upperId: "child" }]) {
-    await storage.upsertRecord("objective", { label: row.id, isAncestorInactive: false, ...row });
+    await storage.upsertRecord("objective", { label: row.id, isAncestorInactive: row.id === "child" && alreadyInactive, ...row });
   }
   for (const [operation, inactive] of [["archive", true], ["unarchive", false], ["archive", true], ["delete", false]] as const) {
     await applyOptimisticMutationToStorage(storage, schema, { resource: "objective", version: 1, operation, id: "root" }, 1);
@@ -299,4 +322,13 @@ it("refreshes linked rows after offline writes", async () => {
       expect((await storage.getRecord("objective", id))?.isAncestorInactive, `${operation} ${id}`).toBe(inactive);
     }
   }
+});
+
+it.each([undefined, ""])("clears a self-linked row's inherited flag after offline unarchive with path %s", async (lineage) => {
+  const storage = new MemoryStorageAdapter();
+  await storage.upsertRecord("objective", { id: "self", upperId: "self", lineage, isAncestorInactive: false });
+  for (const operation of ["archive", "unarchive"] as const) {
+    await applyOptimisticMutationToStorage(storage, schema, { resource: "objective", version: 1, operation, id: "self" }, 1);
+  }
+  expect(await storage.getRecord("objective", "self")).toMatchObject({ isAncestorInactive: false, isArchived: false });
 });
