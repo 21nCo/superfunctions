@@ -10,6 +10,7 @@ import { View, applySpans, mergeSpans, outsideTagLabels, withoutMarkers, type Ur
 export const MIN_VALUE_LENGTH = 4;
 /** Longest value the registry collects (64 KiB). */
 export const MAX_VALUE_LENGTH = 65_536;
+const canonicalSigma = (text: string): string => text.toLowerCase().replaceAll("ς", "σ");
 
 export class KnownValues {
   protected readonly values = new Map<string, boolean>();
@@ -22,7 +23,7 @@ export class KnownValues {
    * with each newer level at most twice its merged size, so every level is more than twice the next newer one: a scan
    * runs O(log n) automata and each value is rebuilt O(log n) times, whatever the batch sizes and interleaving.
    */
-  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
+  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton; address?: Automaton }> = [];
   private pending = new Map<string, boolean>();
 
   has(value: unknown): boolean {
@@ -73,7 +74,7 @@ export class KnownValues {
   }
 
   /** The automata over every registered value, with pending values built into a level first. */
-  private automata(): Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> {
+  private automata(): typeof this.levels {
     if (this.pending.size > 0) {
       let values = this.pending;
       this.pending = new Map();
@@ -106,15 +107,16 @@ export class KnownValues {
   }
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
-  inHost(host: string): boolean {
+  inHost(host: string, address = false): boolean {
     if (this.values.size === 0 || host.length === 0) return false;
     const lower = host.toLowerCase();
+    if (address) return this.automata().some((level) => spansOf(canonicalSigma(lower), level.address ??= this.folded({ values: level.values }, canonicalSigma)).length > 0);
     return this.automata().some((level) => spansOf(lower, this.folded(level)).length > 0);
   }
 
   /** A level's values in small letters. Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is. */
-  private folded(level: { values: Map<string, boolean>; lower?: Automaton }): Automaton {
-    return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>())));
+  private folded(level: { values: Map<string, boolean>; lower?: Automaton }, normalize = (text: string) => text.toLowerCase()): Automaton {
+    return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(normalize(value), (folded.get(normalize(value)) ?? true) && bounded), new Map<string, boolean>())));
   }
 
   /**
