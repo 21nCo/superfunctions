@@ -30,7 +30,7 @@ const secret = { name: "RUNFN_TEST_SECRET", value: "test-secret" };
 type Guest = (argv: string[]) => Response;
 const bashTests = it.skipIf(process.platform !== "linux");
 
-type Comparison = "settles" | "stays queued" | "cannot delete";
+type Comparison = "settles" | "stays queued" | "cannot delete" | "status unavailable";
 
 function fixture({ problem, guest, comparison }: {
   problem?: "refuse" | "open create" | "ignore stop";
@@ -65,6 +65,7 @@ function fixture({ problem, guest, comparison }: {
       if (problem === "refuse") return failure(429, "no_capacity");
       if (comparison && body.vault) {
         queued = { metadata: body.metadata, acceptedAt: Date.now() };
+        if (comparison === "status unavailable") place(body.metadata, true, MINUTE);
         return Response.json(operation("create", "queued"), { status: 202 });
       }
       place(body.metadata, body.vault, body.deleteAfterSeconds * 1_000);
@@ -76,6 +77,7 @@ function fixture({ problem, guest, comparison }: {
       return Response.json({ id: "op_test_create", machineId, type: "create", state: "succeeded" }, { status: 202 });
     }
     if (path === "/v1/operations/" + createId && queued) {
+      if (comparison === "status unavailable") return failure(503, "host_unavailable");
       await delay(++operationReads === 1 ? MINUTE : 250, undefined, { signal: init?.signal ?? undefined });
       if (comparison === "stays queued" || Date.now() < queued.acceptedAt + 1_000) {
         return Response.json(operation("create", "running"));
@@ -182,7 +184,7 @@ it.each(["time limit", "interrupt"])("starts cleanup while a create is open at %
     const run = runPoints([start, start], { ...provider.options, signal: controller.signal, limitMs: 500 }).catch(error => error);
     await vi.advanceTimersByTimeAsync(100);
     if (cause === "interrupt") controller.abort(new Error("test interruption"));
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(750);
     expect(await run).toMatchObject({ message: expect.stringMatching(/limit reached|test interruption/) });
     expect(provider.starts).toHaveLength(1);
     expect(provider.deleted).toEqual([machineId]);
@@ -215,6 +217,24 @@ it.each(["settles", "stays queued", "cannot delete"] as const)("handles an inter
       expect(outcome.message).toContain(new Date(deadline).toISOString());
       expect(provider.deleted).toEqual([]);
     }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("deletes a visible comparison machine even when the create status stays unavailable", async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = fixture({ comparison: "status unavailable" });
+    const deleteAt = new Date(Date.now() + MINUTE).toISOString();
+    const point: Point = ({ use }) => use(async session => { await session.start(MINUTE); }, secret);
+    const result = runPoints([point], provider.options).catch(error => error);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(provider.deleted).toEqual([machineId]);
+    expect(await result).toMatchObject({
+      message: "Machine cleanup could not be confirmed. Comparison machine " + machineId + ". Scheduled automatic deletion: " + deleteAt + ".",
+    });
+    expect(provider.expiry()).toBe(0);
   } finally {
     vi.useRealTimers();
   }

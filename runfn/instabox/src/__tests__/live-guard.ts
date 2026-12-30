@@ -62,36 +62,12 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     if (current && current.state !== "deleted") {
       signal?.throwIfAborted();
       await real.stop(id);
+      signal?.throwIfAborted();
       const remaining = await details(id, signal);
       if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
     }
     clearActive(id);
     return true;
-  }
-
-  async function stopAndVerify(ids: Set<string>, foreign: Set<string>) {
-    if (ids.size === 0) return true;
-    const pending = new Set(ids);
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<false>(resolve => {
-      timer = setTimeout(() => {
-        controller.abort();
-        resolve(false);
-      }, READBACK_MS);
-    });
-    async function readBack() {
-      while (pending.size && !controller.signal.aborted) {
-        await Promise.allSettled([...pending].map(async id => {
-          // An acknowledged create can still make the machine visible after an empty read.
-          if (trackedCreate?.id === id) await trackedCreate.wait(controller.signal);
-          if (await stop(id, foreign, controller.signal)) pending.delete(id);
-        }));
-        if (pending.size && !controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      return pending.size === 0;
-    }
-    return Promise.race([timeout, readBack()]).finally(() => clearTimeout(timer));
   }
 
   const adapter: RunFnAdapter = {
@@ -140,56 +116,67 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     async cleanup({ immediate = false, watchForLateStart = false } = {}) {
       closing = true;
       if (!immediate) await queue;
-      const failures: RunFnError[] = [];
       const observed = new Set<string>();
       const foreign = new Set<string>();
-      const ids = new Set(knownIds);
       const watch = watchForLateStart || uncertain !== undefined;
-      const observeUntil = Date.now() + (watch ? READBACK_MS : 0);
       const appeared = (id: string) => !knownBeforeCreate.has(id) && !foreign.has(id);
-
-      async function readOwned() {
-        try {
-          const listed = await owned();
-          for (const { id, expiresAt } of listed) {
-            if (trackedCreate?.id === id && trackedCreate.deleteAt === undefined && Number.isFinite(expiresAt)) {
+      const hasCandidate = () => [...knownIds, ...observed].some(appeared);
+      const controller = new AbortController();
+      const { signal } = controller;
+      const deadline = Date.now() + READBACK_MS;
+      const timer = setTimeout(() => controller.abort(), READBACK_MS);
+      let listedOnce = false;
+      let listFailed = false;
+      let absent = false;
+      let confirmed = false;
+      let following = false;
+      let ended: TrackedCreate | undefined;
+      try {
+        while (!signal.aborted && Date.now() < deadline) {
+          // Read absence in a fresh turn after a tracked create reaches a terminal state.
+          const create = trackedCreate;
+          const settled = !create || create === ended;
+          if (create && !settled && !following) {
+            following = true;
+            void create.wait(signal).then(() => { ended = create; }, () => {}).finally(() => { following = false; });
+          }
+          const listed = await owned().catch(() => { listFailed = true; return undefined; });
+          if (signal.aborted || Date.now() >= deadline) {
+            absent = false;
+            break;
+          }
+          for (const { id, expiresAt } of listed ?? []) {
+            observed.add(id);
+            if (id === trackedCreate?.id && trackedCreate.deleteAt === undefined && Number.isFinite(expiresAt)) {
               trackedCreate.deleteAt = expiresAt;
             }
-            observed.add(id);
-            ids.add(id);
           }
-          return listed;
-        } catch {
-          failures.push(new RunFnError("STOP_FAILED"));
-          return [];
-        } finally {
-          for (const id of knownIds) ids.add(id);
+          const ids = new Set([...knownIds, ...observed]);
+          const results = await Promise.allSettled([...ids].map(id => stop(id, foreign, signal)));
+          absent = !signal.aborted && Date.now() < deadline && listed?.length === 0 &&
+            (listedOnce || ids.size > 0) && settled && trackedCreate === create &&
+            [...knownIds].every(id => ids.has(id)) && results.every(result => result.status === "fulfilled" && result.value);
+          if (absent) {
+            if (uncertain !== undefined && [...observed].some(appeared)) {
+              activeKey = activeId = uncertain = undefined;
+            }
+            if (uncertain === undefined && (!watch || hasCandidate())) {
+              confirmed = true;
+              break;
+            }
+          }
+          listedOnce ||= listed !== undefined;
+          const remaining = deadline - Date.now();
+          if (!signal.aborted && remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
         }
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
       }
-
-      do {
-        await readOwned();
-        if ([...ids].some(appeared) || Date.now() >= observeUntil) break;
-        await new Promise(resolve => setTimeout(resolve, 250));
-      } while (Date.now() < observeUntil);
-
-      const first = new Set(ids);
-      let gone = await stopAndVerify(first, foreign);
-      let remaining = await readOwned();
-      const late = new Set([...ids].filter(id => !first.has(id)));
-      if (late.size) {
-        gone = await stopAndVerify(late, foreign) && gone;
-        remaining = await readOwned();
-      }
-      if (remaining.length || !gone) failures.push(new RunFnError("STOP_FAILED"));
-      if (gone && uncertain !== undefined && [...observed].some(appeared)) {
-        activeKey = undefined;
-        activeId = undefined;
-        uncertain = undefined;
-      }
-      if (uncertain !== undefined || (watch && ![...ids].some(appeared))) {
-        failures.push(new RunFnError("RESULT_UNKNOWN"));
-      }
+      const failures: RunFnError[] = [];
+      const unresolved = uncertain !== undefined || (watch && !hasCandidate());
+      if (listFailed || (!confirmed && (!absent || !unresolved))) failures.push(new RunFnError("STOP_FAILED"));
+      if (unresolved) failures.push(new RunFnError("RESULT_UNKNOWN"));
       if (failures.length) throw new AggregateError(failures, "Instabox live test cleanup could not be confirmed.");
     },
   };

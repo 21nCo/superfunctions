@@ -27,14 +27,14 @@ it("stops a known run machine omitted from the list", async () => {
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
-it("retries the ownership check and stops the machine after a transient detail failure", async () => {
+it.each([503, 404])("retries the ownership check after a transient detail %s", async status => {
   vi.useFakeTimers();
   try {
     let failDetail = false;
     const { adapter, calls, connection } = setup(async ({ method, url }, next) => {
       if (!failDetail || method !== "GET" || !url.pathname.endsWith(machineId)) return next();
       failDetail = false;
-      return failure(503, "host_unavailable");
+      return status === 404 ? failure(404, "not_found") : failure(503, "host_unavailable");
     });
     const live = guardLiveInstabox(adapter, run, connection);
     await live.adapter.create(request);
@@ -43,6 +43,40 @@ it("retries the ownership check and stops the machine after a transient detail f
     await vi.advanceTimersByTimeAsync(10_001);
     expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
     expect(await result).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("awaits a deletion that is still running when the cleanup deadline passes", async () => {
+  vi.useFakeTimers();
+  try {
+    let delayOwnership = false;
+    let deleteFinished = false;
+    const { adapter, calls, connection } = setup(async ({ method, url }, next) => {
+      if (delayOwnership && method === "GET" && url.pathname.endsWith(machineId)) {
+        delayOwnership = false;
+        await new Promise(resolve => setTimeout(resolve, 9_500));
+      }
+      if (method === "DELETE") {
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        deleteFinished = true;
+      }
+      return next();
+    });
+    const live = guardLiveInstabox(adapter, run, connection);
+    await live.adapter.create(request);
+    delayOwnership = true;
+    let cleanupFinished = false;
+    const result = live.cleanup().catch(error => error).finally(() => { cleanupFinished = true; });
+    await vi.advanceTimersByTimeAsync(10_001);
+    const finishedAtDeadline = cleanupFinished;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(finishedAtDeadline).toBe(false);
+    expect(deleteFinished).toBe(true);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    expect(await result).toMatchObject({ errors: [{ code: "STOP_FAILED" }] });
+    expect(await adapter.get(machineId)).toBeNull();
   } finally {
     vi.useRealTimers();
   }
@@ -129,9 +163,16 @@ it("still stops a known machine when the run listing fails", async () => {
   const live = guardLiveInstabox(adapter, run, connection);
   const machine = await live.adapter.create(request);
   failList = true;
-  await expect(live.cleanup()).rejects.toMatchObject({ errors: expect.arrayContaining([expect.objectContaining({ code: "STOP_FAILED" })]) });
-  expect(await adapter.get(machine.id)).toBeNull();
-  expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  vi.useFakeTimers();
+  try {
+    const result = live.cleanup().catch(error => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await result).toMatchObject({ errors: expect.arrayContaining([expect.objectContaining({ code: "STOP_FAILED" })]) });
+    expect(await adapter.get(machine.id)).toBeNull();
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("does not delete a foreign machine mislabelled in the list", async () => {
@@ -166,7 +207,8 @@ it("admits one overlapping start with Vault off and verifies only its labelled m
   const unrelated = await adapter.list({ team: "other" });
   await live.adapter.stop(unrelated[0].id);
   await live.cleanup();
-  expect(calls.at(-1)?.url.pathname).toBe("/v1/machines");
+  const deleted = calls.findIndex(({ method }) => method === "DELETE");
+  expect(calls.slice(deleted + 1).some(({ url }) => url.pathname === "/v1/machines")).toBe(true);
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
   expect(await adapter.list({ team: "other" })).toEqual(unrelated);
 });
