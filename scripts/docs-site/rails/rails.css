@@ -243,18 +243,8 @@ body {
   text-underline-offset: 3px;
 }
 .rails-brand-mark {
-  display: grid;
-  place-items: center;
   width: 24px;
   height: 24px;
-  /* The Superfunctions mark, as on the product sites. */
-  border-radius: 5px;
-  background: #196346;
-  color: #ffffff;
-  font-size: 19px;
-  line-height: 1;
-  font-style: italic;
-  font-family: Georgia, "Times New Roman", serif;
 }
 .rails-brand-family {
   color: var(--faint);
@@ -443,6 +433,14 @@ body {
 }
 :is(.docsfn-main, .rails-home-body) table {
   border-collapse: collapse;
+}
+/* A secondary word under a cell's main text, such as a function's status. */
+.rails-table-scroll td small {
+  color: var(--muted);
+}
+/* Tailwind's reset removes the markers of every list; prose lists get the browser's own back. */
+.docsfn-content :is(ul, ol):not([class]) {
+  list-style: revert;
 }
 /* Wide overview tables scroll inside the column instead of widening the page on phones. */
 .rails-home-body {
