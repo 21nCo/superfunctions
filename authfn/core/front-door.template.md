@@ -8,7 +8,7 @@
 npm install authfn @superfunctions/db@0.4.4
 ```
 
-This quickstart uses the built-in routes and the database adapter version that this AuthFn release is built and tested with. Add `@authfn/password` for password sign-in or `@authfn/email-otp` for email codes when a published plugin version pins your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
+This quickstart uses the built-in routes and the database adapter version that this AuthFn release depends on. Add `@authfn/password` for password sign-in or `@authfn/email-otp` for email codes when a published plugin version pins your installed version of `authfn`. Other optional plugins include `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`, `@authfn/multi-region`, and `@authfn/native-handoff`. Add `@authfn/client` for browsers.
 
 ## Two-stage API
 
