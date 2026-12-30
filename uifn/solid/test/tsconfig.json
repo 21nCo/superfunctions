@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@uifn/core/primitives": ["../node_modules/@uifn/core/dist/primitives/index.d.ts"],
+      "vitest": ["../node_modules/vitest/dist/index.d.ts"]
+    }
+  },
+  "include": ["../src/**/*"]
+}

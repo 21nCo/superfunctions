@@ -42,7 +42,7 @@
     "dev": "tsc --project tsconfig.build.json --watch",
     "test": "vitest run --config vitest.config.ts && vitest run --config vitest.ssr.config.ts",
     "lint": "tsc --noEmit -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p test/tsconfig.json",
     "prepack": "npm run generate:check && npm run build"
   },
   "dependencies": {
