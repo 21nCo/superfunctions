@@ -2,6 +2,7 @@ import {
   createUIFnPopupAdapterBinding,
   createUIFnRangeGestureAdapterBinding,
   createUIFnRovingFocusAdapterBinding,
+  createUIFnScrollViewportAdapterBinding,
   createUIFnStickyHeaderAdapterBinding,
   uifnEditableRovingTarget,
   uifnMenuAdapterBinding,
@@ -23,6 +24,7 @@ import {
   type UIFnAdapterPopupParts,
   type UIFnAdapterRovingParts,
   type UIFnAdapterRovingTarget,
+  type UIFnAdapterScrollViewportParts,
   type UIFnAdapterStickyHeaderParts,
   type UIFnRangeGestureDriver,
 } from '@uifn/dom';
@@ -31,6 +33,7 @@ import {
   POPUP,
   RANGE_GESTURE,
   ROVING_FOCUS,
+  SCROLL_VIEWPORT,
   STICKY_HEADER,
   svelteDomBindingSpecs,
   type SvelteDomBindingKind,
@@ -106,6 +109,11 @@ export const stickyHeaderDomBinding: SvelteDomBindingInstaller = (context) => {
   if (parts) createUIFnStickyHeaderAdapterBinding(parts as unknown as UIFnAdapterStickyHeaderParts)(context);
 };
 
+export const scrollViewportDomBinding: SvelteDomBindingInstaller = (context) => {
+  const parts = SCROLL_VIEWPORT[context.bridge.definition.name];
+  if (parts) createUIFnScrollViewportAdapterBinding(parts as unknown as UIFnAdapterScrollViewportParts)(context);
+};
+
 const INSTALLERS: Readonly<Record<SvelteDomBindingKind, SvelteDomBindingInstaller>> = {
   overlayDomBinding,
   menuDomBinding,
@@ -114,6 +122,7 @@ const INSTALLERS: Readonly<Record<SvelteDomBindingKind, SvelteDomBindingInstalle
   rovingFocusDomBinding,
   rangeGestureDomBinding,
   stickyHeaderDomBinding,
+  scrollViewportDomBinding,
 };
 
 /**

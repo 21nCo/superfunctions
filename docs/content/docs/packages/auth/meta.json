@@ -1,0 +1,14 @@
+{
+  "title": "Authentication and OAuth",
+  "pages": [
+    "index",
+    "auth",
+    "oauth-core",
+    "oauth-flow",
+    "oauth-http",
+    "oauth-providers",
+    "oauth-router",
+    "oauth-storage",
+    "oauth-testing"
+  ]
+}
