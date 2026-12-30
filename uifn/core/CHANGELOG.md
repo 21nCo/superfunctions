@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.50
+
+- Anchor horizontal scrollbar thumbs to the resolved viewport direction.
+
 ## 0.0.49
 
 - Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
