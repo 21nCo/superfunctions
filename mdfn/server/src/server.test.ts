@@ -73,10 +73,12 @@ describe("mdfn server", () => {
     };
     await expect(service.update(principal, id, {
       expectedVersion: 1, markdown: "First save", idempotencyKey: "test-edit",
-    })).rejects.toThrow();
+    })).resolves.toMatchObject({ version: 2, markdown: "First save" });
     await expect(service.read(principal, id)).resolves.toMatchObject({ version: 3, markdown: "Second save" });
-    await expect(service.versions(principal, id)).resolves.toMatchObject({ versions: [{ version: 1 }] });
-    await expect(memory.findMany({ model: "mdfnReceipts" })).resolves.toEqual([]);
+    await expect(service.version(principal, id, 2)).resolves.toMatchObject({ markdown: "First save" });
+    await expect(memory.findMany({ model: "mdfnReceipts" })).resolves.toMatchObject([
+      { result: { version: 2, markdown: "First save" } },
+    ]);
   });
 
   it("rejects oversized JSON bodies before document parsing", async () => {

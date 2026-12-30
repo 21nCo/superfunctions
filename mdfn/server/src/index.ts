@@ -518,14 +518,16 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       if (!latest || latest.version !== input.expectedVersion) throw new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
       const write = { model: DOCUMENTS, where: [...whereId(id), { field: "version", operator: "eq" as const, value: input.expectedVersion }], data: next };
       const operations = database.capabilities?.operations;
-      let updated: MdfnDocumentRecord;
+      let updated = next;
       if (operations?.returning === false && operations.batch !== false) {
+        write.where.push({ field: "collaborationGeneration", operator: "eq", value: next.collaborationGeneration });
         const count = await storage.updateMany(write);
-        const saved = Number.isFinite(count) && count > 0
-          ? await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) })
-          : null;
-        if (saved?.id !== id || saved.version !== next.version || saved.collaborationGeneration !== next.collaborationGeneration) throw new NotFoundError(DOCUMENTS, write.where);
-        updated = saved;
+        if (!Number.isFinite(count) || count <= 0) throw new NotFoundError(DOCUMENTS, write.where);
+        if (database.capabilities.transactions.supported) {
+          const saved = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
+          if (saved?.id !== id || saved.version !== next.version || saved.collaborationGeneration !== next.collaborationGeneration) throw new NotFoundError(DOCUMENTS, write.where);
+          updated = saved;
+        }
       } else {
         updated = await storage.update<MdfnDocumentRecord>(write);
       }

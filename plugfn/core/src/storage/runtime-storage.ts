@@ -499,6 +499,7 @@ export class AdapterRuntimeStorage {
         if (checkpointInput) await this.upsertSyncCheckpoint(checkpointInput);
         return job;
       }
+      const unconfirmed = new Error('Sync checkpoint job write was not confirmed');
       return this.adapter.database.transaction(async (transaction) => {
         const job = await updateGuardedRow<PlugFnSyncJob>(transaction, {
           model: this.adapter.models.syncJobs,
@@ -509,7 +510,7 @@ export class AdapterRuntimeStorage {
           ],
           data: { ...updates, updatedAt: new Date() },
         });
-        if (!job) return null;
+        if (!job) throw unconfirmed;
         if (checkpointInput) {
           const now = new Date();
           await transaction.upsert<PlugFnSyncCheckpoint>({
@@ -524,6 +525,9 @@ export class AdapterRuntimeStorage {
           });
         }
         return job;
+      }).catch((error: unknown) => {
+        if (error === unconfirmed) return null;
+        throw error;
       });
     });
   }

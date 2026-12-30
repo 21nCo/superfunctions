@@ -153,6 +153,31 @@ for (const entry of liveSqlCases) {
       expect(await settle('c')).toBeNull();
     }, long);
 
+    it.runIf(entry.dialect === 'mysql' || entry.orm === 'prisma')(
+      'rolls back a terminal write when the adapter cannot confirm its count', async () => {
+        const id = 'uncertain-checkpoint';
+        await storage.createSyncJob(job(id, { status: 'running', claimToken: 'test-uncertain-claim' }));
+        const sync = new AdapterRuntimeStorage({
+          ...live.adapter,
+          transaction: (callback) => live.adapter.transaction((trx) => callback({
+            ...trx,
+            async updateMany(params) {
+              expect(await trx.updateMany(params)).toBe(1);
+              return Number.NaN;
+            },
+          })),
+        } as typeof live.adapter);
+
+        await expect(sync.checkpointClaimedSyncJob(id, 'test-uncertain-claim', { status: 'completed' }, {
+          provider: 'fixture', connectionId: 'test-connection', resource: id, checkpoint: { cursor: 'test-cursor' },
+        })).resolves.toBeNull();
+        await expect(storage.getSyncJob(id)).resolves.toMatchObject({
+          id, status: 'running', claimToken: 'test-uncertain-claim',
+        });
+        await expect(storage.getSyncCheckpoint('test-connection', id)).resolves.toBeNull();
+      }, long
+    );
+
     it.runIf(entry.orm === 'prisma').each(['completed', 'failed'] as const)(
       'rolls back a failed checkpoint and can still mark the job %s with the same claim', async (status) => {
         const id = `prisma-checkpoint-${status}`;

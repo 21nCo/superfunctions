@@ -44,6 +44,7 @@
     },
     "test": {
       "dependsOn": ["^build"],
+      "env": ["SUPERFUNCTIONS_TEST_MYSQL_URL", "SUPERFUNCTIONS_TEST_POSTGRES_URL", "SUPERFUNCTIONS_TEST_PRISMA_CLI"],
       "outputs": ["coverage/**"]
     },
     "test:watch": {
@@ -435,9 +436,6 @@
     "VITEST_MAX_THREADS",
     "VITEST_MAX_FORKS",
     "VITEST_MIN_THREADS",
-    "VITEST_MIN_FORKS",
-    "SUPERFUNCTIONS_TEST_MYSQL_URL",
-    "SUPERFUNCTIONS_TEST_POSTGRES_URL",
-    "SUPERFUNCTIONS_TEST_PRISMA_CLI"
+    "VITEST_MIN_FORKS"
   ]
 }

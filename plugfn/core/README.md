@@ -270,6 +270,8 @@ PlugFn publishes `@plugfn/client`, a thin browser-safe helper for provider disco
 
 ## Webhook workflow bindings
 
+For counted webhook and sync settlements, fields the write leaves untouched can reflect the read just before it if another caller changes them in between.
+
 Automatic webhook workflows require an explicit `tenantId` on the workflow and
 `definition.trigger.connectionId` in its definition. PlugFn matches the provider,
 event, tenant, and connection before loading a workflow for execution.
