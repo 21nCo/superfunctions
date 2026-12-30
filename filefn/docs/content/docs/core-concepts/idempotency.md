@@ -87,6 +87,4 @@ Offline, your key becomes the prefix of each staged generation's own key (`<key>
 These are different.
 
 - **Idempotency** prevents accidental duplicate *sessions*. It runs at the protocol layer.
-- **Dedup** (when `dedup.enabled`) prevents accidental duplicate *storage objects*. It runs at the file-version layer, scoped per policy / tenant. See [Dedup](./dedup).
-
-You generally want both turned on.
+- **Dedup** is about duplicate *storage objects*. It is switched off in this version: every upload keeps its own stored copy. See [Dedup](./dedup).

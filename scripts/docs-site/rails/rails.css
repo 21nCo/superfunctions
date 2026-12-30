@@ -397,6 +397,9 @@ body {
   border-left-color: var(--accent);
 }
 /* Article typography, shared by article pages and the docs home overview. */
+:is(.docsfn-main, .rails-home-body) :is(h1, h2, h3) {
+  overflow-wrap: break-word;
+}
 :is(.docsfn-main, .rails-home-body) h1 {
   font-size: clamp(32px, 3.4vw, 44px);
   font-weight: 300;

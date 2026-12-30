@@ -117,7 +117,6 @@ Include `uploadtarget` in the regenerated definitions. FileFn uses the saved tar
 
 After the migration is applied, record schema version 3 for the namespace if the host keeps a version tracker. A database still at version 1 applies the version 2 upgrade below first.
 
-- **Uploads started by 0.3.0 through 0.4.0:** Finish or cancel these uploads on the older server before updating to 0.10.0. If one finishes after the update and deduplication finds an equal copy, the upload's own object can remain in storage unused. The published file uses the copy.
 - **Unfinished replacement uploads:** A replacement upload begun on the older version and not finished when the server is updated is refused and has to be started again, with a new idempotency key if it used one, unless its version is already the file's current one.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
@@ -346,11 +345,11 @@ Indexes: `(ownerId)`, `(tenantId)`.
 | `storageKey` | string | |
 | `mimeType` | string | |
 | `size` | number | |
-| `checksumSha256Base64` | string? | Required for dedup. |
+| `checksumSha256Base64` | string? | Recorded with `dedup.enabled`. |
 | `tenantId` | string? | |
 | `createdAt` | string | |
 
-Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for dedup lookups.
+Indexes: `(fileId)`, `(checksumSha256Base64, tenantId)` for lookups by checksum.
 
 ## `filefn_file_artifacts`
 

@@ -28,9 +28,10 @@ if (task === "build") {
     .filter((file) => file.endsWith(".test.mjs"))
     .sort()
     .map((file) => `tests/${file}`);
-  const testStatus = runNode(["--test", ...siteTests, "scripts/check-package-coverage.test.mjs", ...args]);
+  const testStatus = runNode(["--test", ...siteTests, "scripts/check-package-coverage.test.mjs", "scripts/check-samples.test.mjs", ...args]);
   const reportStatus = reportCoverage();
-  process.exitCode = testStatus || reportStatus;
+  const sampleStatus = runNode(["scripts/check-samples.mjs"]);
+  process.exitCode = testStatus || reportStatus || sampleStatus;
 } else {
   throw new Error(`Unknown docs task: ${task}`);
 }

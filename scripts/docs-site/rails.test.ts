@@ -267,6 +267,13 @@ describe("Rails site source links", () => {
   });
 });
 
+describe("Rails shell typography", () => {
+  it("wraps long words in article headings", () => {
+    const css = readFileSync(`${repoRoot}/scripts/docs-site/rails/rails.css`, "utf8");
+    expect(css).toMatch(/:is\(\.docsfn-main, \.rails-home-body\) :is\(h1, h2, h3\) \{\s*overflow-wrap: break-word;\s*\}/);
+  });
+});
+
 describe("Rails shell brand", () => {
   it("draws the tab icon's mark in the text colour, hidden from screen readers", () => {
     const read = (name: string) => readFileSync(`${repoRoot}/scripts/docs-site/rails/${name}`, "utf8");

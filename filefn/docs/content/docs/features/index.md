@@ -1,6 +1,6 @@
 ---
 title: Features
-description: Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, dedup, quotas, offline, HEIC, policies, rate limiting.
+description: Every bundled filefn feature, documented end to end — uploads, downloads, share links, grants, processing, quotas, offline, HEIC, policies, rate limiting.
 ---
 
 # Features
@@ -19,7 +19,7 @@ filefn is composed of a small set of features. The bundled ones are always-on. T
 - [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
 - [Grants](./grants) — per-user / per-tenant permission grants with TTLs.
 - [Processing](./processing) — thumbnails, PDF previews, OCR, image transforms, audio waveforms, video posters.
-- [Deduplication](./dedup) — content-addressable storage with policy/tenant scoping.
+- [Deduplication](./dedup) — what `dedup.enabled` does in this version.
 - [Quota](./quota) — pluggable storage quota that gates uploads.
 - [Offline](./offline) — OPFS-staged uploads, automatic resume, pending-local previews.
 - [HEIC preprocessing](./heic) — automatic HEIC → JPEG conversion in the browser and on iOS.
