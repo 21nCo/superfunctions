@@ -624,10 +624,13 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
         await allowed(config, "delete", principal, current);
         await withStorage(async (storage) => {
           const documentWhere = [{ field: "documentId", operator: "eq" as const, value: id }];
+          // Collaboration updates can have a restrictive foreign key, so remove them before the document.
           await storage.deleteMany({ model: COLLAB_UPDATES, where: documentWhere });
+          // In a transaction, delete the document before receipts and versions so concurrent saves cannot add rows after cleanup.
+          if (database.capabilities.transactions.supported) await storage.delete({ model: DOCUMENTS, where: whereId(id) });
           await storage.deleteMany({ model: RECEIPTS, where: documentWhere });
           await storage.deleteMany({ model: VERSIONS, where: documentWhere });
-          await storage.delete({ model: DOCUMENTS, where: whereId(id) });
+          if (!database.capabilities.transactions.supported) await storage.delete({ model: DOCUMENTS, where: whereId(id) });
         });
       });
     },

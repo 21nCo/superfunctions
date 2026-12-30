@@ -69,6 +69,7 @@ export interface LiveSqlDatabase {
 /** Creates a database with a name of its own, the tables the CLI generates for `library`, and the adapter of `entry` on it. */
 export async function openLiveSqlDatabase(
   entry: LiveSqlCase, library: string, schemas: TableSchema[], prepareDdl: (statement: string) => string = (statement) => statement,
+  prismaTransactionIsolation?: 'ReadCommitted',
 ): Promise<LiveSqlDatabase> {
   const mysql = entry.dialect === 'mysql';
   const url = new URL(servers[entry.dialect]!);
@@ -103,7 +104,7 @@ export async function openLiveSqlDatabase(
     }
 
     if (entry.orm === 'prisma') {
-      const prisma = await openPrisma(entry.dialect, url.href, library, schemas, undo);
+      const prisma = await openPrisma(entry.dialect, url.href, library, schemas, undo, prismaTransactionIsolation);
       const { prismaAdapter } = await import('../src/adapters/prisma/index.js');
       const modelMap = Object.fromEntries(schemas.map(({ modelName }) => [modelName, modelName]));
       return { db, close, adapter: prismaAdapter({ prisma, provider: mysql ? 'mysql' : 'postgresql', modelMap, adapterSchema: schemas }) };
@@ -201,7 +202,8 @@ async function openDrizzle(dialect: LiveSqlCase['dialect'], pool: any, library: 
 }
 
 async function openPrisma(
-  dialect: LiveSqlCase['dialect'], url: string, library: string, schemas: TableSchema[], undo: Array<() => Promise<unknown>>
+  dialect: LiveSqlCase['dialect'], url: string, library: string, schemas: TableSchema[],
+  undo: Array<() => Promise<unknown>>, transactionIsolation?: 'ReadCommitted',
 ): Promise<any> {
   const cli = resolve(prismaCli!);
   const directory = await mkdtemp(join(dirname(dirname(dirname(cli))), 'sf-live-client-'));
@@ -223,7 +225,10 @@ async function openPrisma(
     cwd: directory, timeout: 60_000, env: { ...process.env, PRISMA_GENERATE_SKIP_AUTOINSTALL: 'true', PRISMA_HIDE_UPDATE_MESSAGE: 'true' }
   });
   const { PrismaClient } = await import(/* @vite-ignore */ pathToFileURL(join(directory, 'client/index.js')).href);
-  const prisma = new PrismaClient({ datasourceUrl: url });
+  const prisma = new PrismaClient({
+    datasourceUrl: url,
+    ...(transactionIsolation && { transactionOptions: { isolationLevel: transactionIsolation } }),
+  });
   undo.push(() => prisma.$disconnect());
   return prisma;
 }
