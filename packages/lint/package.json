@@ -25,10 +25,12 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@superfunctions/project": "0.1.0"
+    "@superfunctions/project": "0.1.0",
+    "semver": "^7.8.5"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/semver": "^7.7.1",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   },

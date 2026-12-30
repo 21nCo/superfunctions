@@ -27,6 +27,8 @@ console.log("Loaded configuration from", configPath);
 
 `findConfig` also reports nested configs separately. Loading a JavaScript or TypeScript config can execute that file, so use a checkout you trust. Install the optional `jiti` peer when loading `.ts` or `.mts` configs.
 
+`readDependencies` and `loadProject` mark a peer declaration with `optionalPeer: true` when its manifest sets `peerDependenciesMeta[name].optional`.
+
 ## Main exports
 
 - `findConfig` and `loadConfigModule` locate and read configuration. Use `loadProject` to inspect workspace members and their dependencies together.

@@ -62,10 +62,13 @@ export interface Dependency {
   name: string;
   section: DependencySection;
   source: DependencySpec;
+  optionalPeer?: true;
 }
 
 /** Keep each declaration, including names that occur in more than one section. */
-export function readDependencies(manifest: Partial<Record<DependencySection, unknown>>, catalogs: Catalogs = {}): Dependency[] {
+export function readDependencies(manifest: Partial<Record<DependencySection, unknown>> & {
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+}, catalogs: Catalogs = {}): Dependency[] {
   const dependencies: Dependency[] = [];
   for (const section of dependencySections) {
     const declarations = manifest[section];
@@ -76,7 +79,8 @@ export function readDependencies(manifest: Partial<Record<DependencySection, unk
       if (source.kind === 'catalog') {
         source.resolvedSpec = resolveCatalogSpec(catalogs, source.catalog, name, source.spec === 'catalog:');
       }
-      dependencies.push({ name, section, source });
+      const optionalPeer = section === 'peerDependencies' && manifest.peerDependenciesMeta?.[name]?.optional === true;
+      dependencies.push({ name, section, source, ...(optionalPeer && { optionalPeer }) });
     }
   }
   return dependencies;

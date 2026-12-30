@@ -282,9 +282,13 @@ async function readPnpmMemberDependencies(directory, physicalRoot, sections) {
     try {
       const manifest = name === 'package.json' ? parsePackageJson(source, true)
         : name === 'package.json5' ? JSON5.parse(source) : parseYaml(source);
-      return Object.fromEntries(sections.map(section => [section, Object.fromEntries(
+      const dependencies = Object.fromEntries(sections.map(section => [section, Object.fromEntries(
         entries(manifest?.[section]).flatMap(([dependency, spec]) => typeof spec === 'string' ? [[dependency, spec]] : []),
       )]));
+      const peerDependenciesMeta = Object.fromEntries(Object.keys(dependencies.peerDependencies ?? {})
+        .filter(name => manifest?.peerDependenciesMeta?.[name]?.optional === true)
+        .map(name => [name, { optional: true }]));
+      return { ...dependencies, peerDependenciesMeta };
     } catch (error) {
       // The first present manifest owns this member, even when it cannot be parsed.
       if (error instanceof SyntaxError || error instanceof YAMLParseError) return {};

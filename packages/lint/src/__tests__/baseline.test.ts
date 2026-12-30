@@ -170,7 +170,7 @@ describe('baseline counts', () => {
     });
   });
 
-  it('keeps installation debt when a matching test is outside the source walk', async () => {
+  it('checks path-scoped installation debt even when matching tests are outside the source walk', async () => {
     const config = 'superfunctions.config.json';
     const testFile = 'src/view.test.ts';
     await write('package.json', '{"workspaces":["apps/*"]}');
@@ -185,11 +185,13 @@ describe('baseline counts', () => {
     const installRule = missing.rule;
     expect(await withTests(allow)).toMatchObject({ didUpdate: true, increases: [missing, missing] });
     const saved = await readFile(baselinePath, 'utf8');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [{ fn: 'authfn' }], didUpdate: false, shrinkBy: 0 });
+    expect(await lint({ updateBaseline: true })).toMatchObject({
+      findings: [{ fn: 'authfn' }, { fn: 'uifn' }], didUpdate: false, shrinkBy: 0,
+    });
     expect(await readFile(baselinePath, 'utf8')).toBe(saved);
     await write('package.json', '{"workspaces":["apps/*"],"dependencies":{"authfn":"^0.4.0"}}');
     await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: true, shrinkBy: 1 });
+    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [{ fn: 'uifn' }], didUpdate: true, shrinkBy: 1 });
     const full = await withTests({});
     expect(full).toMatchObject({ findings: [{ fn: 'uifn' }], increases: [] });
     const fingerprint = full.findings[0].fingerprint;
@@ -374,17 +376,15 @@ describe('version lag in the ratchet', () => {
     await write(`node_modules/${name}/package.json`, '{"name":"@example/custom","version":"1.0.0","superfunctions":{"fn":"custom"}}');
     const latest = { fetch: async () => Response.json({ latest: '2.0.0' }) };
     expect(await lint(allow, [pack], cwd, latest)).toMatchObject({ didUpdate: true, increases: [{ rule: lagRule }, { rule: lagRule }] });
-    const previous: Record<string, { dependency: string }> = JSON.parse(await readFile(baselinePath, 'utf8')).counts[manifest][lagRule];
-    const saved = Object.fromEntries(Object.entries(previous).filter(([, value]) => value.dependency === '@example/custom'));
-    expect(Object.keys(saved)).toHaveLength(1);
+    const saved = await readFile(baselinePath, 'utf8');
 
     await rm(join(cwd, 'node_modules', name), { recursive: true });
     await write(manifest, JSON.stringify({ dependencies: { ...uifn, [name]: spec } }));
-    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
-    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: { [lagRule]: saved } });
+    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: false, shrinkBy: 0, increases: [] });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
 
     await write(manifest, JSON.stringify({ dependencies: uifn }));
-    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
+    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 2, increases: [] });
   });
 });
 

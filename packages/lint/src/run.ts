@@ -107,19 +107,16 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
   let files: Promise<string[]> | undefined;
+  let installFiles: Promise<string[]> | undefined;
   const sourcePaths = () => files ??= project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
+  // Path-scoped adoption applies even where a run skips source checks for tests.
+  const installPaths = () => includeTests ? sourcePaths() : installFiles ??= project.walkFiles({ patterns: PATTERNS, exclude: OUTPUT });
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
   const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
-  const supply = await checkSupply(project, notes, policy, root, sourcePaths);
-  if (!supply.completeVersionInventory) projectRules.delete(SUPPLY_RULES.mixedVersions);
-  // Only the affected path-scoped installations can depend on files outside the default walk.
-  const partialInstalls = new Set<string>();
-  if (!includeTests) for (const { file, fn } of supply.pathScopedInstalls) {
-    partialInstalls.add(fingerprint(SUPPLY_RULES.declaredNotInstalled, relativePath(project.cwd, file), fn));
-  }
+  const supply = await checkSupply(project, notes, policy, root, installPaths);
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
   const diagnostics: (SupplyFinding & Partial<LagEvidence>)[] = [...supply.findings, ...versionLag.findings];
   for (const diagnostic of diagnostics) {
@@ -206,6 +203,5 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
-  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, partialInstalls,
-    unidentifiedDependencies: supply.unidentifiedDependencies };
+  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, missingPackages: supply.missingPackages };
 }

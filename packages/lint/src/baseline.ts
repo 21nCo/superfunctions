@@ -12,6 +12,7 @@ import { contains, createPolicy } from './severity.js';
 import { SUPPLY_RULES } from './supply.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
+const PACKAGE_RULES = new Set<string>([...Object.values(SUPPLY_RULES), VERSION_LAG_RULE, UNKNOWN_VERSION_LAG_RULE]);
 
 interface Identity {
   file: string;
@@ -185,19 +186,16 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const scan = await scanLint(options, registry, changed?.files);
   const { counts, inconclusive } = countFindings(scan);
   const missing = new Map<string, Promise<boolean>>();
-  async function canDecrease({ file, rule, dependency, fingerprint }: BaselineEntry) {
+  const keepPackageEntry = (rule: string) => scan.missingPackages.size > 0 && PACKAGE_RULES.has(rule);
+  async function canDecrease({ file, rule, dependency }: BaselineEntry) {
+    if (keepPackageEntry(rule)) return false;
     const absolute = resolve(cwd, file);
     if (rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE) {
       const unavailable = inconclusive.get(file);
-      const unidentified = scan.unidentifiedDependencies.get(file);
-      // Older baselines cannot associate an opaque fingerprint with a dependency.
-      const incomplete = dependency ? unavailable?.has(dependency) || unidentified?.has(dependency)
-        : Boolean(unavailable || unidentified);
-      if (rule === VERSION_LAG_RULE && incomplete) return false;
+      if (rule === VERSION_LAG_RULE && (dependency ? unavailable?.has(dependency) : unavailable)) return false;
       const settings = policy.versionLagForFile(absolute, dependency ?? '');
       return !settings.ignored && (settings.configured || registry !== undefined);
     }
-    if (rule === SUPPLY_RULES.declaredNotInstalled && scan.partialInstalls.has(fingerprint)) return false;
     if (scan.projectRules.has(rule)) return true;
     if (!scan.sourceRules.has(rule)) return false;
     if (scan.scannedSources.has(file)) return true;
@@ -227,6 +225,8 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (!observed || entry.count > observed.count) counts.set(id, { ...entry, fn: observed?.fn });
   }
   const approvedIssue = flags.allowIncrease && isIssueKey(flags.issue) ? flags.issue : undefined;
+  const refused: BaselineIncrease[] = [];
+  let wroteIncrease = false;
   for (const [id, entry] of counts) {
     const { file, rule, fingerprint, count: after, fn, dependency } = entry;
     const atMergeBase = previous.get(id)?.count ?? 0;
@@ -237,19 +237,28 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     const ignoreAdoptionPaths = rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE;
     if (raised.has(id) || mode === 'all' ||
         (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
-    if (approvedIssue) updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at,
+    if (!flags.updateBaseline) continue;
+    if (!approvedIssue || (keepPackageEntry(rule) && previous.has(id))) {
+      refused.push(increase);
+      continue;
+    }
+    updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at,
       ...(dependency && { dependency }),
     });
+    wroteIncrease = true;
   }
   const exceptions = parseAdoptionExceptions(`${changed?.messages ?? ''}\n${exceptionText}`);
   const coverage = coverIncreases(increases, exceptions);
   for (const { increases: covered } of coverage) {
     for (const increase of covered) blocking.delete(increase);
   }
-  const refused = flags.updateBaseline && !approvedIssue ? increases : [];
-  const didUpdate = Boolean(flags.updateBaseline && (shrinkBy > 0 || (approvedIssue && increases.length > 0)));
+  const didUpdate = Boolean(flags.updateBaseline && (shrinkBy > 0 || wroteIncrease));
   if (didUpdate) await writeBaseline(file, updated.values(), at);
+  const missingPackages = [...scan.missingPackages].sort();
+  const updateNotice = flags.updateBaseline && missingPackages.length
+    ? `${missingPackages.length} required packages missing or incompatible (${missingPackages.slice(0, 5).join(', ')}${missingPackages.length > 5 ? ', …' : ''}). Saved package entries were kept.`
+    : undefined;
   const uncovered = [...blocking];
   const exitCode = refused.length || (uncovered.length && !(flags.updateBaseline && approvedIssue)) ? 1 : 0;
-  return { findings: scan.findings, increases, uncovered, refused, coverage, shrinkBy, didUpdate, exitCode } as const;
+  return { findings: scan.findings, increases, uncovered, refused, coverage, shrinkBy, didUpdate, exitCode, updateNotice } as const;
 }
