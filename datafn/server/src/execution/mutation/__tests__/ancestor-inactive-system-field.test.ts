@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Adapter } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
@@ -250,14 +250,32 @@ describe("isAncestorInactive as a system field (server)", () => {
       }
     });
 
-    it("finds linked rows after a delete without querying the parent column", async () => {
-      const rows = [{ id: "goal:linked", parentId: "goal:gone" }, { id: "goal:stored", parentPath: "goal:gone" }];
-      const adapter = { findMany: async ({ where }: { where: unknown[] }) => {
-        if (where.length > 0) throw new Error("column parentId does not exist");
-        return rows;
-      } } as unknown as Adapter;
-      expect(await collectDeletePropagationSeeds(adapter, schema, { resource: "goals", id: "goal:gone" }, [], NS))
+    it.each([true, false])("finds linked rows after a delete with parent field declared: %s", async (declared) => {
+      const deleteSchema = declared ? schema : {
+        ...schema,
+        resources: schema.resources.map((resource) => ({
+          ...resource,
+          fields: resource.fields.filter(({ name }) => name !== "parentId"),
+        })),
+      };
+      const rows = [
+        { id: "goal:linked", parentId: "goal:gone" },
+        { id: "goal:stored", parentId: "goal:gone", parentPath: "goal:gone" },
+        { id: "goal:unrelated", parentId: "goal:other" },
+      ];
+      const findMany = vi.fn(async ({ where }: { where: Array<{ value: unknown }> }) => {
+        if (!where.length) return rows;
+        if (!declared) throw new Error("column parentId does not exist");
+        return rows.filter((row) => row.parentId === where[0].value);
+      });
+      const adapter = { findMany } as unknown as Adapter;
+      expect(await collectDeletePropagationSeeds(adapter, deleteSchema, { resource: "goals", id: "goal:gone" }, [], NS))
         .toEqual([{ resource: "goals", id: "goal:linked" }]);
+      expect(findMany).toHaveBeenCalledExactlyOnceWith({
+        model: "goals",
+        where: declared ? [{ field: "parentId", operator: "eq", value: "goal:gone" }] : [],
+        namespace: NS,
+      });
     });
 
     it("clears inherited flags when a later merge closes a cycle", async () => {

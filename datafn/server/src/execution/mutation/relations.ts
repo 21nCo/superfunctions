@@ -339,11 +339,22 @@ export async function collectDeletePropagationSeeds(
   const seeds = policyChanges.filter((change) => change.op === "merge").map(({ resource, id }) => ({ resource, id }));
   const rowsByResource = new Map<string, Record<string, unknown>[]>();
   for (const { resource, id } of [deleted, ...policyChanges.filter((change) => change.op === "delete")]) {
+    const resourceSchema = schema.resources.find(({ name }) => name === resource);
     for (const relation of schema.relations ?? []) {
       if (relation.type !== "htree" || relation.inheritsInactive !== true || !endpointIncludes(relation.to, resource)) continue;
-      // Not filtered by the parent column in the query: a table with paths only may lack it.
-      const rows = rowsByResource.get(resource) ?? await listRecords(adapter, resource, namespace);
-      rowsByResource.set(resource, rows);
+      const fkField = htreeFkField(relation);
+      let rows: Record<string, unknown>[];
+      if (resourceSchema?.fields.some(({ name }) => name === fkField)) {
+        rows = await adapter.findMany({
+          model: resource,
+          where: [{ field: fkField, operator: "eq", value: id }],
+          namespace,
+        });
+      } else {
+        // A table with stored paths may lack the parent column.
+        rows = rowsByResource.get(resource) ?? await listRecords(adapter, resource, namespace);
+        rowsByResource.set(resource, rows);
+      }
       seeds.push(...linkedHtreeChildren(relation, rows, id).map((row) => ({ resource, id: row.id as string })));
     }
   }
