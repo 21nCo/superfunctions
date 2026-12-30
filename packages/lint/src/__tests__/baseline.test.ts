@@ -1,0 +1,360 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { loadProject, type RegistryOptions } from '@superfunctions/project';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_BASELINE, runLintRatchet, type RatchetOptions } from '../baseline.js';
+import { formatExceptionCoverage } from '../exceptions.js';
+import { ENGINE_VERSION, type Pack } from '../pack.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
+
+const source = 'src/debt.ts';
+const rule = 'uifn/legacy';
+const issue = 'UIF-62';
+const allow = { updateBaseline: true, allowIncrease: true, issue };
+const pack: Pack = {
+  id: 'uifn',
+  fn: 'uifn',
+  engine: '^0.1',
+  rules: [{ id: rule, message: 'Use the shared component.', match: { call: 'legacy' } }],
+};
+
+let cwd: string;
+let baselinePath: string;
+
+async function write(file: string, content: string) {
+  const path = join(cwd, file);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content);
+}
+
+async function lint(flags?: RatchetOptions, packs = [pack], root = cwd, registry?: RegistryOptions) {
+  return runLintRatchet({ project: await loadProject({ cwd: root }), packs }, flags, registry);
+}
+
+async function installFixture(directory: string) {
+  const name = '@uifn/core';
+  const version = '0.1.0';
+  await write(join(directory, 'package.json'), JSON.stringify({ dependencies: { [name]: version } }));
+  await write(join(directory, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+}
+
+function git(...args: string[]): string {
+  return execFileSync('git', ['-c', 'user.name=Lint Test', '-c', 'user.email=lint-test@example.test',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+  { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function commit(subject: string, body?: string) {
+  git('add', '-A');
+  git('commit', '--allow-empty', '-m', subject, ...(body ? ['-m', body] : []));
+  return git('rev-parse', 'HEAD');
+}
+
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), 'sfs-ratchet-'));
+  baselinePath = join(cwd, DEFAULT_BASELINE);
+  vi.stubEnv('GITHUB_EVENT_PATH', undefined);
+  vi.mocked(rename).mockClear();
+  await write('.gitignore', 'node_modules/\n');
+  await installFixture('.');
+  await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['uifn'] } }));
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(cwd, { force: true, recursive: true });
+});
+
+describe('baseline counts', () => {
+  it('fails for a new occurrence and keeps its fingerprint after an inserted line', async () => {
+    await write(source, 'legacy();');
+    const initial = await lint(allow);
+    const [{ fingerprint }] = initial.findings;
+    expect(initial).toMatchObject({ didUpdate: true, exitCode: 0 });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8'))).toEqual({
+      schemaVersion: 1,
+      generatedAt: expect.any(String),
+      engine: ENGINE_VERSION,
+      counts: { [source]: { [rule]: { [fingerprint]: { count: 1, issue, at: expect.any(String) } } } },
+    });
+    await write(source, '// inserted\nlegacy();');
+    expect(await lint()).toMatchObject({ exitCode: 0, increases: [], findings: [{ fingerprint, line: 2 }] });
+    await write(source, '// inserted\nlegacy(); legacy();');
+    expect(await lint()).toMatchObject({ exitCode: 1, uncovered: [{ fingerprint, before: 1, after: 2 }] });
+  });
+
+  it('writes decreases and refuses to raise counts without a valid issue and explicit approval', async () => {
+    const other = 'src/other.ts';
+    await write(source, 'legacy(); legacy();');
+    await write(other, 'legacy();');
+    await lint(allow);
+    const initial = JSON.parse(await readFile(baselinePath, 'utf8'));
+    await write(source, 'legacy();');
+    await write(other, 'legacy(); legacy();');
+    expect(await lint({ updateBaseline: true, allowIncrease: true })).toMatchObject({
+      didUpdate: true, exitCode: 1, shrinkBy: 1, refused: [{ file: other, before: 1, after: 2 }],
+    });
+    const shrunk = JSON.parse(await readFile(baselinePath, 'utf8'));
+    const [firstCount] = Object.values(shrunk.counts[source][rule]);
+    const [initialCount] = Object.values(initial.counts[source][rule]);
+    expect(firstCount).toEqual({ ...(initialCount as object), count: 1 });
+    expect(shrunk.counts[other]).toEqual(initial.counts[other]);
+    for (const flags of [{ updateBaseline: true, issue }, { ...allow, issue: 'invalid' }]) {
+      expect(await lint(flags)).toMatchObject({ exitCode: 1, didUpdate: false, refused: [{ file: other }] });
+    }
+    await lint({ ...allow, issue: 'SFNS-361' });
+    const updated = JSON.parse(await readFile(baselinePath, 'utf8'));
+    expect(Object.values(updated.counts[other][rule])).toEqual([{ count: 2, issue: 'SFNS-361', at: updated.generatedAt }]);
+    expect(await lint()).toMatchObject({ shrinkBy: 0, increases: [], exitCode: 0 });
+  });
+
+  it('uses path-scoped adoption for default failure and includes unadopted findings in all mode', async () => {
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: [{ fn: 'uifn', paths: ['src/adopted/**'] }],
+      rules: { [rule]: 'warn' },
+      ratchet: { scope: 'all', baseline: 'custom.json' },
+    } }));
+    await write('src/adopted/view.ts', 'legacy();');
+    await write(source, 'legacy();');
+    expect(await lint({ ratchet: 'adopted' })).toMatchObject({
+      exitCode: 1, uncovered: [{ file: 'src/adopted/view.ts' }], increases: [{}, {}],
+    });
+    expect((await lint()).uncovered).toHaveLength(2);
+    await lint(allow);
+    expect(JSON.parse(await readFile(join(cwd, 'custom.json'), 'utf8')).counts).toHaveProperty([source]);
+    await expect(readFile(baselinePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('ignores suppressed findings and refuses to overwrite a malformed baseline', async () => {
+    await write(source, '// sfs-lint-disable-next-line uifn/legacy -- UIF-62\nlegacy();');
+    expect(await lint({ ratchet: 'all' })).toMatchObject({ exitCode: 0, increases: [] });
+    const malformed = '{"schemaVersion": 2, "counts": {}}';
+    await write(DEFAULT_BASELINE, malformed);
+    await expect(lint(allow)).rejects.toThrow('Expected a schema version 1 lint baseline');
+    expect(await readFile(baselinePath, 'utf8')).toBe(malformed);
+  });
+
+  it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
+    const custom = {
+      ...pack,
+      rules: [
+        { ...pack.rules[0], id: 'uifn/z-last', match: { stringLiteral: 'debt-.' } },
+        { ...pack.rules[0], id: 'uifn/a-first' },
+      ],
+    };
+    await write('src/z.ts', 'legacy();');
+    await write('src/a.ts', "legacy(); const a = 'debt-a'; const b = 'debt-b';");
+    await lint(allow, [custom]);
+    const text = await readFile(baselinePath, 'utf8');
+    const { counts } = JSON.parse(text);
+    expect(Object.keys(counts)).toEqual(['src/a.ts', 'src/z.ts']);
+    expect(Object.keys(counts['src/a.ts'])).toEqual(['uifn/a-first', 'uifn/z-last']);
+    const fingerprints = Object.keys(counts['src/a.ts']['uifn/z-last']);
+    expect(fingerprints).toHaveLength(2);
+    expect(fingerprints).toEqual([...fingerprints].sort());
+    expect(await lint(allow, [custom])).toMatchObject({ didUpdate: false, exitCode: 0 });
+    expect(await readFile(baselinePath, 'utf8')).toBe(text);
+  });
+});
+
+describe('version lag in the ratchet', () => {
+  const lagRule = 'superfunctions/version-lag';
+  const registry = { fetch: async () => Response.json({ latest: '0.10.0' }) };
+
+  beforeEach(async () => {
+    vi.stubEnv('SFS_LINT_CACHE', join(cwd, 'registry-cache'));
+    await write('package.json', JSON.stringify({ dependencies: { authfn: '0.4.0', '@uifn/core': '0.1.0' } }));
+    await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
+    await write('superfunctions.config.json', JSON.stringify({ lint: {
+      adopt: [{ fn: 'authfn', paths: ['src/**'] }, 'uifn'],
+      versionLag: { ignore: ['@uifn/*'] },
+    } }));
+  });
+
+  it('fails for an adopted dependency even when its manifest is outside the adopted source paths', async () => {
+    expect(await lint({}, [pack], cwd, registry)).toMatchObject({
+      exitCode: 1, uncovered: [{ rule: lagRule, file: 'package.json' }],
+    });
+  });
+
+  it.each([
+    ['offline', { offline: true }],
+    ['registry unavailable', { fetch: async () => new Response(null, { status: 503 }) }],
+  ] as const)('preserves existing lag debt when %s while writing a verified source decrease', async (_name, unavailable) => {
+    await write(source, 'legacy();');
+    await lint(allow, [pack], cwd, registry);
+    const before = JSON.parse(await readFile(baselinePath, 'utf8'));
+    expect(before.counts['package.json'][lagRule]).toBeDefined();
+
+    await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
+    await write(source, 'modern();');
+    expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable)).toMatchObject({
+      shrinkBy: 1, didUpdate: true,
+    });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
+      'package.json': before.counts['package.json'],
+    });
+  });
+});
+
+describe('changed files and exception evidence', () => {
+  beforeEach(() => { git('init', '-q', '-b', 'main'); });
+
+  it.each(['.', 'app'])('checks the merge-base baseline before a raised count in %s', async directory => {
+    const root = join(cwd, directory);
+    await installFixture(directory);
+    await write(join(directory, 'superfunctions.config.json'), JSON.stringify({ lint: { adopt: ['uifn'] } }));
+    await write(join(directory, source), 'legacy();');
+    await lint(allow, [pack], root);
+    const base = commit('Base with baseline');
+    await write(join(directory, source), 'legacy(); legacy();');
+    await lint(allow, [pack], root);
+    commit('Raise the baseline');
+
+    expect(await lint({ changedSince: base }, [pack], root)).toMatchObject({
+      exitCode: 1, uncovered: [{ before: 1, after: 2 }], coverage: [],
+    });
+    commit('Record exception', `adoption-exception: ${issue} ${rule}`);
+    expect(await lint({ changedSince: base }, [pack], root)).toMatchObject({
+      exitCode: 0, coverage: [{ issue, increases: [{ before: 1, after: 2 }] }],
+    });
+  });
+
+  it('includes unstaged new files while skipping ignored files', async () => {
+    await write('.gitignore', 'node_modules/\nignored.ts\n');
+    const base = commit('Base');
+    await write(source, 'legacy();');
+    await write('ignored.ts', 'legacy();');
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 1, findings: [{ file: source }], uncovered: [{ file: source, before: 0, after: 1 }],
+    });
+  });
+
+  it('requires an exception for a raised allowance even without a changed source file', async () => {
+    await write(source, 'legacy();');
+    const base = commit('Base without baseline');
+    await lint(allow);
+    commit('Add an allowance for unchanged code');
+    expect(await lint({ changedSince: base })).toMatchObject({
+      exitCode: 1, findings: [], uncovered: [{ file: source, before: 0, after: 1 }],
+    });
+  });
+
+  it('limits findings to the merge-base diff and reports what each commit key covered', async () => {
+    const unchanged = 'src/untouched.ts';
+    const changed = 'src/with space\tand newline\n.ts';
+    await write(unchanged, 'legacy();');
+    const base = commit('Base');
+    git('checkout', '-qb', 'feature');
+    await write(changed, 'legacy(); legacy();');
+    commit('Change source');
+    expect(await lint({ changedSince: 'main' })).toMatchObject({
+      exitCode: 1, findings: [{ file: changed }, { file: changed }], uncovered: [{ file: changed, before: 0, after: 2 }],
+    });
+    commit('Record exception', 'adoption-exception: UIF-62 uifn/legacy\nadoption-exception: UIF-99 uifn/other');
+    const feature = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'main');
+    await write(unchanged, 'legacy(); legacy();');
+    commit('Change only the base branch');
+    git('checkout', '-q', feature);
+    const result = await lint({ changedSince: 'main' });
+    expect(result).toMatchObject({ exitCode: 0, uncovered: [], coverage: [{
+      issue, increases: [{ file: changed, rule, before: 0, after: 2 }],
+    }] });
+    expect(formatExceptionCoverage(result.coverage)).toContain('Adoption exception UIF-62\n');
+    expect(formatExceptionCoverage(result.coverage)).toContain(JSON.stringify(changed));
+    expect((await lint({ changedSince: base })).findings).toEqual(result.findings);
+  });
+
+  it('scopes commit rules exactly and accepts a bare key from a PR body', async () => {
+    const base = commit('Base');
+    await write(source, 'legacy(); alternative();');
+    const otherRule = { ...pack.rules[0], id: 'uifn/alternative', match: { call: 'alternative' } };
+    const packs: Pack[] = [{ ...pack, rules: [...pack.rules, otherRule] }];
+    commit('Change source', 'adoption-exception: UIF-83 uifn/alternative');
+    expect(await lint({ changedSince: base }, packs)).toMatchObject({
+      exitCode: 1, uncovered: [{ rule }], coverage: [{ issue: 'UIF-83', increases: [{ rule: otherRule.id }] }],
+    });
+    await write('event.json', JSON.stringify({ pull_request: { body: 'Details\r\nadoption-exception: UIF-62\r\n' } }));
+    vi.stubEnv('GITHUB_EVENT_PATH', join(cwd, 'event.json'));
+    expect(await lint({ changedSince: base }, packs)).toMatchObject({
+      exitCode: 0, coverage: [{ issue: 'UIF-83' }, { issue, increases: [{ rule }, { rule: otherRule.id }] }],
+    });
+    await write('exception.txt', 'adoption-exception: UIF-84 uifn/legacy\n');
+    expect(await lint({ changedSince: base, exceptionText: 'exception.txt' }, packs)).toMatchObject({
+      exitCode: 0, coverage: [{ issue: 'UIF-83' }, { issue: 'UIF-84', increases: [{ rule }] }],
+    });
+  });
+
+  it('removes deleted-file debt and preserves untouched entries for a subproject', async () => {
+    const root = join(cwd, 'app');
+    await installFixture('app');
+    await write('app/superfunctions.config.json', JSON.stringify({ lint: { adopt: ['uifn'] } }));
+    await write(`app/${source}`, 'legacy();');
+    await write('app/src/other.ts', 'legacy();');
+    await lint(allow, [pack], root);
+    const file = join(root, DEFAULT_BASELINE);
+    const initial = JSON.parse(await readFile(file, 'utf8'));
+    const base = commit('Base with baseline');
+    await rm(join(root, source));
+    await write('outside.ts', 'legacy();');
+    commit('Remove the subproject finding');
+    const result = await lint({ changedSince: base, updateBaseline: true }, [pack], root);
+    expect(result).toMatchObject({ findings: [], shrinkBy: 1, didUpdate: true, exitCode: 0 });
+    expect(JSON.parse(await readFile(file, 'utf8')).counts).toEqual({ 'src/other.ts': initial.counts['src/other.ts'] });
+  });
+
+  it('rejects an invalid or option-shaped ref', async () => {
+    commit('Base');
+    await expect(lint({ changedSince: '--all' })).rejects.toThrow();
+  });
+});
+
+describe('baseline writes', () => {
+  it('leaves the previous file intact when the rename fails', async () => {
+    await write(source, 'legacy(); legacy();');
+    await lint(allow);
+    const previous = await readFile(baselinePath, 'utf8');
+    await write(source, 'legacy();');
+    vi.mocked(rename).mockRejectedValueOnce(new Error('test interruption before rename'));
+    await expect(lint({ updateBaseline: true })).rejects.toThrow('test interruption before rename');
+    expect(await readFile(baselinePath, 'utf8')).toBe(previous);
+    expect(await readdir(dirname(baselinePath))).toEqual(['lint-baseline.json']);
+  });
+
+  it('uses separate temporary files and leaves one complete result after concurrent updates', async () => {
+    await write(source, 'legacy();');
+    const { rename: actualRename } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      await ready;
+      await actualRename(from, to);
+    });
+    const done = Promise.all([lint(allow), lint({ ...allow, issue: 'SFNS-361' })]);
+    const settled = Promise.allSettled([done]);
+    // Observe both prepared writes before either rename publishes a file.
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledTimes(2)).finally(async () => {
+      release();
+      vi.mocked(rename).mockImplementation(actualRename);
+      await settled;
+    });
+    const results = await done;
+    expect(results.map(result => result.didUpdate)).toEqual([true, true]);
+    const paths = vi.mocked(rename).mock.calls.map(([temporary]) => temporary);
+    expect(new Set(paths).size).toBe(2);
+    const written = JSON.parse(await readFile(baselinePath, 'utf8'));
+    expect(written.counts).toEqual({
+      [source]: { [rule]: { [results[0].findings[0].fingerprint]: { count: 1, issue: expect.any(String), at: written.generatedAt } } },
+    });
+    const [count] = Object.values(written.counts[source][rule]) as [{ issue: string }];
+    expect([issue, 'SFNS-361']).toContain(count.issue);
+    expect(await readdir(dirname(baselinePath))).toEqual(['lint-baseline.json']);
+  });
+});

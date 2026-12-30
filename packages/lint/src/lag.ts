@@ -9,6 +9,9 @@ export interface VersionLagCandidate {
   version?: string;
 }
 
+export const VERSION_LAG_RULE = 'superfunctions/version-lag';
+export const UNKNOWN_VERSION_LAG_RULE = 'superfunctions/version-lag-unknown';
+
 const DEFAULT_MAX_MINORS_BEHIND = 2;
 const MAX_CONCURRENT_LOOKUPS = 8;
 const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
@@ -53,12 +56,12 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
         if (!current || !released) {
           const reason = registryOptions?.offline ? 'offline mode' : !current ? 'no resolved npm version or exact pin'
             : response?.ok ? 'npm latest is missing or invalid' : response?.error.message ?? 'npm lookup failed';
-          return [{ rule: 'superfunctions/version-lag-unknown', file, fn, match, severity: 'warn',
+          return [{ rule: UNKNOWN_VERSION_LAG_RULE, file, fn, match, severity: 'warn',
             message: `Could not check version lag for ${match} (${reason}).` }];
         }
         const behind = current.major < released.major ||
           (current.major === released.major && released.minor - current.minor > maxMinorsBehind);
-        return behind ? [{ rule: 'superfunctions/version-lag', file, fn, match, severity: 'warn',
+        return behind ? [{ rule: VERSION_LAG_RULE, file, fn, match, severity: 'warn',
           message: `${match} is behind npm latest (${latest}).` }] : [];
       });
     }));
