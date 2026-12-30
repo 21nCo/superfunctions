@@ -1,3 +1,4 @@
+import { protectAdapterText } from "@runfn/core";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,14 +68,16 @@ async function main(args: string[]) {
   const sigterm = () => interrupt("SIGTERM");
   process.on("SIGINT", sigint);
   process.on("SIGTERM", sigterm);
+  const { contains } = protectAdapterText([apiKey]);
   try {
     await runPoints(active.map(name => actions.get(name)!), {
       signal: controller.signal,
-      log: line => console.log(line.replaceAll(apiKey, "[redacted]")),
+      log: line => console.log(contains(line) ? "[redacted]" : line),
       open: (run, comparison) => openSession({ apiKey }, run, comparison),
     });
   } catch (error) {
-    console.error(diagnostic(error).replaceAll(apiKey, "[redacted]"));
+    const line = diagnostic(error);
+    console.error(contains(line) ? "[redacted]" : line);
     process.exitCode = 1;
   } finally {
     process.removeListener("SIGINT", sigint);
