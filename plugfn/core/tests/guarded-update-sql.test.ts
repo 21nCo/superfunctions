@@ -128,16 +128,20 @@ for (const entry of liveSqlCases) {
 
     it('settles a claimed sync job with its checkpoint once', async () => {
       await storage.createSyncJob(job('checkpoint', { status: 'running', claimToken: 'test-checkpoint-claim', updatedAt: new Date() }));
-      // Prisma's adapter uses the first WHERE field for upsert. Point this fixture's
-      // successful write at the checkpoint's primary key; the next test exercises
-      // the unmodified adapter's compound-key failure.
-      const checkpointRuntime = entry.orm === 'prisma' ? new AdapterRuntimeStorage({
+      const rawMysql = entry.orm === 'kysely' && entry.dialect === 'mysql';
+      const checkpointSchema = schemas.find(({ modelName }) => modelName === syncCheckpoints)!;
+      const physical = (record: Record<string, unknown>) => Object.fromEntries(
+        Object.entries(record).map(([field, value]) => [checkpointSchema.fields[field]?.fieldName ?? field, value])
+      );
+      const checkpointRuntime = entry.orm === 'prisma' || rawMysql ? new AdapterRuntimeStorage({
         ...live.adapter,
         transaction: (callback) => live.adapter.transaction((trx) => callback({
           ...trx,
-          upsert: (params) => trx.upsert({
-            ...params, where: [{ field: 'id', operator: 'eq', value: params.create.id }],
-          }),
+          upsert: (params) => rawMysql
+            // Kysely MySQL upsert emits raw SQL that bypasses the column mapping plugin.
+            ? trx.upsert({ ...params, create: physical(params.create), update: physical(params.update) })
+            // Prisma's upsert uses the first WHERE field. The failure case below keeps the compound guard.
+            : trx.upsert({ ...params, where: [{ field: 'id', operator: 'eq', value: params.create.id }] }),
         })),
       } as typeof live.adapter) : runtime();
       const settle = (cursor: string) => checkpointRuntime.checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', { status: 'completed', cursor }, {
