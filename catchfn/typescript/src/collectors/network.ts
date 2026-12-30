@@ -492,10 +492,10 @@ function subscribe(receive: Listener["receive"], blocks: Listener["blocks"]): ()
           emit(observed, excluded);
           return pending;
         };
-        globalThis.fetch = wrapper as typeof fetch;
         cleanups.push(() => {
           if (globalThis.fetch === wrapper) globalThis.fetch = original;
         });
+        globalThis.fetch = wrapper as typeof fetch;
       }
 
       if (typeof XMLHttpRequest !== "undefined") {

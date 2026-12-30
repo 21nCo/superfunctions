@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { clientReporter } from "./reporter-helpers.js";
-import type { AttachmentReference, ReportedAttachmentReference } from "../src/reporter/index.js";
+import type { AttachmentReference, BugReportEvent, ReportedAttachmentReference } from "../src/reporter/index.js";
 
 const HIDDEN = "test-private-value";
 const withUser = (start: string, host: string) => [start, "//user:", HIDDEN, "@", host].join("");
@@ -166,14 +166,16 @@ describe("reporter privacy", () => {
     });
   });
 
-  it.each(["%31%31%31%31", "11%311"])("masks encoded card digits while leaving other escapes in place (%s)", async (group) => {
-    const card = Array(4).fill(group).join("%2D");
-    const url = `/pay/${card}?q=card%20${card}&safe=%31%2F#${card}`;
-    const masked = url.replaceAll(card, "XXXX-XXXX-XXXX-XXXX");
-    const { catcher, sent } = clientReporter();
-    await catcher.captureBug({ title: "Encoded card", metadata: { pageUrl: url } });
-    expect(sent().context.custom).toEqual({ pageUrl: masked });
-  });
+  it.each([["%31%31%31%31", "%2D"], ["11%311", "%2D"], ["11%311", "%09"], ["%31%31%31%31", "%0d"]])(
+    "masks encoded card digits while leaving other escapes in place (%s, %s)", async (group, separator) => {
+      const card = Array(4).fill(group).join(separator);
+      const url = `/pay/${card}?q=card%20${card}&safe=%31%2F#${card}`;
+      const masked = url.replaceAll(card, "XXXX-XXXX-XXXX-XXXX");
+      const { catcher, sent } = clientReporter();
+      await catcher.captureBug({ title: "Encoded card", metadata: { pageUrl: url } });
+      expect(sent().context.custom).toEqual({ pageUrl: masked });
+    },
+  );
 
   it.each([["^ts$", "^durationMs$"], ["^timestamp$", "^duration$"]])(
     "omits timing evidence when privacy rules name %s and %s", async (consoleField, networkField) => {
@@ -185,7 +187,14 @@ describe("reporter privacy", () => {
           networkRequests: [{ url: "/request", method: "GET", timestamp: 456, duration: 789 }],
         }),
       });
-      await catcher.captureBug({ title: "Timing" });
+      const received = vi.fn((event: BugReportEvent) => event);
+      catcher.beforeSend(received);
+      const report = await catcher.captureBug({ title: "Timing" });
+      for (const redacted of [received.mock.calls[0]![0], report]) {
+        expect(redacted.consoleLogs).toEqual([{ level: "info", argumentCount: 1 }]);
+        expect(redacted.networkRequests?.[0]).not.toHaveProperty("duration");
+        if (consoleField === "^timestamp$") expect(redacted.networkRequests?.[0]).not.toHaveProperty("timestamp");
+      }
       expect(sent().timestamp).toMatch(/^\d{4}-/);
       expect(sent().context.console).toEqual([{ level: "info", argumentCount: 1 }]);
       expect(sent().context.networkLogs).toEqual([expect.objectContaining({ method: "GET" })]);

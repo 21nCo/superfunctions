@@ -398,8 +398,8 @@ A report holds the title, description, steps, severity, tags, user and metadata
 you pass, the breadcrumbs, the captured console and network activity, the page
 URL and device information. Console entries carry the level and argument count,
 never the arguments. Breadcrumbs are on by default; console and network capture
-are off. WatchFn requires the report's top-level timestamp, so privacy rules
-for timing fields can omit evidence timing while the envelope keeps that timestamp.
+are off. Privacy rules can omit evidence timestamps and durations before hooks
+run, while the WatchFn envelope keeps its required report timestamp.
 
 ### Delivery and retry
 
@@ -465,8 +465,8 @@ uploader's copy of the attachment do not affect the report.
 
 A report is at most `maxPayloadSize` bytes of JSON: 64 KiB for a WatchFn
 endpoint, which is also its limit, and 256 KiB otherwise. The oldest console,
-network and breadcrumb entries are left out first. A report that still does not
-fit is refused.
+network and breadcrumb entries are left out first. If the required report
+fields already exceed the limit, CatchFn refuses the report before uploading.
 
 ### Issue status
 
@@ -485,8 +485,9 @@ It returns when the issue is linked or needs an operator (`"reconciliation"`),
 or with the last status after `maxAttempts` reads (10, one every `intervalMs` of
 1000). It rejects on a failed read, after `timeoutMs` (15000), when `signal`
 aborts and on `stop()`. The status address is derived from an endpoint that ends in
-`/ingest`; otherwise set `watch.issueStatusEndpoint`. `issueStatus.read` reads the status
-through your own backend instead.
+`/ingest`. Set `watch.issueStatusEndpoint` for other paths. Relative endpoints use
+the document base URL when the reporter starts. `issueStatus.read` reads the
+status through your own backend.
 
 ## Packages
 

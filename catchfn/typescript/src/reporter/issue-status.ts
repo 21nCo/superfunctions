@@ -55,7 +55,11 @@ export async function pollStatus(
           if (!controller.signal.aborted) end(reason);
         });
       }
-      if (status?.state === "linked" || status?.state === "reconciliation" || attempt >= maxAttempts) return status;
+      if (status?.state === "linked" || status?.state === "reconciliation" || attempt >= maxAttempts) {
+        // Give an already-rejected observer a turn without waiting for one that is still pending.
+        if (onStatus) await Promise.resolve();
+        return status;
+      }
       await new Promise<void>((resolve) => {
         timer = setTimeout(resolve, intervalMs);
       });

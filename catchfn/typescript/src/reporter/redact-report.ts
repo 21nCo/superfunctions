@@ -13,12 +13,17 @@ const KEPT = new Set(["id", "timestamp", "severity"]);
 // Fields with a fixed shape. A sensitive one is left out, so the rest keeps the shape WatchFn accepts.
 const RECORDS = new Set(["user", "metadata", "deviceInfo", "featureFlags"]);
 const LISTS = new Set(["steps", "tags", "breadcrumbs", "consoleLogs", "networkRequests", "attachments"]);
+const TIMING_FIELDS = new Map([
+  ["breadcrumbs", new Map([["timestamp", "timestamp"]])],
+  ["consoleLogs", new Map([["timestamp", "ts"]])],
+  ["networkRequests", new Map([["timestamp", "timestamp"], ["duration", "durationMs"], ["durationMs", "duration"]])],
+]);
 // WatchFn's BotFn store uses these project names when it registers routes.
 const GITHUB_PROJECT = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LINEAR_PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
 // Match literal and encoded digits without consuming digits inside other percent escapes.
 const URL_DIGIT = String.raw`(?:%3\d|(?<!%|%[\da-f])\d)`;
-const URL_CARD = new RegExp(String.raw`(?<!%3\d)(?:(?<!\w)|(?<=%[\da-f]{2}))${URL_DIGIT}{4}(?:(?:[\s+-]|%20|%2D)?${URL_DIGIT}{4}){3}(?!\w|%3\d)`, "gi");
+const URL_CARD = new RegExp(String.raw`(?<!%3\d)(?:(?<!\w)|(?<=%[\da-f]{2}))${URL_DIGIT}{4}(?:(?:[\s+-]|%0[9A-D]|%20|%2D)?${URL_DIGIT}{4}){3}(?!\w|%3\d)`, "gi");
 
 export function isRecord(value: unknown): value is Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -105,16 +110,18 @@ export class ReportRedactor {
     if (!isRecord(entry)) throw new TypeError(`Bug report ${list} has an invalid entry`);
     if (list === "attachments") return this.#attachment(entry);
     // Only these fields: a hook's own console entry must not carry argument values either.
-    if (list === "consoleLogs") return this.#record({ level: entry.level, argumentCount: entry.argumentCount, timestamp: entry.timestamp });
+    if (list === "consoleLogs") return this.#record({ level: entry.level, argumentCount: entry.argumentCount, timestamp: entry.timestamp }, list);
     return this.#record(entry, list);
   }
 
   #record(source: object, parent?: string): Fields {
     const result: Fields = {};
+    const timing = TIMING_FIELDS.get(parent ?? "");
     for (const [key, value] of fields(source)) {
       const headers = parent === "networkRequests" && (key === "requestHeaders" || key === "responseHeaders");
-      if (this.isSensitive(key)) {
-        if (!headers) set(result, key, REDACTED);
+      const alias = timing?.get(key);
+      if (this.isSensitive(key) || (alias && alias !== key && this.isSensitive(alias))) {
+        if (!headers && !alias) set(result, key, REDACTED);
       } else if (headers) {
         if (!isRecord(value)) throw new TypeError(`Bug report ${key} has the wrong type`);
         set(result, key, this.#headers(value));

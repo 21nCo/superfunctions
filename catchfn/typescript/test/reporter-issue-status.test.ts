@@ -62,12 +62,12 @@ describe("issue status polling", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("ends a pending poll when an async status observer rejects", async () => {
+  it.each([[pending, 2], [linked, 2], [pending, 1]] as const)("ends a poll when an async observer rejects at %j with limit %i", async (status, maxAttempts) => {
     const failure = new Error("test status observer failed");
     const rejected = Promise.reject(failure);
     void rejected.catch(() => {});
-    const read = vi.fn(async () => pending);
-    const result = polling({ read, maxAttempts: 2 }).pollIssueStatus("one", { onStatus: () => rejected });
+    const read = vi.fn(async () => status);
+    const result = polling({ read, maxAttempts }).pollIssueStatus("one", { onStatus: () => rejected });
     await expect(result).rejects.toBe(failure);
     expect(read).toHaveBeenCalledTimes(1);
   });
@@ -135,6 +135,26 @@ describe("issue status polling", () => {
       expect(await catcher.pollIssueStatus("one")).toEqual(linked);
       expect(fetch.mock.calls[0]?.[0]).toBe("https://example.test/watch/issues/status");
       expect(new Headers(fetch.mock.calls[0]?.[1].headers).get("authorization")).toBe("Bearer test-watch-key");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([undefined, "api/issues/status"])("uses the document base for the report and status endpoint %s", async (issueStatusEndpoint) => {
+    const baseURI = "https://example.test/app/";
+    const fetch = vi.fn(async (url: string) => {
+      const path = new URL(url, baseURI).pathname;
+      if (path === "/app/api/ingest") return new Response(null, { status: 202 });
+      if (path === "/app/api/issues/status") return Response.json(linked);
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("location", { href: "https://example.test/page" });
+    vi.stubGlobal("document", { baseURI });
+    try {
+      const catcher = reporter({ watch: { endpoint: "api/ingest", issueStatusEndpoint }, issueStatus: { enabled: true, maxAttempts: 1 } });
+      expect((await catcher.captureBug({ title: "Relative endpoint" })).delivery).toBe("sent");
+      expect(await catcher.pollIssueStatus("one")).toEqual(linked);
     } finally {
       vi.unstubAllGlobals();
     }

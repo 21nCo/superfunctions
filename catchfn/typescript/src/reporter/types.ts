@@ -7,14 +7,14 @@ export type { BrowserBugIssueStatus, BugIssueReference, DeviceInfo };
 export type BugSeverity = "low" | "medium" | "high" | "critical";
 
 export interface Breadcrumb extends BreadcrumbInput {
-  timestamp: number;
+  timestamp?: number;
 }
 
 /** A console call: its level and how many arguments it had, never the arguments. */
 export interface ConsoleLogEntry {
   level: ConsoleLevel;
   argumentCount: number;
-  timestamp: number;
+  timestamp?: number;
 }
 
 export interface NetworkRequest {
@@ -23,7 +23,7 @@ export interface NetworkRequest {
   status?: number;
   statusText?: string;
   duration?: number;
-  timestamp: number;
+  timestamp?: number;
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
 }

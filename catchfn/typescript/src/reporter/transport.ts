@@ -42,6 +42,16 @@ function blockUrl(url: string): RegExp {
   return new RegExp(`^${captured.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 }
 
+function resolveEndpoint(endpoint: string): string {
+  const documentBase = typeof document === "undefined" ? undefined : document.baseURI;
+  const locationUrl = typeof location === "undefined" ? undefined : location.href;
+  try {
+    return new URL(endpoint, documentBase ?? locationUrl).href;
+  } catch {
+    return endpoint;
+  }
+}
+
 function statusUrl({ endpoint, issueStatusEndpoint }: Pick<WatchEndpointConfig, "endpoint" | "issueStatusEndpoint">): string | undefined {
   try {
     const url = new URL(issueStatusEndpoint ?? endpoint, typeof location === "undefined" ? undefined : location.href);
@@ -58,10 +68,13 @@ function statusUrl({ endpoint, issueStatusEndpoint }: Pick<WatchEndpointConfig, 
 }
 
 export function endpointTransport(config: WatchEndpointConfig, appName: string): Transport {
-  const { endpoint, issueStatusEndpoint } = config;
+  const endpoint = resolveEndpoint(config.endpoint);
+  const issueStatusEndpoint = config.issueStatusEndpoint === undefined ? undefined : resolveEndpoint(config.issueStatusEndpoint);
   const blockUrls = [blockUrl(endpoint)];
   const client = new BrowserClient({
     ...config,
+    endpoint,
+    issueStatusEndpoint,
     projectId: config.projectId ?? appName,
     autoTrack: false,
     sampleRate: 1,

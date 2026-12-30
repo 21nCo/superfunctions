@@ -58,6 +58,11 @@ function decodeDataUrl(dataUrl: string, fallbackType: string): Blob {
   return new Blob([bytes], { type: (base64 ? trim(header.slice(0, base64.index)) : header) || fallbackType });
 }
 
+// A field adds its JSON key, value and a comma to the attachment.
+function fieldBytes(key: string, value: string | number | undefined): number {
+  return value === undefined ? 0 : utf8Length(JSON.stringify({ [key]: value })) - 1;
+}
+
 /**
  * Decides which attachments stay inline. Data over the inline limit is
  * uploaded; other data stays inline while the payload has room, and is
@@ -71,27 +76,28 @@ export async function placeAttachments(
   keep: { url: boolean; size: boolean },
 ): Promise<ReportedAttachmentReference[]> {
   const inlineLimit = reporter?.maxInlineBytes ?? 65_536;
+  let total = used;
   const items = attachments.map((attachment) => {
     const blob = attachment.dataUrl ? decodeDataUrl(attachment.dataUrl, attachment.type) : undefined;
-    return { entry: blob && keep.size ? { ...attachment, size: blob.size } : attachment, blob };
+    if (!blob || !keep.size) return { entry: attachment, blob };
+    total += fieldBytes("size", blob.size) - fieldBytes("size", attachment.size);
+    return { entry: { ...attachment, size: blob.size }, blob };
   });
 
-  let total = used;
   const upload = async (item: (typeof items)[number]) => {
     if (!uploadAttachment) throw new RangeError("Attachment exceeds inline size limit; configure uploadAttachment");
     const url: unknown = (await uploadAttachment(item.blob as Blob, structuredClone(item.entry)))?.url;
     if (typeof url !== "string" || !url.trim()) throw new TypeError("Attachment upload must return a URL");
     assertAttachmentUrl(url);
-    const { dataUrl: _sent, url: _previous, ...rest } = item.entry;
+    const { dataUrl: _sent, url: previous, ...rest } = item.entry;
     item.entry = keep.url ? { ...rest, url } : rest;
-    if (keep.url) total += utf8Length(url);
+    total += fieldBytes("url", item.entry.url) - fieldBytes("url", previous);
   };
   // Uploads that must happen go first: their URLs take room from inline data.
   for (const item of items) if (item.blob && item.blob.size > inlineLimit) await upload(item);
   const inline = items.flatMap((item) => {
     const { dataUrl } = item.entry;
-    // An inline field adds its JSON key, value and a comma to the attachment.
-    return dataUrl ? [{ item, bytes: utf8Length(JSON.stringify({ dataUrl })) - 1 }] : [];
+    return dataUrl ? [{ item, bytes: fieldBytes("dataUrl", dataUrl) }] : [];
   });
   for (const { bytes } of inline) total += bytes;
   if (uploadAttachment) {

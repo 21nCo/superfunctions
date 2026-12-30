@@ -248,8 +248,11 @@ export class CatchFn {
   /** The size attachments' inline data adds to. Context is left out: it is trimmed to make room. */
   #sizeWithoutData(report: BugReportEvent, envelope: EnvelopeFields | undefined): number {
     const attachments = report.attachments?.map((attachment) => ({ ...attachment, dataUrl: undefined }));
-    const rest = { ...report, attachments, consoleLogs: undefined, networkRequests: undefined, breadcrumbs: undefined };
-    return this.#size(rest, envelope) + 256; // Room for the field names and sizes added later.
+    const rest = { ...report, attachments: undefined, consoleLogs: undefined, networkRequests: undefined, breadcrumbs: undefined };
+    if (this.#size(rest, envelope) > this.#config.maxPayloadSize) {
+      throw new RangeError("Bug report exceeds maxPayloadSize before attachments");
+    }
+    return this.#size({ ...rest, attachments }, envelope) + 256; // Room for the field names and sizes added later.
   }
 
   #trim(report: BugReportEvent, envelope: EnvelopeFields | undefined): void {
@@ -263,16 +266,10 @@ export class CatchFn {
   /** Builds the WatchFn envelope from the report and its captured context. */
   #envelope(report: BugReportEvent, captured: EnvelopeFields): WatchBugReportEvent {
     const context: Record<string, unknown> = { ...captured.context, ...this.#redactor.report({ env: report.environment, release: report.release }), url: report.url };
-    const keepTimestamp = !this.#redactor.isSensitive("timestamp") && !this.#redactor.isSensitive("ts");
-    const keepDuration = !this.#redactor.isSensitive("duration") && !this.#redactor.isSensitive("durationMs");
     const redacted = {
       device: report.deviceInfo,
-      console: report.consoleLogs?.map(({ level, argumentCount, timestamp }) => ({ level, argumentCount, ts: keepTimestamp ? timestamp : undefined })),
-      networkLogs: report.networkRequests?.map((request) => ({
-        ...request,
-        duration: keepDuration ? request.duration : undefined,
-        durationMs: keepDuration ? request.duration : undefined,
-      })),
+      console: report.consoleLogs?.map(({ level, argumentCount, timestamp }) => ({ level, argumentCount, ts: timestamp })),
+      networkLogs: report.networkRequests?.map((request) => ({ ...request, durationMs: request.duration })),
       breadcrumbs: report.breadcrumbs,
       custom: report.metadata,
     };

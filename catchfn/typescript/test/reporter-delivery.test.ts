@@ -307,6 +307,27 @@ describe("hooks and context", () => {
     }
   });
 
+  it("restores fetch when its setter installs the wrapper and throws", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch")!;
+    const original = globalThis.fetch;
+    const failure = new Error("test fetch setter failed");
+    let installed = original;
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      get: () => installed,
+      set(value: typeof fetch) {
+        installed = value;
+        if (value !== original) throw failure;
+      },
+    });
+    try {
+      expect(() => catchFn({ name: "test-app", enableNetworkCapture: true })).toThrow(failure);
+      expect(globalThis.fetch).toBe(original);
+    } finally {
+      Object.defineProperty(globalThis, "fetch", descriptor);
+    }
+  });
+
   it("removes the oldest context first until the envelope fits", async () => {
     const { catcher, sent } = clientReporter({ maxPayloadSize: 8000, maxBreadcrumbs: 200, featureFlags: { padding: "p".repeat(3000) } });
     const messages = Array.from({ length: 200 }, (_, index) => `crumb ${index} ${"é".repeat(40)}`);
@@ -499,6 +520,34 @@ describe("attachments", () => {
     await catcher.captureBug({ title: "Order", attachments: [file("small", base64(2900)), file("large", base64(3100))] });
     expect(sent().attachments?.map(({ id, dataUrl }) => [id, dataUrl])).toEqual([["small", undefined], ["large", undefined]]);
     expect(bytes(sent())).toBeLessThanOrEqual(12_000);
+  });
+
+  it("includes all serialized upload fields in the attachment budget", async () => {
+    const uploadAttachment = vi.fn(async () => ({ url: "https://files.example/a" }));
+    const config = { reporter: { maxInlineBytes: 100 }, uploadAttachment };
+    const attachments = [
+      ...Array.from({ length: 60 }, (_, index) => file(`forced-${index}`, base64(101))),
+      file("candidate", base64(100)),
+    ];
+    const report = { title: "Many uploads", attachments };
+    const roomy = clientReporter(config);
+    await roomy.catcher.captureBug(report);
+    const maxPayloadSize = bytes(roomy.sent()) - 64;
+    uploadAttachment.mockClear();
+
+    const { catcher, sent } = clientReporter({ ...config, maxPayloadSize });
+    await catcher.captureBug(report);
+    expect(uploadAttachment).toHaveBeenCalledTimes(attachments.length);
+    expect(sent().attachments?.at(-1)).not.toHaveProperty("dataUrl");
+    expect(bytes(sent())).toBeLessThanOrEqual(maxPayloadSize);
+  });
+
+  it("refuses a report whose title alone exceeds the limit before uploading", async () => {
+    const uploadAttachment = vi.fn(async () => ({ url: "https://files.example/a" }));
+    const { catcher, capture } = clientReporter({ maxPayloadSize: 2000, reporter: { maxInlineBytes: 1 }, uploadAttachment });
+    await expect(catcher.captureBug({ title: "t".repeat(2000), attachments: [file("a", base64(3))] })).rejects.toThrow("maxPayloadSize");
+    expect(uploadAttachment).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it.each([{}, { url: "" }, { url: "   " }, { url: null }, { url: "ftp://files.example/f" }, { url: `https://${["user", "test-value"].join(":")}@files.example/f` }])(
