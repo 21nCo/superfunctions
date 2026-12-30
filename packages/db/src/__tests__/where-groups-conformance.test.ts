@@ -389,7 +389,7 @@ describe('a filter the caller changes while a single-row update runs', () => {
     const where = [clause('id', Array.isArray(value) ? 'in' : 'eq', value)];
     const { adapter, readBack } = openMysql([], () => change(value));
     await expect(adapter.update({ model, where, data: { a: 9 } })).rejects.toMatchObject({
-      name: 'NotFoundError', context: { where: [{ ...where[0], value: create() }] },
+      name: 'NotFoundError', options: { context: { where: [{ ...where[0], value: create() }] } },
     });
     expect(value).not.toEqual(create());
     expect(readBack[0]).toEqual([create()].flat()[0]);
@@ -400,7 +400,7 @@ describe('a filter the caller changes while a single-row update runs', () => {
     const { adapter, close } = await open({ logQuery: () => { where[0].value = 'r2'; } });
     try {
       await expect(adapter.update({ model, where, data: { a: 9 } })).rejects.toMatchObject({
-        name: 'NotFoundError', context: { where: [eq('id', 'missing')] },
+        name: 'NotFoundError', options: { context: { where: [eq('id', 'missing')] } },
       });
       expect(where).toEqual([eq('id', 'r2')]);
     } finally {
