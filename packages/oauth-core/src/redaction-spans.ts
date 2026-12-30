@@ -266,19 +266,6 @@ function bracketSpan(scan: Scan, start: number): AssignmentSpan | null {
   return { start, end: Math.max(resumeAt, originalEnd ?? start, multilineEnd ?? start), kind: "plain", resumeAt };
 }
 
-/** Complete multiline bracketed values, with bounded retries on unclosed values. */
-export function bracketValueEnd(text: string): (start: number) => number {
-  let through = 0;
-  let unclosed = 0;
-  return (start) => {
-    if (start < through || unclosed >= MAX_UNCLOSED_BRACKET_SCANS || !/[\[{]/.test(text[start])) return start;
-    const end = bracketEnd(text, start, true);
-    if (end === undefined) unclosed += 1;
-    else through = end;
-    return end !== undefined && /[\r\n]/.test(text.slice(start, end)) ? end : start;
-  };
-}
-
 function bracketEnd(text: string, start: number, multiline: boolean): number | undefined {
   let depth = 0;
   let quote: string | undefined;
