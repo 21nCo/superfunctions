@@ -11,11 +11,11 @@ export interface VersionLagCandidate {
 
 const DEFAULT_MAX_MINORS_BEHIND = 2;
 const MAX_CONCURRENT_LOOKUPS = 8;
-const CORE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
+const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
 
 function versionCore(version?: string) {
-  const match = version && CORE.exec(version);
-  if (!match) return;
+  const match = version && SEMVER.exec(version);
+  if (!match || match[4]?.split('.').some(identifier => /^0\d+$/.test(identifier))) return;
   const [major, minor, patch] = match.slice(1, 4).map(Number);
   if ([major, minor, patch].every(Number.isSafeInteger)) return { major, minor };
   return undefined;

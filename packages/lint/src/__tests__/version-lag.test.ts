@@ -46,6 +46,7 @@ it.each([
   ['authfn', '1.9.0', '2.0.0', true],
   ['@mcpfn/core', '0.0.2-pagerrr.1', '0.2.0', false],
   ['@mcpfn/core', '0.0.2-pagerrr.1', '0.3.0', true],
+  ['@mcpfn/core', '0.0.2', '0.3.0-ALPHA.0', true],
   ['authfn', '0.8.0', '0.7.9', false],
   ['authfn', '2.0.0', '1.99.0', false],
 ] as const)('checks %s %s against latest %s (lag: %s)', async (name, pin, latest, behind) => {
@@ -94,7 +95,7 @@ it('uses the aliased package identity for lookup and skips non-registry declarat
   expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/-/package/@mcpfn%2Fcore/dist-tags']);
 });
 
-it.each([{ next: '2.0.0' }, { latest: 'forged-tag' }, { latest: '1.2.3+bad..metadata' }])(
+it.each([{ next: '2.0.0' }, { latest: 'forged-tag' }, { latest: '1.2.3+bad..metadata' }, { latest: '1.2.3-01' }])(
   'warns when dist-tags has no usable latest version (%j)', async tags => {
     await fixture({ authfn: '0.4.0' });
     expect(await check({ fetch: async () => Response.json(tags) })).toEqual([
