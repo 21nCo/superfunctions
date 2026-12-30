@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Mask complete multiline credential arrays with single-quoted elements, give
+  bare and quoted credential names independent bracket scan budgets, and mask
+  command-line credentials after escaped line breaks without shortening masks.
+- Hide credentials before a long text is shortened to `maxStringLength`.
+- Return only the redaction marker for a text with a word of several million
+  characters that the patterns cannot scan. An empty marker gives `[REDACTED]`.
+
 ## 0.2.3
 
 Redaction masks more; nothing 0.2.2 masked becomes visible. The README
