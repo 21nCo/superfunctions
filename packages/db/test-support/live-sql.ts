@@ -24,7 +24,8 @@ import type { Adapter, TableSchema } from '../src/adapter/types.js';
  *   server and a user that may create databases. On MySQL the user also needs
  *   the global PROCESS privilege, to see in `innodb_trx` that a write waits.
  * - SUPERFUNCTIONS_TEST_PRISMA_CLI is the path of an installed
- *   `prisma/build/index.js` with `@prisma/client` beside it.
+ *   `prisma/build/index.js` with `@prisma/client` beside it, both version 6:
+ *   Prisma 7 refuses the `url` that the fixture writes into the schema file.
  *
  * Cases without their variables are skipped.
  */
