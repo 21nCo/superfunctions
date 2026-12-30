@@ -648,6 +648,33 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     };
   };
 
+  // Tab enters a radio group at its checked choice, also when the app checked it. While the keyboard is moving through
+  // the group, the reached radio keeps the stop.
+  const checkedStop = (keys: readonly string[]): Partial<UIFnSelectionState> => {
+    const key = keys[0];
+    return config.itemRole === 'radio' && !ownedRadio() && key !== undefined && enabledKeys().includes(key)
+      ? { focusedItem: key, highlightedItem: key }
+      : {};
+  };
+  const trackRadioFocus = (key: string, id: string, event: UIFnPartEvent | undefined) => {
+    const state = getQueuedState();
+    if (!event?.currentTarget || state.disabled || !enabledKeys().includes(key)) return;
+    radioFocus = getUIFnItemTargets(event).track(id, key);
+    if (state.focusedItem !== key) patch({ focusedItem: key, highlightedItem: key });
+  };
+  const releaseRadioFocus = (key: string | null, event: UIFnPartEvent | undefined) => {
+    const focus = focusFor(key);
+    if (!focus) return;
+    focus.blurred(event);
+    // Give focus a chance to arrive at a sibling or a replacement before changing the Tab stop.
+    queueMicrotask(() => {
+      if (torndown || radioFocus !== focus || focus.owned()) return;
+      radioFocus = undefined;
+      const stop = checkedStop(getQueuedState().selectedKeys);
+      if (stop.focusedItem !== undefined) patch(stop);
+    });
+  };
+
   const syncSelection = (value: UIFnSelectionValue, syncSequence?: number) => {
     const state = getState();
     const sequence = syncSequence ?? state.pendingSequence;
@@ -656,8 +683,9 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       return;
     }
     const keys = normalizeSelectionValue(value, mode);
+    const nextKeys = controlled ? keys : validKeys(keys);
     const focus = ownedRadio();
-    patch(settleSelection(controlled ? keys : validKeys(keys), sequence, !!focus && syncSequence === undefined));
+    patch({ ...settleSelection(nextKeys, sequence, !!focus && syncSequence === undefined), ...checkedStop(nextKeys) });
     restoreRadio(focus);
   };
 
@@ -699,12 +727,12 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
     if (selection) {
       const queued = getQueuedState();
       const settled = settleSelection(selection.keys, selection.sequence, !!focus && supplied?.syncSequence === undefined);
-      const accepted = materialize({ ...queued, ...settled, nullable: selection.nullable, ...highlight });
+      const accepted = materialize({ ...queued, ...settled, nullable: selection.nullable, ...highlight, ...checkedStop(selection.keys) });
       if (torndown) return false;
       // The app's filter ran once more for that state. A request it made is newer: it stays, and update() then syncs the
       // value against it.
       if (getQueuedState().pendingSequence !== queued.pendingSequence) {
-        patch(highlight);
+        patch({ ...highlight, ...checkedStop(selection.keys) });
         return false;
       }
       store.setState(accepted);
@@ -1344,7 +1372,8 @@ export function createUIFnSelectionPrimitiveController<TItem = UIFnSelectionItem
       },
       on: {
         pointerdown: typeahead?.clearNativeSpace,
-        blur: config.itemRole === 'radio' ? (event) => focusFor(key)?.blurred(event) : typeahead?.blur,
+        focus: config.itemRole === 'radio' && key ? (event) => trackRadioFocus(key, itemId, event) : undefined,
+        blur: config.itemRole === 'radio' ? (event) => releaseRadioFocus(key, event) : typeahead?.blur,
         click: (event) => {
           if (typeahead?.ignoreClick(event)) return;
           // Checkbox.Control is a button inside its label root. Cancelling the
