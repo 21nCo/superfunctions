@@ -359,13 +359,13 @@ describe("create", () => {
       if (order === "both refused") await expect(other.machines.create(options)).rejects.toMatchObject(busy);
       vi.setSystemTime(Date.now() + 30_000);
       if (order === "before retry") await expect(other.machines.create(options)).rejects.toMatchObject(unknown);
-      if (order === "both refused") hiddenListings = 1;
 
       const first = await adapter.create(input);
       if (order === "after retry, hidden") {
-        hiddenListings = 2;
+        // Hide the preflight, the mismatch lookup, and core's read-only replay.
+        hiddenListings = 3;
         await expect(other.machines.create(options)).rejects.toMatchObject(unknown);
-      } else if (order === "after retry, visible") {
+      } else if (order !== "before retry") {
         hiddenListings = 1;
       }
       await expect(other.machines.create(options)).resolves.toMatchObject({ id: first.id });
