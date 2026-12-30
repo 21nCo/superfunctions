@@ -9,7 +9,7 @@ const meta = {
   title: "Stable/Card",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"card","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"88de15a1e8cf1a5be39317f6c67b3df4f9cdea39937e5ace60e335fc8132c737","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"card","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"3fda53b5a93b9da661b268c969ee166c038e4a88e5a373d4cfd73a3dc457ccb2","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

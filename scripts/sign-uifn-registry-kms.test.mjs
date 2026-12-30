@@ -558,6 +558,33 @@ test('the signing preflight requires catalog pins generated from the target bran
   }
 });
 
+/** Where own-versions.json differs from the manifests of the five packages whose versions the catalog leaves unsigned. */
+function ownVersionDifferences(ownVersions, manifests) {
+  const expected = new Map(manifests.map(({ name, version }) => [name, version]));
+  return [...new Set([...expected.keys(), ...Object.keys(ownVersions)])]
+    .filter((name) => !expected.has(name) || !Object.hasOwn(ownVersions, name) || ownVersions[name] !== expected.get(name));
+}
+
+test('the unsigned own versions are exactly the versions of our five packages', () => {
+  const readJson = (relative) => JSON.parse(readFileSync(path.resolve(path.dirname(scriptPath), '..', relative), 'utf8'));
+  const names = ['components', 'recipes', 'react', 'svelte', 'solid'];
+  const manifests = names.map((name) => readJson(`uifn/${name}/package.json`));
+  assert.deepEqual(manifests.map(({ name }) => name), names.map((name) => `@uifn/${name}`));
+  const ownVersions = readJson('uifn/registry/generated/own-versions.json');
+  assert.deepEqual(ownVersionDifferences(ownVersions, manifests), []);
+
+  // Each kind of difference is found, for each package.
+  for (const { name, version } of manifests) {
+    const { [name]: _removed, ...missing } = ownVersions;
+    assert.deepEqual(ownVersionDifferences(missing, manifests), [name]);
+    assert.deepEqual(ownVersionDifferences({ ...ownVersions, [name]: `${version}-other` }, manifests), [name]);
+    const bumped = manifests.map((manifest) => (manifest.name === name ? { ...manifest, version: '99.0.0' } : manifest));
+    assert.deepEqual(ownVersionDifferences(ownVersions, bumped), [name]);
+    assert.deepEqual(ownVersionDifferences({ ...ownVersions, [name]: '99.0.0' }, bumped), []);
+  }
+  assert.deepEqual(ownVersionDifferences({ ...ownVersions, '@uifn/theme': '1.0.0' }, manifests), ['@uifn/theme']);
+});
+
 /** The body of a `run: |` step of the signing workflow. */
 function workflowStepScript(name) {
   const lines = readFileSync(path.join(path.dirname(scriptPath), '../.github/workflows/uifn-registry-sign.yml'), 'utf8').split('\n');

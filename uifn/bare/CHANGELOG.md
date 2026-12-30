@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.52
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.52.
+- Run `@uifn/registry` 0.0.52, whose signed catalog no longer changes when only UIfn package versions do.
+
 ## 0.0.51
 
 - Every part's props include `data-scope` and `data-part`, so an app can style headless parts from any CSS.

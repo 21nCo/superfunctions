@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.51
+
+- Update exact UIfn pins for `@uifn/core` 0.0.52; no code changes.
+
 ## 0.0.50
 
 - A placed popup has `data-reference-hidden` and `data-escaped` only while they are true, without a value, like the other state attributes. They used to be `"true"` or `"false"` all the time: select `[data-escaped]` instead of `[data-escaped="true"]`.

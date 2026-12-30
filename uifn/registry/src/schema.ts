@@ -46,16 +46,21 @@ export interface RegistryManifest {
   lockKey: string;
   artifactDependencies: string[];
   definitionSha256: string;
-  generatorSha256: string;
   frameworks: Record<RegistryFramework, RegistryFrameworkMetadata>;
   provenance: {
     source: string;
     sourcePolicy: 'clean-room';
     generatedBy: string;
     definitionSha256: string;
-    generatorSha256: string;
   };
 }
+
+/** A dependency as the signed catalog records it: our own packages carry no version there. */
+export type SignedRegistryDependency = Omit<RegistryDependency, 'version'> & { version?: string };
+
+export type SignedRegistryManifest = Omit<RegistryManifest, 'frameworks'> & {
+  frameworks: Record<RegistryFramework, Omit<RegistryFrameworkMetadata, 'dependencies'> & { dependencies: SignedRegistryDependency[] }>;
+};
 
 export interface RegistryCatalogPayload {
   schemaVersion: 2;
@@ -65,10 +70,9 @@ export interface RegistryCatalogPayload {
   frameworks: readonly RegistryFramework[];
   artifactCount: number;
   definitionSha256: string;
-  generatorSha256: string;
   sourcePolicy: 'clean-room';
   licensePolicy: readonly ['MIT'];
-  artifacts: readonly RegistryManifest[];
+  artifacts: readonly SignedRegistryManifest[];
   catalogSha256: string;
 }
 
@@ -112,7 +116,6 @@ export function validateManifest(manifest: RegistryManifest): RegistryValidation
   if (manifest?.license !== 'MIT') add('UIFN_REGISTRY_LICENSE_INVALID', 'license', `${label} license is not approved.`);
   if (manifest?.sourcePolicy !== 'clean-room' || manifest?.provenance?.sourcePolicy !== 'clean-room') add('UIFN_REGISTRY_PROVENANCE_INVALID', 'provenance', `${label} lacks clean-room provenance.`);
   if (!HASH.test(manifest?.definitionSha256 ?? '') || manifest.definitionSha256 !== manifest.provenance?.definitionSha256) add('UIFN_REGISTRY_PROVENANCE_INVALID', 'definitionSha256', `${label} definition hash is invalid.`);
-  if (!HASH.test(manifest?.generatorSha256 ?? '') || manifest.generatorSha256 !== manifest.provenance?.generatorSha256) add('UIFN_REGISTRY_PROVENANCE_INVALID', 'generatorSha256', `${label} generator hash is invalid.`);
   if (manifest?.lockKey !== `component:${manifest?.slug}`) add('UIFN_REGISTRY_LOCK_KEY_INVALID', 'lockKey', `${label} lock key is invalid.`);
 
   for (const framework of REQUIRED_FRAMEWORKS) {

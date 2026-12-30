@@ -11,7 +11,6 @@ export interface CompatibilityPanel {
   frameworks: string[];
   lockKey: string;
   definitionSha256: string;
-  generatorSha256: string;
   sourcePolicy: string;
   certification: 'semantic-parity-complete-external-compatibility-pending';
 }
@@ -36,7 +35,6 @@ export function buildCompatibilityPanel(options: CompatibilityPanelOptions): Com
     frameworks: Object.entries(manifest.frameworks).filter(([, value]) => value.supported).map(([framework]) => framework),
     lockKey: manifest.lockKey,
     definitionSha256: manifest.definitionSha256,
-    generatorSha256: manifest.generatorSha256,
     sourcePolicy: manifest.sourcePolicy,
     certification: 'semantic-parity-complete-external-compatibility-pending',
   };

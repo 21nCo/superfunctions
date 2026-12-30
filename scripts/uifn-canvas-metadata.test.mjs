@@ -410,6 +410,44 @@ export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toSt
   }
 });
 
+test('a bump of our own packages keeps the catalog and its signature, and any other change breaks the signature', (t) => {
+  const { generate, written, setVersion } = signedCheckout(t);
+  generate('--write');
+  const bytes = written(catalogPath);
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pem = publicKey.export({ format: 'pem', type: 'spki' });
+  const signature = {
+    schemaVersion: REGISTRY_SIGNATURE_SCHEMA_VERSION,
+    algorithm: 'Ed25519',
+    domain: REGISTRY_SIGNATURE_DOMAIN,
+    keyId: registryKeyId(publicKey),
+    catalogSha256: sha256(bytes),
+    signatureBase64: sign(null, registrySigningInput(bytes), privateKey).toString('base64'),
+  };
+  for (const [index, name] of ownNames.entries()) {
+    setVersion(name, `99.0.${index}`);
+    generate('--write');
+    assert.ok(written(catalogPath).equals(bytes), `catalog after a bump of ${name}`);
+    assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, pem).ok, true);
+    assert.equal(JSON.parse(written(ownVersionsPath))[`@uifn/${name}`], `99.0.${index}`);
+  }
+
+  const committed = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  for (const [field, change] of [
+    ['template', ({ frameworks }) => { frameworks.react.files[0].contents += '\n'; }],
+    ['path', ({ frameworks }) => { frameworks.react.files[0].destination = 'components/uifn/react/other.ts'; }],
+    ['licence', (artifact) => { artifact.license = 'Apache-2.0'; }],
+    ['version of another package', ({ frameworks }) => { frameworks.solid.dependencies.find(({ name }) => name === 'solid-js').version = '>=1.0.0 <2'; }],
+  ]) {
+    const catalog = JSON.parse(bytes);
+    change(catalog.artifacts[0]);
+    const changed = `${JSON.stringify(catalog, null, 2)}\n`;
+    assert.equal(verifyRegistrySignatureEnvelope(changed, signature, pem).reason, 'digest-mismatch', field);
+    assert.equal(verifyRegistrySignatureEnvelope(changed, committed, trustRoot).ok, false, `${field} with the committed signature`);
+  }
+});
+
 test('the existing KMS-signed catalog remains valid without a canvas digest', () => {
   const catalog = read(catalogPath);
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));

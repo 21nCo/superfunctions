@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Update exact UIfn pins for `@uifn/core` 0.0.52; no code changes.
+
 ## 0.0.51
 
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.

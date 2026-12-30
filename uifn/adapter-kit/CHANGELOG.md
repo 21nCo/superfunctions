@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.51
+
+- Update exact UIfn pins for `@uifn/core` 0.0.52; no code changes.
+
 ## 0.0.50
 
 - Update exact UIfn dependency pins for this release.
