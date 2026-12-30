@@ -47,7 +47,7 @@ describe("TV-XCLI-001: client.search() — proxies to remote adapter when sync c
     expect(searchFn).toHaveBeenCalledWith(
       expect.objectContaining({ query: "hello", limit: 50, limitPerResource: 50 }),
     );
-    expect(result).toEqual({ ok: true, result: mockResult });
+    expect(result).toEqual(mockResult);
   });
 
   it("throws DFQL_UNSUPPORTED when remote adapter has no search method", async () => {
