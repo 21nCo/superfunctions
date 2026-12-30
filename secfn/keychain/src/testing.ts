@@ -19,8 +19,8 @@ export function createMemoryKeyStore({ entries = {}, fail }: MemoryKeyStoreOptio
     checkSecret(secret);
     stored.set(name, secret);
   }
-  const before = (operation: KeyStoreOperation, name?: string) => {
-    const reason = fail?.(operation, name);
+  const before = (...call: [operation: KeyStoreOperation, name?: string]) => {
+    const reason = fail?.(...call);
     if (reason) throw new KeyStoreError(reason);
   };
   return {
