@@ -9,7 +9,9 @@
   A workspace-scoped audit log shows only that workspace's events. A token for
   a customer's workspace must name the customer.
 - The audit log records canonical workspace and environment information for
-  new events. Apply the audit-event migration before deploying.
+  new events. After upgrading all servers, PostgreSQL hosts can optionally run
+  `migrations/0005_audit_event_environment.sql` to add environment IDs to
+  earlier events for secret sets that still exist.
 - Hosts can set IP policies for API keys and APIs, evaluate calls against key
   status, scopes and IP policy, and forward decision events to LogFn.
 
