@@ -6,6 +6,7 @@ const LABEL = "runfnLive";
 
 export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
   const operations = new Set<string>();
+  const createdIds = new Set<string>();
   const names = new Set<string>();
   const ambiguousSnapshots = new Set<string>();
   const acknowledgedSnapshots = new Map<string, string>();
@@ -66,7 +67,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
       if (!operations.has(options.idempotencyKey) && operations.size >= 2) throw new RunFnError("UNSUPPORTED");
       operations.add(options.idempotencyKey);
       try {
-        return await real.create({ ...options, metadata: { ...options.metadata, [LABEL]: run } }, signal);
+        const machine = await real.create({ ...options, metadata: { ...options.metadata, [LABEL]: run } }, signal);
+        createdIds.add(machine.id);
+        return machine;
       } catch (error) {
         if (!(error instanceof RunFnError) || error.code !== "RESULT_UNKNOWN") refused = error;
         throw error;
@@ -75,7 +78,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
     stop: (id) => serial(() => stop(id)),
     createSnapshot: (id, options) => serial(async () => {
       if (closing) throw new RunFnError("ABORTED");
-      if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) || !(await ownedMachines()).has(id) ||
+      if (!/^runfn-suite-[a-f\d-]{36}$/.test(options.name) || (!createdIds.has(id) && !(await ownedMachines()).has(id)) ||
           names.has(options.name) || (await snapshotIds(options.name)).size) throw new RunFnError("INVALID_INPUT");
       names.add(options.name);
       try {
@@ -117,9 +120,11 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         try { await action(); }
         catch (error) { failures.push(error); }
       }
+      const ids = new Set(createdIds);
       await record(async () => {
-        for (const id of await ownedMachines()) await record(() => stop(id));
+        for (const id of await ownedMachines()) ids.add(id);
       });
+      for (const id of ids) await record(() => stop(id));
       for (const name of names) {
         await record(async () => {
           const matches = await snapshotIds(name);
@@ -139,7 +144,12 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string) {
         });
       }
       await record(async () => {
-        if ((await ownedMachines()).size) throw new RunFnError("STOP_FAILED");
+        const deadline = Date.now() + 10_000;
+        while ((await ownedMachines()).size) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw new RunFnError("STOP_FAILED");
+          await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
+        }
       });
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");

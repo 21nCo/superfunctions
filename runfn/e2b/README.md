@@ -33,6 +33,8 @@ RunFn reads the lease end back from E2B after renewal and stops the sandbox if t
 
 A create whose answer is lost is looked up by its metadata. If E2B lists no matching sandbox, the result remains unknown. Retry with the same operation ID on the same adapter instance to check again without allocating. To clean up a late allocation, call `adapter.stopByOperation(error.operationId)` when the create error includes an operation ID. An empty lookup there also reports `RESULT_UNKNOWN` so you can check again later. A refusal such as a rate limit or a spending limit reports `PROVIDER_BUSY`, with E2B's code or status in `providerCode` and its retry delay when available. Every retry uses the same provider key and request. After a definite refusal, RunFn looks for a matching sandbox before retrying. If the request no longer fits the original deadline and no sandbox is visible, RunFn returns the last refusal with `mayHaveRun: true`. Check the original operation before starting a new one.
 
+A new machine can be missing from `list` for a moment, and a stopped machine can stay in it for a few seconds. Use the machine's ID to act on it.
+
 ## Commands and files
 
 Commands run in a login Bash shell. Relative paths belong to the home directory of the template's user. When the output stream breaks, the result is `RESULT_UNKNOWN`: E2B can reconnect to a process but does not say which output was missed. The adapter then asks E2B to kill the process and never runs the command again. E2B's kill covers the process it started. Children that detach can run until the machine ends.

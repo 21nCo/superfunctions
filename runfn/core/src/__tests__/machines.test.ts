@@ -1237,4 +1237,46 @@ describe("adapter conformance", () => {
     expect(await runAdapterSuite(unfiltered)).toMatchObject({ ok: false, failed: ["list by metadata"] });
     expect(await adapter.list()).toEqual([]);
   });
+
+  it("waits for the metadata match before checking other metadata", async () => {
+    const list = vi.fn<NonNullable<InMemoryAdapterScripts["list"]>>((_metadata, next) => next());
+    list.mockReturnValueOnce([]);
+    const adapter = createInMemoryAdapter({ scripts: { list } });
+    expect(await runAdapterSuite(adapter)).toMatchObject({ ok: true, failed: [] });
+    expect(list).toHaveBeenCalledTimes(3);
+    const [first, second, other] = list.mock.calls.map(([metadata]) => metadata?.runfnSuite);
+    expect(second).toBe(first);
+    expect(other).toBe(`different-${first}`);
+  });
+
+  it.each([
+    { fault: "missing", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
+    { fault: "duplicate", reason: { total: 2, machineMatches: 1 }, elapsed: 0 },
+    { fault: "wrong filter", reason: { otherMetadataMatches: 1 }, elapsed: 0 },
+    { fault: "error", reason: { code: "PROVIDER_BUSY" }, elapsed: 0 },
+  ])("reports a $fault metadata listing safely", async ({ fault, reason, elapsed }) => {
+    vi.useFakeTimers();
+    try {
+      const memory = createInMemoryAdapter();
+      const start = Date.now();
+      const times: number[] = [];
+      const list = vi.fn<RunFnAdapter["list"]>(async metadata => {
+        times.push(Date.now() - start);
+        if (fault === "error") throw new RunFnError("PROVIDER_BUSY", { providerCode: "test-private-provider-code" });
+        if (fault === "missing") return [];
+        if (fault === "wrong filter") return memory.list();
+        const matches = await memory.list(metadata);
+        return [...matches, { ...matches[0], id: "test-duplicate-machine" }];
+      });
+      const suite = runAdapterSuite({ ...memory, list });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await suite;
+      expect(result.failed).toEqual(["list by metadata"]);
+      expect(result.reasons).toEqual([{ step: "list by metadata", ...reason }]);
+      expect(times.at(-1)).toBe(elapsed);
+      if (fault === "error" || fault === "duplicate") expect(list).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

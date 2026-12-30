@@ -33,6 +33,55 @@ it("does not start a queued machine after the first refusal", async () => {
   expect(create).toHaveBeenCalledTimes(1);
 });
 
+it("stops an acknowledged machine that is missing from the list", async () => {
+  const { adapter: real, sdk, boxes, state } = setup();
+  const live = guardLiveE2B(real, sdk, run);
+  const machine = await live.adapter.create(request("unlisted"));
+  state.intercept = ({ method }, next) => {
+    const result = next();
+    return method === "list" ? [] : result;
+  };
+  await live.cleanup();
+  expect(boxes.has(machine.id)).toBe(false);
+});
+
+it.each([
+  { staleMs: 1_500, elapsed: 1_500 },
+  { staleMs: Infinity, elapsed: 10_000 },
+])("checks for a stopped machine that stays listed for $staleMs ms", async ({ staleMs, elapsed }) => {
+  vi.useFakeTimers();
+  try {
+    const { adapter: real, sdk, count, state } = setup();
+    const live = guardLiveE2B(real, sdk, run);
+    await live.adapter.create(request("stale-after-stop"));
+    let listed: unknown;
+    let stoppedAt: number | undefined;
+    state.intercept = ({ method }, next) => {
+      const result = next();
+      if (method === "kill") stoppedAt = Date.now();
+      if (method !== "list") return result;
+      if (stoppedAt === undefined) {
+        listed = result;
+        return result;
+      }
+      return Date.now() - stoppedAt < staleMs ? listed : result;
+    };
+    const start = Date.now();
+    const cleanup = live.cleanup().then(
+      () => ({ elapsed: Date.now() - start }),
+      (error: unknown) => ({ elapsed: Date.now() - start, error }),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await cleanup;
+    expect(result.elapsed).toBe(elapsed);
+    if (staleMs === Infinity) expect(result).toMatchObject({ error: { errors: [{ code: "STOP_FAILED" }] } });
+    else expect(result).not.toHaveProperty("error");
+    expect(count("kill")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("recovers an unacknowledged snapshot by exact name and confirms deletion", async () => {
   const { adapter: real, sdk, snapshots, calls, state } = setup();
   const live = guardLiveE2B(real, sdk, run);
@@ -42,6 +91,7 @@ it("recovers an unacknowledged snapshot by exact name and confirms deletion", as
   snapshots.push(neighbour);
   state.intercept = ({ method }, next) => {
     const result = next();
+    if (method === "list") return [];
     if (method === "createSnapshot") throw new TypeError("test connection lost");
     return result;
   };

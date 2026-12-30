@@ -26,6 +26,7 @@ describe.skipIf(!enabled)("live E2B", () => {
     live = guardLiveE2B(real, sdk, randomUUID());
     expect(live.adapter.limits.maxLifeMs).toBe(60 * 60_000);
     const suite = await runAdapterSuite(live.adapter, { maxLifeMs: LIFE, leaseMs: LIFE });
+    if (!suite.ok) console.error("RunFn adapter suite", suite.reasons);
     const refusal = live.refusal();
     if (refusal instanceof RunFnError) {
       throw new Error(`E2B refused a sandbox: ${refusal.code} ${refusal.providerCode ?? ""}. Check the spending and plan limits.`);

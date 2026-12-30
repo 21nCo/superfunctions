@@ -35,6 +35,7 @@ describe.skipIf(RUNFN_INSTABOX_LIVE !== "1")("Instabox on a real account", () =>
     await expect(runfn({ providers: [adapter] }).machines.create({ provider: "instabox", maxLifeMs: HOUR_MS + 1 }))
       .rejects.toMatchObject({ code: "UNSUPPORTED" });
     const suite = await runAdapterSuite(adapter, { maxLifeMs: 120_000, leaseMs: 120_000 });
+    if (!suite.ok) console.error("RunFn adapter suite", suite.reasons);
     if (live.refusal()) throw live.refusal();
     expect(suite.failed).toEqual([]);
     expect(await live.owned()).toEqual([]);
