@@ -395,6 +395,9 @@ function quotedSpan(scan: Scan, start: number): Span | null {
 function collectOptions(scan: Scan): void {
   const { text, context } = scan;
   const pattern = new RegExp(OPTION.source, "g");
+  const quotes = text.matchAll(/\\+["']?|["']/g);
+  const enclosing = new Map<number, string>();
+  let nextQuote: ReturnType<typeof quotes.next> | undefined;
   const quotedValues = scan.spans.filter((span) => span.quoted).sort((left, right) => left.start - right.start);
   let nextQuoted = 0;
   // How far quoted values and option words reach. An option outside a masked
@@ -431,7 +434,22 @@ function collectOptions(scan: Scan): void {
       // The rest of a word that is already masked needs no second scan.
       if (!span && (resumed || value >= wordThrough)) span = optionWord(text, value);
     }
-    if (!span || (!resumed && span.quoted && closesString(text, span.start))) continue;
+    if (!span) continue;
+    if (!resumed && span.quoted && closesString(text, span.start)) {
+      if (!/^\s/.test(text[span.start])) continue;
+      // A leading blank can be part of a value. Check the quote at its escape level.
+      nextQuote ??= quotes.next();
+      while (!nextQuote.done && nextQuote.value.index + nextQuote.value[0].length < span.start) {
+        const [quote] = nextQuote.value;
+        if (quote.length <= MAX_ESCAPE_DEPTH + 1 && !quote.endsWith("\\")) {
+          if (enclosing.get(quote.length) === quote) enclosing.delete(quote.length);
+          else if (!enclosing.has(quote.length)) enclosing.set(quote.length, quote);
+        }
+        nextQuote = quotes.next();
+      }
+      const opening = openingQuote(text, span.start);
+      if (opening && enclosing.get(opening.length) === opening) continue;
+    }
     scan.spans.push(span);
     if (resumed) resumeAt = span.end;
     if (span.quoted) quotedThrough = Math.max(quotedThrough, span.end);

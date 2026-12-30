@@ -204,6 +204,18 @@ it.each([
   expect(redact(JSON.stringify({ log: input }))).toBe(JSON.stringify({ log: expected }));
 });
 
+it.each([false, true])("masks a quoted option starting with a blank (JSON log: %s)", (wrapped) => {
+  const log = 'run\n--token " test-token-one" --verbose';
+  const expected = `run\n--token "${MASK}" --verbose`;
+  const wrap = (value: string) => wrapped ? JSON.stringify({ log: value, level: "info" }) : value.replace("\n", "\\n");
+  expect(redact(wrap(log))).toBe(wrap(expected));
+});
+
+it("keeps the text after a closing quote on an option without a value", () => {
+  const input = String.raw`sh -c 'run\n--token ' ; echo ' ready'`;
+  expect(redact(input)).toBe(input);
+});
+
 it.each(["\n", "\r\n"])("masks a shell word continued across encoded %j", (lineBreak) => {
   const input = JSON.stringify({ log: `run --token test-first\\${lineBreak}test-rest\n--password test-second` });
   const expected = JSON.stringify({ log: `run --token ${MASK} ${MASK}` });
