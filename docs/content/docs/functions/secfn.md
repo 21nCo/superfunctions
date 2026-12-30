@@ -3,12 +3,12 @@ title: SecFn
 description: Self-hosted encrypted secrets vault, scoped runtime retrieval tokens, audit logging, and secret scanning.
 ---
 
-SecFn stores encrypted application secrets in your own database and delivers them to trusted services through scoped service tokens. `@secfn/server` serves the admin and runtime routes with RBAC, rate limiting, and audit events; `@secfn/runtime` fetches secrets from a running service; and `@secfn/core` provides the encryption primitives and secret scanner. Check [Functions](/docs/functions) for current release status.
+SecFn stores encrypted application secrets in your own database and delivers them to trusted services through scoped service tokens. `@secfn/server` serves the admin and runtime routes and records audit events, with role checks you connect yourself and a rate limiter that is off by default; `@secfn/runtime` fetches secrets from a running service; and `@secfn/core` provides the encryption primitives and secret scanner. Check [Functions](/docs/functions) for current release status.
 
 ## When to use it
 
-- You want tenant- and environment-scoped secrets stored encrypted in your own database with short-scoped service tokens and an audit trail.
-- You need application-level secret storage, key rotation, and runtime retrieval without adopting an external hosted secrets manager.
+- You want tenant- and environment-scoped secrets stored encrypted in your own database with narrowly scoped service tokens and an audit trail.
+- You need application-level secret storage, secret rotation, and runtime retrieval without adopting an external hosted secrets manager.
 - You want standalone secret encryption helpers or source secret scanning from `@secfn/core`.
 
 ## When not to use it
@@ -75,9 +75,11 @@ const body = await response.json();
 console.log(response.status, body.data?.value === "hello-world");
 ```
 
-Expect `200 true`. The response body is `{ ok: true, data: { key, value, environment, version } }`, with the plaintext secret in `body.data.value`. Never log that value or the whole body. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`. On PostgreSQL, use version 15 or later and apply `migrations/0004_secret_set_environment.sql` from the `@secfn/server` package, also on a fresh installation: the generated schema alone does not stop duplicate secret sets when a tenant, namespace, or environment is empty.
+Expect `200 true`. The response body is `{ ok: true, data: { key, value, environment, version } }`, with the plaintext secret in `body.data.value`. Never log that value or the whole body. Before production, use a transactional `@superfunctions/db` adapter and load the master key from an external secret store or `keyProvider`. On PostgreSQL, use version 15 or later and apply `migrations/0004_secret_set_environment.sql` from the `@secfn/server` package, also on a fresh installation: the generated schema alone does not stop duplicate secret sets when a tenant, namespace, or environment is empty. When several SecFn deployments share one database, first set `secfn.migration_schema` to the target schema on the migration connection; otherwise the migration fails because it finds more than one matching table.
 
-The example's `context` reads tenant and namespace from caller-controlled headers. Use that only for runtime routes, where a service token bound to both checks them. Before exposing admin routes, make `context` derive the admin tenant, namespace, and action grants from a verified session, never from those headers, and check the grants in an `authorize` callback.
+Rate limiting is off by default, so the example does not limit requests. To turn it on, set `rateLimit: { enabled: true }` and return `ip` from `context`: runtime routes are counted only by IP address and stay unlimited without it. Take `ip` from the connection or a proxy you trust, never from a header the caller can set. Limits are kept per process unless you pass a shared `rateLimit.atomicStore`. Service tokens do not expire unless you pass `expiresAt` when you create them.
+
+The example's `context` reads tenant and namespace from caller-controlled headers. Use that only for runtime routes, where a service token bound to both checks them. Before exposing admin routes, make `context` derive the admin tenant, namespace, and action grants from a verified session, never from those headers, and check the grants in an `authorize` callback. Without `authorize`, every admin route is denied; roles stored through `secfn.access` count only when your callback calls `secfn.access.check`.
 
 ## Server setup
 
@@ -85,7 +87,7 @@ SecFn does not follow the [common pattern](/docs/common-pattern). It starts in o
 
 ## What it works with
 
-- `@superfunctions/db` adapters (with transaction support required for production secret creation and rotation), `@superfunctions/middleware` rate limiting, and [`@superfunctions/http`](/docs/packages/http) adapters for mounting `secfn.router`.
+- `@superfunctions/db` adapters (with transaction support required for production secret creation and rotation), `@superfunctions/middleware` for the optional rate limiter, and [`@superfunctions/http`](/docs/packages/http) adapters for mounting `secfn.router`.
 - `@secfn/runtime` for remote secret retrieval over HTTP and `@secfn/core` for direct encryption and scanning.
 
 ## Full documentation
