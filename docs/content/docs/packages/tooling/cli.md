@@ -34,15 +34,21 @@ npx superfunctions validate
 
 The first command writes an ES module, `superfunctions.config.js`, if it is absent. It detects the ORM from `package.json` and defaults to Drizzle. The second checks the configuration structure.
 
-If your project declares `"type": "commonjs"` or omits `type`, use an `.mjs` config. This sequence reuses an existing `superfunctions.config.mjs` and only runs initialization and renaming if that path is unused:
+If your project declares `"type": "commonjs"` or omits `type`, validate an existing config in place. This sequence checks for `superfunctions.config.mjs` first, then `superfunctions.config.js`. It initializes and renames the generated ES module only when both paths are unused:
 
 ```sh
-if [ ! -e superfunctions.config.mjs ] && [ ! -L superfunctions.config.mjs ]; then
-  npx superfunctions init && mv -n superfunctions.config.js superfunctions.config.mjs
-fi && npx superfunctions validate --config superfunctions.config.mjs
+if [ -e superfunctions.config.mjs ] || [ -L superfunctions.config.mjs ]; then
+  npx superfunctions validate --config superfunctions.config.mjs
+elif [ -e superfunctions.config.js ] || [ -L superfunctions.config.js ]; then
+  npx superfunctions validate
+else
+  npx superfunctions init &&
+    mv -n superfunctions.config.js superfunctions.config.mjs &&
+    npx superfunctions validate --config superfunctions.config.mjs
+fi
 ```
 
-Use `--config superfunctions.config.mjs` with each command that reads the renamed file. Add your library declarations and adapter settings before generating migrations.
+Use `--config superfunctions.config.mjs` with each command that reads an `.mjs` config. Add your library declarations and adapter settings before generating migrations.
 
 | Command | What it does |
 | --- | --- |
