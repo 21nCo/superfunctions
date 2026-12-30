@@ -110,7 +110,7 @@ globalThis.__catchfn = { collectors, schema: evidenceEventSchema };
 
 try {
   run("npm", ["run", "build"], packageDir);
-  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", workdir], packageDir));
+  const packed = Object.values(JSON.parse(run("npm", ["pack", "--json", "--pack-destination", workdir], packageDir)));
   const tarball = path.join(workdir, packed[0].filename);
   const files = packed[0].files.map((file) => file.path).sort();
   console.log(`packed ${packed[0].filename}: ${files.join(", ")}`);
