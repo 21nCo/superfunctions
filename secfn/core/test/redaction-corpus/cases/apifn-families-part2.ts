@@ -819,11 +819,14 @@ const INTERNAL_BODY_IDS = [
 
 const internalBodyCases: RedactionCase[] = INTERNAL_BODY_IDS.map((id) => {
   const base = part2Base.find((entry) => entry.id === `apifn/families/${id}`)!;
+  const formStrictDecode = id === "2339-url-token-form"
+    ? { decoded: "strict-then-safe", decodedKeeps: "strict-once" }
+    : {};
   return {
     ...base,
     id: `${base.id}-internal`,
     origin: { ...base.origin, test: `${base.origin.test} (redactBodyIn)` },
-    context: { ...base.context, options: { ...base.context?.options, internalEmitter: true } },
+    context: { ...base.context, options: { ...base.context?.options, ...formStrictDecode, internalEmitter: true } },
   };
 });
 

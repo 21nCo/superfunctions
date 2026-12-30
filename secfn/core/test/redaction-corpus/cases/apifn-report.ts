@@ -256,7 +256,7 @@ function splitReportCases(): RedactionCase[] {
   const buildInvalidRangeLengths = (): Exchange[] => badLengths.flatMap((len): Exchange[] => [
     { reportMeta: { collection: echoOf(r8V) }, results: sized([request(GET), withAuth(r8V)], len) },
     resultList(r8V, "warnings", sized(["w", echoOf(r8V)], len)),
-    // SEC-104 tracks the two capped rows for attempts and assertions.
+    // Dedicated capped rows for attempts and assertions (with withheld error/expected and preserved empty slots) live in 1135-non-integer-lengths-capped-{attempts,assertions}.
     ...(!isCappedLength(len) ? [
       resultList(r8V, "attempts", sized([{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }], len)),
       resultList(r8V, "assertions", sized([{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }], len)),
@@ -366,6 +366,7 @@ function splitReportCases(): RedactionCase[] {
       [`results.0.${field}.1`]: field === "attempts" ? { attempt: 2, error: WITHHELD } : { passed: false, expected: WITHHELD },
       "results.1.error": WITHHELD,
     },
+    undefinedTailFrom: { [`results.0.${field}`]: 2 },
   }));
   const schemeRun1207 = (n: number) =>
     urlOf(`/x${Array.from({ length: n }, (_, i) => `;a=s${i}:`).join("")}/u:p@other.example.test/t`);
@@ -564,7 +565,7 @@ function splitReportCases(): RedactionCase[] {
         expectOverrides: { frozenExpected: false },
       }),
     reportRow(1207, "scheme-values-work-public", "stays linear over a run of distinct scheme values before userinfo (public redactUrl)", "apifn.redactUrl",
-      schemeRun1207, [], { safe: ["h.example.test"], work: [2000, 16_000], workPublic: true }),
+      schemeRun1207, [], { safe: ["h.example.test"], work: [2000, 16_000], workPublic: true, workMode: "fastest-3" }),
     reportRow(1243, "nested-duplicates-pair-linear-frozen", "D nested objects with D duplicates under a pair value: linear (frozen 4k/1k < 10x contract)", "apifn.collectThenScrub",
       (n: number) => post(nestedDuplicates1243(n), GET), [],
       { safe: [GET], work: [1_000, 4_000], times: "request", workMaxRatio: 10 }),

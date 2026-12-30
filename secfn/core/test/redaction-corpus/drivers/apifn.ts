@@ -36,14 +36,14 @@ interface ApiFnOptions {
   frozenExpected?: string[];
   /** Text each output holds, in input order (`details.keeps`). */
   keeps?: Array<string | string[]>;
-  /** `keeps` reads the output percent-decoded up to three times (with `+` as space). */
-  decodedKeeps?: boolean;
+  /** `keeps` reads the output percent-decoded up to three times (with `+` as space), or once strictly (`decodeURIComponent`) when `"strict-once"`. */
+  decodedKeeps?: boolean | "strict-once";
   /** Text no output holds in any letter case (`details.absent`). */
   absent?: string[];
   /** Report whether each string output, or emitted body, parses as JSON (`details.parses`). */
   parses?: boolean;
-  /** `absent` reads the output percent-decoded, markers removed. */
-  decoded?: boolean;
+  /** `absent` reads the output percent-decoded, markers removed; `"strict-then-safe"` decodes once strictly then once escaping lone `%`. */
+  decoded?: boolean | "strict-then-safe";
   /**
    * Report whether each URL resolves to the same path segments, each as written unless masked or holding a hidden span
    * (`details.segments`); `"masked"` excuses only a segment that shows a marker.
@@ -99,7 +99,7 @@ interface ApiFnOptions {
   reportShape?: ReportShapeSpec | ReportShapeSpec[];
   /** Check LogFn reporter lifecycle outcome per row (`details.lifecycleCheck`). */
   lifecycleCheck?: LifecycleCheckSpec[];
-  /** Carry withheld `error` / `expected` fields on attempt/assertion records, as frozen `report-redaction.ts` emits them. */
+  /** Carry withheld `error` / `expected` fields on attempt/assertion records and preserve empty capped slots as `undefined`, as frozen `report-redaction.ts` emits them. */
   withholdListFields?: boolean;
   /** Run a direct entry through its internal emitter (`redactBodyIn`, `urlIn`, etc.) instead of the public wrapper. */
   internalEmitter?: boolean;
@@ -124,6 +124,8 @@ interface ReportShapeSpec {
   summaryEquals?: unknown;
   durationEquals?: number;
   undefinedPaths?: string[];
+  /** Array paths whose elements from the given index onward must all be `undefined`. */
+  undefinedTailFrom?: Record<string, number>;
 }
 
 interface LifecycleEventExpectation {
@@ -1199,6 +1201,9 @@ function emitExchange(
     if (!lists || !Object.hasOwn(lists, field)) continue;
     const list = lists[field];
     out[field] = Array.isArray(list) ? Array.from(list, (item: unknown) => {
+      if (withholdListFields && item === undefined && (field === "attempts" || field === "assertions")) {
+        return undefined;
+      }
       if (withheld && isPlainRecord(item)) {
         if (field === "attempts" && typeof item.attempt === "number") {
           return {
@@ -1357,6 +1362,12 @@ function checkReportShape(out: unknown, spec: ReportShapeSpec): boolean {
   if (spec.summaryEquals !== undefined && !isDeepStrictEqual(fieldAt(out, "reportMeta.summary"), spec.summaryEquals)) return false;
   if (spec.durationEquals !== undefined && fieldAt(out, "reportMeta.duration") !== spec.durationEquals) return false;
   if (spec.undefinedPaths !== undefined && !spec.undefinedPaths.every((path) => fieldAt(out, path) === undefined)) return false;
+  if (spec.undefinedTailFrom !== undefined && !Object.entries(spec.undefinedTailFrom).every(([path, from]) => {
+    const list = fieldAt(out, path);
+    if (!Array.isArray(list) || from > list.length) return false;
+    for (let i = from; i < list.length; i += 1) if (list[i] !== undefined) return false;
+    return true;
+  })) return false;
   return true;
 }
 
@@ -1399,16 +1410,31 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
   if (options.keeps) {
     details.keeps = texts.length === options.keeps.length && read.every((out, i) => {
       const raw = typeof out === "string" ? out : flatten(out);
-      const shown = options.decodedKeeps ? decodeLenientThree(raw) : raw;
+      let shown: string;
+      if (options.decodedKeeps === "strict-once") {
+        try { shown = decodeURIComponent(raw); } catch { return false; }
+      } else {
+        shown = options.decodedKeeps ? decodeLenientThree(raw) : raw;
+      }
       return [options.keeps![i]].flat().every((kept) => shown.includes(kept));
     });
   }
   if (options.absent) {
+    let decodeFailed = false;
     const items = outputs.map((out) => {
       const raw = typeof out === "string" ? out : flatten(out);
+      if (options.decoded === "strict-then-safe") {
+        try {
+          const once = decodeURIComponent(raw);
+          return decodeURIComponent(once.replace(/%(?![0-9a-f]{2})/gi, "%25")).toLowerCase();
+        } catch {
+          decodeFailed = true;
+          return "";
+        }
+      }
       return (options.decoded ? decodeLenientThree(raw.split(REDACTED).join("")) : raw).toLowerCase();
     });
-    details.absent = options.absent.every((text) => {
+    details.absent = !decodeFailed && options.absent.every((text) => {
       const needle = text.toLowerCase();
       return items.every((shown) => !shown.includes(needle));
     });
@@ -1781,6 +1807,20 @@ function batchRatio(options: ApiFnOptions, work: Work): boolean {
   return [0, 1, 2, 3, 4].some(() => best(dec) / Math.max(best(ref), 0.5) < 4);
 }
 
+/** Frozen block's fastest-of-three timing protocol: includes input construction, no warm-up, floor on both sizes. */
+function fastestThree(testCase: RedactionCase, options: ApiFnOptions, work: Work): boolean {
+  const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
+  const fastest = (n: number): number => Math.max(
+    minBaseMs,
+    Math.min(...[0, 1, 2].map(() => {
+      const started = performance.now();
+      for (const row of each(at(n))) operation(testCase, row, options, work)();
+      return performance.now() - started;
+    })),
+  );
+  return fastest(big) / fastest(small) < maxRatio;
+}
+
 /**
  * The source's work checks: timing (8x takes under 24x), URL-parse characters, View characters, or batch ratio.
  */
@@ -1788,6 +1828,7 @@ function linear(testCase: RedactionCase, options: ApiFnOptions, work: Work): boo
   if (work.mode === "url-chars") return urlChars(testCase, options, work);
   if (work.mode === "view-chars") return viewChars(testCase, options, work);
   if (work.mode === "batch-ratio") return batchRatio(options, work);
+  if (work.mode === "fastest-3") return fastestThree(testCase, options, work);
   const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
   const elapsed = (input: unknown): number => {
     const run = operation(testCase, input, options, work);

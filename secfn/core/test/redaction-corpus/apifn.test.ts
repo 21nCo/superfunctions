@@ -715,22 +715,40 @@ describe("ApiFn corpus cases", () => {
     const testCase = replayCase(id);
     const work = workInputs.get(testCase.id)!;
     expect(work.publicRedactor).toBe(true);
+    expect(work.mode).toBe("fastest-3");
     expect(work.sizes).toEqual([2000, 16_000]);
+    const smallInput = work.at(work.sizes[0]);
     const largeInput = work.at(work.sizes[1]);
     const spy = vi.spyOn(redactors, entry);
     try {
       const run = await apifnDriver.run(testCase, buildInput(testCase));
-      expect(spy.mock.calls.some(([input]) => input === largeInput)).toBe(true);
+      expect(spy.mock.calls.filter(([input]) => input === largeInput)).toHaveLength(3);
+      expect(spy.mock.calls.filter(([input]) => input === smallInput)).toHaveLength(4);
       expect(run.details?.linear).toBe(true);
     } finally {
       spy.mockRestore();
     }
   });
 
+  it("requires dedicated manifest entries for all 34 split-reference report blocks including 1207", () => {
+    const dedicatedReportBlocks = [
+      53, 138, 184, 193, 262, 281, 295, 357, 438, 445, 452, 544, 552,
+      631, 648, 660, 818, 828, 838, 848, 861, 873, 990, 1017, 1028, 1048,
+      1068, 1135, 1140, 1167, 1199, 1207, 1243, 1255,
+    ];
+    const reportCovered = new Set(
+      apifnReportCases
+        .filter((c) => c.origin.source === SPLIT_FAMILIES_SOURCE)
+        .map((c) => Number(c.id.split("/")[2]!.split("-")[0])),
+    );
+    expect(dedicatedReportBlocks).toHaveLength(34);
+    expect(dedicatedReportBlocks.filter((line) => !reportCovered.has(line))).toEqual([]);
+  });
+
   it.each([
     ["report/1135-non-integer-lengths-capped-attempts", "attempts", { attempt: 1 }, { attempt: 2, error: WITHHELD }],
     ["report/1135-non-integer-lengths-capped-assertions", "assertions", { passed: true }, { passed: false, expected: WITHHELD }],
-  ] as const)("keeps withheld %s fields on block 1135 Infinity and 2**32 rows", async (id, field, slot0, slot1) => {
+  ] as const)("keeps withheld %s fields and empty slots on block 1135 Infinity and 2**32 rows", async (id, field, slot0, slot1) => {
     const testCase = replayCase(id);
     const inputs = buildInput(testCase) as Array<{ results: Array<Record<string, { length: unknown }>> }>;
     expect(inputs.map((row) => row.results[0]![field]!.length)).toEqual([Number.POSITIVE_INFINITY, 2 ** 32]);
@@ -741,9 +759,11 @@ describe("ApiFn corpus cases", () => {
       expect(list).toHaveLength(READ_CAP);
       expect(list[0]).toEqual(slot0);
       expect(list[1]).toEqual(slot1);
+      expect(list.slice(2).every((slot) => slot === undefined)).toBe(true);
+      expect(JSON.parse(JSON.stringify(list.slice(0, 3)))).toEqual([slot0, slot1, null]);
       expect(report.results[1]!.error).toBe(WITHHELD);
     }
-    // Reverting withholdListFields drops the withheld error/expected field and fails reportShape.
+    // Reverting withholdListFields drops the withheld error/expected field, fills empty slots with WITHHELD, and fails reportShape.
     const withoutFields = await apifnDriver.run(
       { ...testCase, context: { ...testCase.context, options: { ...testCase.context?.options, withholdListFields: false } } },
       buildInput(testCase),
@@ -771,6 +791,40 @@ describe("ApiFn corpus cases", () => {
     } finally {
       bodyInSpy.mockRestore();
       bodySpy.mockRestore();
+    }
+  });
+
+  it("checks block 2339 internal form suffix after one strict decode and absence after a separate decode", async () => {
+    const testCase = replayCase("families/2339-url-token-form-internal");
+    const opts = testCase.context?.options as { decoded?: unknown; decodedKeeps?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.decodedKeeps).toBe("strict-once");
+    expect(opts.decoded).toBe("strict-then-safe");
+    const inputs = buildInput(testCase) as string[];
+    const queryRowIndex = inputs.findIndex((row) => row.includes("%3Fr%3D1"));
+    expect(queryRowIndex).toBeGreaterThanOrEqual(0);
+    const oneRowCase = {
+      ...testCase,
+      context: {
+        ...testCase.context,
+        options: {
+          ...opts,
+          keeps: [opts.keeps[queryRowIndex]],
+          registers: [opts.registers[queryRowIndex]],
+        },
+      },
+    };
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue("next=https%3A%2F%2Fh.example.test%2Fa%2F%5BREDACTED%5D%3Fr%253D1&x=1");
+      const doubleEncodedSuffix = await apifnDriver.run(oneRowCase, [inputs[queryRowIndex]]);
+      expect(doubleEncodedSuffix.details?.keeps).toBe(false);
+      expect(doubleEncodedSuffix.details?.absent).toBe(true);
+      spy.mockReturnValue("next=https%3A%2F%2Fh.example.test%2Fa%2F%2568idden%3Fr%3D1&x=1");
+      const doubleEncodedSecret = await apifnDriver.run(oneRowCase, [inputs[queryRowIndex]]);
+      expect(doubleEncodedSecret.details?.keeps).toBe(true);
+      expect(doubleEncodedSecret.details?.absent).toBe(false);
+    } finally {
+      spy.mockRestore();
     }
   });
 
