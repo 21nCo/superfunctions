@@ -311,7 +311,8 @@ function redactString(
   }
   try {
     const base = redactBaseString(value, maxLength, redactionMarker);
-    const text = maskAddedCredentials(truncate(base, maxLength), redactionMarker);
+    const cut = truncate(base, maxLength);
+    const text = maskAddedCredentials(cut, redactionMarker, cut === base ? undefined : base);
     const whole = base.length > maxLength ? maskAddedCredentials(base, redactionMarker) : undefined;
     return truncate(maskSpans(text, redactionMarker, false, whole), maxLength);
   } catch (error) {
@@ -362,12 +363,13 @@ function redactBaseString(
  * holds an escaped authorization key keeps that key, so the last pass still
  * masks the rest of its line.
  */
-function maskAddedCredentials(value: string, redactionMarker: string): string {
+function maskAddedCredentials(value: string, redactionMarker: string, beforeCut?: string): string {
   const withUrls = value.replace(
     EMBEDDED_URL,
     (candidate) => maskAddedUrlKeys(candidate, redactionMarker, true),
   );
-  return maskAssignments(withUrls, redactionMarker, urlSpans(withUrls)).replace(
+  const bracketSource = withUrls === value ? beforeCut : undefined;
+  return maskAssignments(withUrls, redactionMarker, urlSpans(withUrls), bracketSource).replace(
     ESCAPED_AUTHORIZATION_LINE,
     (_match, lead: string, prefix: string) => `${lead}${prefix}${redactionMarker}`,
   );
@@ -387,12 +389,14 @@ function maskAssignments(
   value: string,
   redactionMarker: string,
   urls?: Array<[number, number]>,
+  bracketSource = value,
 ): string {
   // Every added key contains one of these words, so other texts need no scan.
   if (urls && !/code|state/i.test(value)) return value;
   const encodedMarker = urls ? encodeQueryValue(redactionMarker) : "";
   const pattern = new RegExp(KEY_VALUE_ASSIGNMENT.source, "gi");
-  const bracketEnd = bracketValueEnd(value);
+  const bracketEnd = bracketValueEnd(bracketSource);
+  const bracketLimit = bracketSource === value ? value.length : value.length - 1;
   let output = "";
   let copied = 0;
   let url = 0;
@@ -410,7 +414,7 @@ function maskAssignments(
       escapedKey = escapedAuthorizationKeyIn(text.slice(prefix.length));
     }
     // Keep the legacy match even when it extends beyond a bracketed value.
-    const end = Math.max(pattern.lastIndex, bracketEnd(match.index + prefix.length));
+    const end = Math.max(pattern.lastIndex, Math.min(bracketLimit, bracketEnd(match.index + prefix.length)));
     // A key shared by both passes needs only one mask. An empty value left by
     // the base pass could make the added pass consume the next line.
     if (!urls && !redactionMarker && end > pattern.lastIndex && isAddedKey(key)) continue;
