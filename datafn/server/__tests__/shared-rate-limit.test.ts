@@ -80,4 +80,29 @@ describe("DataFn shared rate limiter", () => {
       limiter.destroy();
     }
   });
+
+  it.each([undefined, 1])("counts with a cache whose get answers %p", async (answer) => {
+    vi.spyOn(Date, "now").mockReturnValue(60_100);
+    const set = vi.fn(async () => {});
+    const limiter = new CacheRateLimiter({
+      get: async () => answer as unknown as string | null,
+      set,
+      delete: async () => {},
+    });
+    const count = (answer ?? 0) + 1;
+
+    expect(await limiter.check("query:test-client", 5, 60)).toEqual({ allowed: true, remaining: 5 - count });
+    expect(set).toHaveBeenCalledWith({ key: "ratelimit:query:test-client:1", value: String(count), ttlSeconds: 60 });
+  });
+
+  it("admits every local request when the window has no duration", async () => {
+    const limiter = new MemoryRateLimiter();
+    try {
+      for (let hit = 0; hit < 3; hit += 1) {
+        expect(await limiter.check("query:test-client", 1, 0)).toEqual({ allowed: true, remaining: 0 });
+      }
+    } finally {
+      limiter.destroy();
+    }
+  });
 });

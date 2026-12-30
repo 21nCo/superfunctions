@@ -410,6 +410,7 @@ function verifyPackedConsumer() {
     "packages/observability",
     "packages/db",
     "packages/http",
+    "packages/middleware",
     "packages/oauth-storage",
     "packages/oauth-core",
     "datafn/core",

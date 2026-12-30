@@ -22,24 +22,12 @@ export interface RateLimiter {
 
 const sharedDefaults = { windowMs: 60_000, maxRequests: 0, keyPrefix: "ratelimit:" };
 
-function epochCounterKey(key: string, windowSeconds: number): string {
-  return `${key}:${Math.floor(Date.now() / (windowSeconds * 1000))}`;
-}
-
-function createEpochLimiter(windowSeconds: number, increment: (key: string) => Promise<{ value: number }>) {
-  // DataFn only calls check(), which needs just incr in epoch mode.
-  const counter: Pick<AtomicKVStoreAdapter, "incr"> = {
-    incr: ({ key }) => increment(key.slice(0, key.lastIndexOf(":epoch:"))),
-  };
-  // The input carries DataFn's original window index for both the local lock
-  // and the stored counter. Strip the shared limiter's additional suffix.
-  return createRateLimiter({
-    ...sharedDefaults,
-    windowMs: windowSeconds * 1000,
-    fixedWindowAlignment: "epoch",
-    atomicStore: counter as AtomicKVStoreAdapter,
-  });
-}
+// Counters are plain numbers at ratelimit:{endpoint}:{clientKey}:{windowId}.
+const storedCounter = {
+  ...sharedDefaults,
+  fixedWindowAlignment: "epoch",
+  epochCounterFormat: "compact",
+} as const;
 
 async function checkLimit(
   limiter: SharedRateLimiter,
@@ -58,38 +46,38 @@ async function checkLimit(
 }
 
 export class AtomicRateLimiter implements RateLimiter {
-  constructor(private atomicStore: AtomicStoreAdapter) {}
+  private limiter: SharedRateLimiter;
+
+  constructor(atomicStore: AtomicStoreAdapter) {
+    // check() at cost 1 needs only incr.
+    this.limiter = createRateLimiter({ ...storedCounter, atomicStore: atomicStore as AtomicKVStoreAdapter });
+  }
 
   check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
-    const counterKey = epochCounterKey(key, windowSeconds);
-    // The store serializes increments across instances. A request doesn't
-    // need to wait for a different request's I/O before using it.
-    const limiter = createEpochLimiter(windowSeconds, (key) =>
-      this.atomicStore.incr({ key, by: 1, ttlSeconds: windowSeconds }),
-    );
-    return checkLimit(limiter, counterKey, maxRequests, windowSeconds);
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
   }
 }
 
 export class CacheRateLimiter implements RateLimiter {
-  private limiters = new Map<number, SharedRateLimiter>();
+  private limiter: SharedRateLimiter;
 
-  constructor(private cacheStore: KVStoreAdapter) {}
+  constructor(cacheStore: KVStoreAdapter) {
+    this.limiter = createRateLimiter({
+      ...storedCounter,
+      persistence: {
+        // Some caches answer undefined for a missing key, or the parsed number.
+        async get(key: string) {
+          const value: unknown = await cacheStore.get(key);
+          return value == null ? null : String(value);
+        },
+        set: (input: Parameters<KVStoreAdapter["set"]>[0]) => cacheStore.set(input),
+        delete: (key: string) => cacheStore.delete(key),
+      },
+    });
+  }
 
   check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
-    let limiter = this.limiters.get(windowSeconds);
-    if (!limiter) {
-      // One shared limiter per window duration serializes the read/write
-      // pair for that counter within this server. The numeric value is also
-      // read by older DataFn instances.
-      limiter = createEpochLimiter(windowSeconds, async (key) => {
-        const value = Number(await this.cacheStore.get(key) ?? "0") + 1;
-        await this.cacheStore.set({ key, value: String(value), ttlSeconds: windowSeconds });
-        return { value };
-      });
-      this.limiters.set(windowSeconds, limiter);
-    }
-    return checkLimit(limiter, epochCounterKey(key, windowSeconds), maxRequests, windowSeconds);
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
   }
 }
 
@@ -131,6 +119,8 @@ export class MemoryRateLimiter implements RateLimiter {
   }
 
   check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+    // A window without a duration is over at once, so every hit is its first.
+    if (windowSeconds <= 0) return Promise.resolve({ allowed: true, remaining: maxRequests - 1 });
     // Local mode has always admitted the first hit of a new window.
     return checkLimit(this.limiter, key, maxRequests, windowSeconds, 1);
   }
