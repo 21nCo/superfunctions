@@ -217,9 +217,10 @@ An import of such a key that an earlier version registered but did not finish ca
 longer be finished, not even by its owner. Its file is still listed, but it has no
 version, so a download answers `404`. To keep the bytes, in this order:
 
-1. Copy the object at once to a new key that does not have either form. Go on only
-   when the copy is there and has the full size of the object. If the copy fails
-   because the object is gone, there is nothing left to keep.
+1. Copy the object at once to a new key that does not have either form, in the
+   storage target of the policy you will import it with. Go on only when the copy
+   is there and has the full size of the object. If the copy fails because the
+   object is gone, there is nothing left to keep.
 2. Stop uploads to that `fileId` and let running ones finish. Keep them stopped
    until the import in the last step is done.
 3. Delete the old file, but only if it still has no version. Deleting it does not
