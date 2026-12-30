@@ -56,6 +56,7 @@ export class AuditService {
     type?: string;
     severity?: string;
     tenantId?: string;
+    namespaceId?: string;
     namespace?: string;
     actorId?: string;
     resolved?: boolean;
@@ -65,6 +66,7 @@ export class AuditService {
     if (query.type) where.push({ field: "type", operator: "eq", value: query.type });
     if (query.severity) where.push({ field: "severity", operator: "eq", value: query.severity });
     if (query.tenantId) where.push({ field: "tenantId", operator: "eq", value: query.tenantId });
+    if (query.namespaceId !== undefined) where.push({ field: "namespaceId", operator: "eq", value: query.namespaceId });
     if (query.namespace) where.push({ field: "namespace", operator: "eq", value: query.namespace });
     if (query.actorId) where.push({ field: "actorId", operator: "eq", value: query.actorId });
     if (query.resolved !== undefined) where.push({ field: "resolved", operator: "eq", value: query.resolved });

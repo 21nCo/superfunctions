@@ -103,6 +103,14 @@ Schema version 3 adds the scan-run tenant index. PostgreSQL installations on
 version 2 should apply `migrations/0003_scan_run_tenant_index.sql` before recording
 version 3. Other adapters should apply the generated schema diff for the same index.
 
+A runtime request reads only the rows of its own tenant, and a request without a tenant
+only the rows stored without one, also when it names their namespace or environment by ID.
+A request with a token that belongs to a tenant must name that tenant, also when it uses IDs.
+If a request without a tenant no longer finds a secret or set after the update from 0.0.4,
+reveal it by its ID as an operator of all tenants and save it again without a tenant.
+A caller bound to a namespace reads that namespace's audit events by its ID, also after a
+rename; events stored without a namespace ID are listed for callers of the whole tenant only.
+
 A fixed host namespace also restricts admin collections and service-token revocation.
 Namespace creation/renaming and tenant-wide scan history require an operator context
 without a fixed namespace. Conflicting namespace queries are rejected.

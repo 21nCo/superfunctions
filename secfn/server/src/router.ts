@@ -284,9 +284,14 @@ export function createSecFnRouter<TContext extends SecFnRequestContext>(
       return emptyOk();
     }),
     adminRoute("GET", "/admin/audit-events", "audit-events:list", async (_request, ctx) => {
+      // A caller bound to a namespace reads the events of its ID, which a rename
+      // keeps. The name stored on an event may belong to another namespace by now.
+      const namespaceId = ctx.namespace ? await services.vault.lookupNamespaceId(ctx) : undefined;
+      if (ctx.namespace && !namespaceId) return ok([]);
       return ok(await services.audit.queryEvents({
         tenantId: ctx.tenantId ?? ctx.query.get("tenantId") ?? undefined,
-        namespace: ctx.namespace ?? ctx.query.get("namespace") ?? undefined,
+        namespaceId,
+        namespace: namespaceId ? undefined : ctx.namespace ?? ctx.query.get("namespace") ?? undefined,
         type: ctx.query.get("type") ?? undefined,
         severity: ctx.query.get("severity") ?? undefined,
         limit: Number(ctx.query.get("limit") ?? 100),
