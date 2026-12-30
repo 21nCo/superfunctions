@@ -26,7 +26,7 @@ export function createKeyStore(options: KeyStoreOptions, library: Library): KeyS
   return {
     async available() {
       try {
-        await library.run(timeoutMs, probe);
+        await library.run(timeoutMs, (native) => probe(native));
         return { ok: true };
       } catch (error) {
         const reason = error instanceof KeyStoreError ? error.reason : 'failed';
@@ -47,9 +47,11 @@ export function createKeyStore(options: KeyStoreOptions, library: Library): KeyS
       return library.run(timeoutMs, (native) => entry(native, name).deletePassword());
     },
     async names() {
-      return library.run(timeoutMs, async (native) => {
+      return library.run(timeoutMs, async (native, inTime) => {
         // On macOS the library lists nothing, without an error, when there is no keychain.
         await probe(native);
+        // The list can open windows. Nobody waits for it any more when the time was over during the probe.
+        if (!inTime()) throw new KeyStoreError('locked');
         const found = await native.findCredentialsAsync(service);
         // The library lists the secrets too. Only the names leave this function.
         return [...new Set(found.map(({ account }) => account))].sort();

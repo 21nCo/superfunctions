@@ -228,6 +228,22 @@ describe('one call at a time', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('does not start the list when the time was over during the probe', async () => {
+    vi.useFakeTimers();
+    const fake = fakeKeyring();
+    let finish!: () => void;
+    fake.state.during = () => new Promise<void>((resolve) => { finish = resolve; });
+    const store = fake.open({ timeoutMs: 5 });
+    const late = expect(store.names()).rejects.toEqual(failure('locked'));
+    await vi.advanceTimersByTimeAsync(5);
+    await late;
+    fake.state.during = undefined;
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).not.toContain('list');
+    expect(await store.names()).toEqual([]);
+  });
+
   it('drops a late error', async () => {
     vi.useFakeTimers();
     const fake = fakeKeyring();

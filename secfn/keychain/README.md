@@ -29,7 +29,8 @@ There is no fallback. When the system has no store, the answer is `unavailable`:
 environment variable is read. On Linux the kernel keyring is never used, because it forgets its entries.
 
 The native library ([`@napi-rs/keyring`](https://github.com/Brooooooklyn/keyring-node)) loads at the first call, not
-at import. Calls go to it one at a time for the whole process. Node 20 or later, ESM only.
+at import. Calls go to it one at a time. This and the time limit below count for each thread, so use the store from one
+thread only. Node 20 or later, ESM only.
 
 ## Errors
 
@@ -48,6 +49,8 @@ The library gives no error codes, only texts, so some situations cannot be told 
 - **macOS** reports the same error for a wrong password, for a locked keychain whose window cannot be shown, and for an
   entry of another program that may not be read. A keychain that is locked in a session without windows, such as SSH, is
   therefore `failed`, not `locked`.
+- **macOS, `set` over an existing entry**: when the person refuses the access that the replacement needs, the library
+  reports only that the entry already exists. That is `failed`, not `refused`. The old value stays.
 - **macOS in an app with translations** (an app bundle with its own language folders, such as some Electron apps)
   translates the texts. When it does not run in English, `refused` and a missing keychain can come back as `failed`.
   A normal `node` process always gets the English texts.
@@ -63,7 +66,7 @@ provider that has no default collection yet also answers `{ ok: true }`, and `se
 
 A call that waits for the person cannot be stopped. After `timeoutMs` (default 60 seconds, counted from the moment the
 library starts the call) it answers `locked`. The window stays open, and until the person has answered it every other
-call in the process answers `locked` at once. If the person then agrees, a `set` or `remove` that timed out still takes
+call in the thread answers `locked` at once. If the person then agrees, a `set` or `remove` that timed out still takes
 effect. The program may not be able to exit before that.
 
 On Linux the connection to the Secret Service is made on the main thread, before the time limit can act.

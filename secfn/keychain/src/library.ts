@@ -17,7 +17,11 @@ export interface NativeEntry {
  * They come from macOS (`SecCopyErrorMessageString`) and from the Rust crates behind `@napi-rs/keyring` 2.1. A text
  * that is not here, or that stands for more than one situation, is `failed`. In particular macOS -25293 is reported
  * for a wrong password, for a locked keychain and for an entry of another program, and -25308 for each of the last
- * two when no window can be shown.
+ * two when no window can be shown. A refusal while macOS replaces an entry is lost in the library: it then tries to add
+ * the entry and reports only that it already exists.
+ *
+ * `package.json` names one exact version of the library, because another one can change these texts. Check them, and
+ * what `null` and `false` stand for, before moving to a newer version.
  */
 const reasons = new Map<string, KeyStoreReason>([
   // macOS
@@ -58,6 +62,9 @@ export function reasonOf(error: unknown): KeyStoreReason {
   return 'failed';
 }
 
+/** One turn with the native library. `inTime` turns false when the caller has already been told `locked`. */
+type Call<T> = (native: NativeKeyring, inTime: () => boolean) => Promise<T>;
+
 /**
  * Loads the native library at the first call and passes one call at a time to it. A call that waits for an answer
  * from the person cannot be stopped. So after its time is over, every call answers `locked` until it has ended.
@@ -72,7 +79,7 @@ export class Library {
     private readonly load: () => Promise<NativeKeyring>,
   ) {}
 
-  async run<T>(timeoutMs: number, call: (native: NativeKeyring) => Promise<T>): Promise<T> {
+  async run<T>(timeoutMs: number, call: Call<T>): Promise<T> {
     if (this.#overdue) throw new KeyStoreError('locked');
     const before = this.#turn;
     let next!: () => void;
@@ -95,7 +102,7 @@ export class Library {
     }
   }
 
-  #limited<T>(timeoutMs: number, call: (native: NativeKeyring) => Promise<T>, native: NativeKeyring): Promise<T> {
+  #limited<T>(timeoutMs: number, call: Call<T>, native: NativeKeyring): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#overdue = true;
@@ -106,7 +113,7 @@ export class Library {
         this.#overdue = false;
       };
       // After a time-out the promise is settled, so a late value or error is dropped here.
-      (async () => call(native))().then(
+      (async () => call(native, () => !this.#overdue))().then(
         (value) => { ended(); resolve(value); },
         (error: unknown) => {
           ended();
