@@ -1029,6 +1029,53 @@ describe('cleanup of proxy stitches across buckets', () => {
     expect(await database.findMany({ ...table, where: [{ field: 'idempotencyKey', operator: 'ne', value: null }] })).toHaveLength(900);
   });
 
+  it('advances the bounded legacy key scan when every sweep starts a fresh server', async () => {
+    const { database, storage, readSession, put, objects } = fixture;
+    const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };
+    const table = { model: 'uploadSessions', namespace: 'filefn' };
+    const expired = { ...session, expiresAt: new Date(0).toISOString(), status: 'completed' };
+    const unreadable = Array.from({ length: 900 }, (_, i) => ({
+      ...expired,
+      uploadSessionId: `test-a-${i}`,
+      storageKey: `test-unreadable/${i}`,
+      idempotencyKey: `test-key-${i}`,
+      idempotencyPayloadHash: 'test-unreadable-payload',
+      completionStitchBuckets: '{',
+    }));
+    for (const row of unreadable) await put(firstBucket, row.storageKey);
+    const savedRows = await database.createMany<UploadSession>({ ...table, data: unreadable });
+    const healthyId = 'test-z-healthy';
+    await database.create({ ...table, data: {
+      ...expired, uploadSessionId: healthyId,
+      idempotencyKey: 'test-healthy-key', idempotencyPayloadHash: 'test-healthy-payload',
+    } });
+    const scans = vi.spyOn(database, 'findMany');
+
+    for (let sweep = 0; sweep < 2; sweep++) {
+      vi.resetModules();
+      const { createFileFn: startFreshServer } = await import('../index.js');
+      scans.mockClear();
+      await startFreshServer({ database: withPersistedBuckets(database), storage, policies: [DOCS_POLICY] })
+        .cleanupExpiredSessions();
+      const batches = scans.mock.calls.map(([query]) => query).filter((query) =>
+        query.model === table.model && query.orderBy?.some(({ field }) => field === 'uploadSessionId'),
+      );
+      expect(batches.length).toBeGreaterThan(0);
+      expect(batches.length).toBeLessThanOrEqual(10);
+      for (const { limit } of batches) expect(limit).toBeLessThanOrEqual(90);
+    }
+
+    const rows = await database.findMany<UploadSession>(table);
+    expect(rows).toHaveLength(unreadable.length + 2);
+    expect(rows.find(({ uploadSessionId }) => uploadSessionId === healthyId))
+      .toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
+    const unreadableIds = new Set(unreadable.map(({ uploadSessionId }) => uploadSessionId));
+    expect(rows.filter(({ uploadSessionId }) => unreadableIds.has(uploadSessionId)))
+      .toEqual(savedRows);
+    const stored = new Set(await objects(firstBucket));
+    expect(unreadable.filter(({ storageKey }) => !stored.has(storageKey))).toEqual([]);
+  });
+
   it('describes unconfirmed legacy cleanup during a live abort', async () => {
     const { start, uploadSessionId, key, put, updateSession, readSession, objects, warn } = fixture;
     const claim = previousClaim({ completionClaim: null }, 'test-legacy');

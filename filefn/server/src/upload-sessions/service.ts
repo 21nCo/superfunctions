@@ -355,6 +355,8 @@ const PENDING_ADMISSION = 'pending';
 // at most 90 session IDs (D1 binds at most 100 parameters).
 const LEGACY_KEY_BATCH = 90;
 const LEGACY_KEY_BATCHES = 10;
+// Outside both the current and historical formats for generated upload IDs.
+const LEGACY_KEY_CURSOR_ID = 'filefn:legacy-key-sweep';
 const SWEEP_READ_BATCH = 16;
 
 /**
@@ -567,8 +569,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     databaseIdentity = db,
   } = config;
 
-  let legacyKeyCursor: string | undefined;
-
   // The per-fileId commit key. A holder stuck forever (for example a Workers
   // request cancelled when its client disconnected) stops blocking it where an
   // overlap is harmless: on adapters with unique constraints a call that has
@@ -718,10 +718,53 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   const completionTimeoutMs = completionTimeoutSeconds * 1000;
 
   async function readSession(uploadSessionId: string): Promise<UploadSession | null> {
-    return db.findOne<UploadSession>({
+    const session = await db.findOne<UploadSession>({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
       namespace,
+    });
+    return session?.uploadSessionId === LEGACY_KEY_CURSOR_ID ? null : session;
+  }
+
+  const legacyKeyCursorQuery = {
+    model: 'uploadSessions', namespace,
+    where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: LEGACY_KEY_CURSOR_ID }],
+  };
+
+  async function readLegacyKeyCursor(): Promise<string | undefined> {
+    const row = await db.findOne<Pick<UploadSession, 'completionVersionId'>>({
+      ...legacyKeyCursorQuery, select: ['completionVersionId'],
+    });
+    return row?.completionVersionId ?? undefined;
+  }
+
+  async function saveLegacyKeyCursor(start: string | undefined, after: string | undefined, now: string) {
+    if (after === start) return;
+    if (start !== undefined) {
+      // Only the sweep still at this position may advance it or wrap to the start.
+      const query = { ...legacyKeyCursorQuery, where: [
+        ...legacyKeyCursorQuery.where, { field: 'completionVersionId', operator: 'eq' as const, value: start },
+      ] };
+      if (after === undefined) await db.deleteMany(query);
+      else await db.updateMany({ ...query, data: { completionVersionId: after } });
+      return;
+    }
+
+    // A completed record without a file, key or parts is inert to upload and
+    // storage cleanup, including on earlier servers. Its version slot holds
+    // the last scanned ID. Keep the record only while a scan needs to resume.
+    await runSerialized(`legacy-key-sweep\u0000${fileCommitLock.scope}`, async () => {
+      if (await readLegacyKeyCursor() !== undefined) return;
+      try {
+        await db.create({ model: legacyKeyCursorQuery.model, namespace, data: {
+          uploadSessionId: LEGACY_KEY_CURSOR_ID, status: 'completed', completionVersionId: after,
+          policy: '', fileName: '', mimeType: 'application/octet-stream', size: 0,
+          uploadMode: 'proxy', chunkSizeBytes: 0, totalParts: 0, storageKey: '', ownerId: '',
+          expiresAt: now, createdAt: now,
+        } });
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) throw error;
+      }
     });
   }
 
@@ -4156,11 +4199,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // row stays, as every completed session's does: a completion call
         // resuming late and a running file delete still read it. Last and in
         // bounded batches, since an upgraded app has all its old rows at once;
-        // carry the cursor across sweeps on this server so unreadable rows
-        // cannot fill every batch. Start again at the beginning after the end.
+        // save the cursor when unreadable rows would otherwise fill those
+        // batches again. Start again at the beginning after reaching the end.
         try {
-            const start = legacyKeyCursor;
+            const start = await readLegacyKeyCursor();
             let after = start;
+            let needsCursor = start !== undefined;
             const eligible: WhereClause[] = [
                 { field: 'expiresAt', operator: 'lt', value: now },
                 { field: 'status', operator: 'eq', value: 'completed' },
@@ -4185,6 +4229,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 const sessions = ids.length === 0 ? [] : await findForSweep([
                     ...eligible, { field: 'uploadSessionId', operator: 'in', value: ids },
                 ]);
+                needsCursor ||= rows.some(({ uploadSessionId }) => unreadable.has(uploadSessionId));
                 if (sessions.length > 0) {
                     await db.updateMany({
                         model: 'uploadSessions',
@@ -4201,7 +4246,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 }
                 after = rows[rows.length - 1].uploadSessionId;
             }
-            if (legacyKeyCursor === start) legacyKeyCursor = after;
+            if (needsCursor) await saveLegacyKeyCursor(start, after, now);
         } catch (err) {
             logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {
                 error: err instanceof Error ? err.message : String(err),
@@ -4227,11 +4272,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   service.completeSession = async (uploadSessionId, ctx, uploadSessionToken) => {
     const complete = () => completeSessionNow.call(service, uploadSessionId, ctx, uploadSessionToken);
     // expiresAt never changes after init; status is read again inside.
-    const session = await db.findOne<UploadSession>({
-      model: 'uploadSessions',
-      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-      namespace,
-    });
+    const session = await readSession(uploadSessionId);
     if (!session) {
       return complete();
     }
