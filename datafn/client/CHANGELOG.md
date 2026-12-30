@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Queries against the local copy include a row without a stored tree path under
+  its readable parent in `children.*` and `children.**`. Deleting a parent
+  refreshes inherited inactivity for rows linked to it (DATA-192).
+
 ## 0.3.1
 
 ### Added
