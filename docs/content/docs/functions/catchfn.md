@@ -1,9 +1,9 @@
 ---
 title: CatchFn
-description: Collect console, network, breadcrumb, and WebSocket evidence events in browsers and Node.js, and uncaught errors in browsers, with limited automatic redaction.
+description: Collect console, network, and breadcrumb evidence events in browsers and Node.js, uncaught errors in browsers, and WebSocket activity where a global WebSocket exists, with limited automatic redaction.
 ---
 
-CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Uncaught errors and unhandled rejections are captured in browsers; in plain Node.js, `ErrorCollector` records nothing. Each collector uses a bounded ring buffer and needs no hosted backend or widget. Automatic redaction is limited: captured network and WebSocket URLs, captured network headers, error filenames, and `addNetwork` URLs have known credential fields redacted. `addNavigation`, `addConsole`, `addUser`, and `add` keep the URLs and text you pass, so remove credentials before recording them, and review evidence before sharing it. Check the [function directory](/docs/functions) for its release status.
+CatchFn provides standalone, zero-dependency collectors that capture console calls, network requests, breadcrumbs your app adds, uncaught errors, and WebSocket activity as versioned, frozen evidence events. Uncaught errors and unhandled rejections are captured in browsers; in plain Node.js, `ErrorCollector` records nothing. `WebSocketCollector` needs a global `WebSocket` constructor and records only sockets created through it while the collector is running, so it records nothing for a WebSocket client you import from a package. Each collector uses a bounded ring buffer and needs no hosted backend or widget. Automatic redaction is limited: captured network and WebSocket URLs, captured network headers, error filenames, and `addNetwork` URLs have known credential fields redacted. `addNavigation`, `addConsole`, `addUser`, and `add` keep the URLs and text you pass, so remove credentials before recording them, and review evidence before sharing it. Check the [function directory](/docs/functions) for its release status.
 
 ## When to use it
 
@@ -46,7 +46,7 @@ console.log(events.length, problems);
 
 ## What it works with
 
-- Browsers and Node.js 18.17 or newer with zero runtime dependencies.
+- Browsers and Node.js 18.17 or newer with zero runtime dependencies. WebSocket capture needs a global `WebSocket`, which Node.js provides by default from version 22.
 - [WatchFn](/docs/functions/watchfn) as a telemetry store. It does not accept a CatchFn event as is: send it as the `data` of a WatchFn event, for example `watch.ingest({ type: "catchfn.breadcrumb", data: event })`, or include it in a valid WatchFn bug report.
 - [LogFn](/docs/functions/logfn) when you want structured application logs alongside ring-buffered runtime evidence.
 

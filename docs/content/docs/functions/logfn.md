@@ -13,7 +13,7 @@ LogFn is a zero-dependency structured logger for browsers and Node.js servers. E
 
 ## When not to use it
 
-- You need to capture ambient browser breadcrumbs, DOM errors, or WebSocket frames automatically. Use [CatchFn](/docs/functions/catchfn).
+- You need to capture console calls, network requests, uncaught browser errors, or WebSocket activity (connection events and each message's direction and size, never its payload) automatically. Use [CatchFn](/docs/functions/catchfn). It records only the breadcrumbs your app adds.
 - You need a log storage backend or query UI. LogFn emits and ships logs to the collector you supply.
 
 ## Server pattern
