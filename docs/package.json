@@ -7,6 +7,7 @@
     "dev": "vite dev",
     "build": "node scripts/run-validation.mjs build",
     "test": "node scripts/run-validation.mjs test",
+    "check:samples": "node scripts/check-samples.mjs",
     "check:package-coverage": "node scripts/check-package-coverage.mjs"
   },
   "dependencies": {
