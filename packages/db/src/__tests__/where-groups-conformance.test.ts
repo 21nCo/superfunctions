@@ -340,3 +340,94 @@ describe('single writes with groups on MySQL', () => {
     expect(statements).toEqual([]);
   });
 });
+
+describe('a filter the caller changes while a single-row update runs', () => {
+  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), a: int('a'), b: int('b'), c: int('c') });
+  /** A MySQL table with two rows; `duringWrite` runs while the UPDATE is unanswered. */
+  const openMysql = (stored: string[], duringWrite: () => void) => {
+    const statements: string[] = [];
+    const db = drizzleMysqlProxy(async (query, params) => {
+      statements.push(query.split(' ')[0]);
+      if (!query.startsWith('select')) {
+        duringWrite();
+        return { rows: [{ affectedRows: 1, insertId: 0 }] };
+      }
+      return { rows: stored.filter((id) => params.includes(id)).map((id) => [id, 9, 0, 0]) };
+    }, { schema: { items }, mode: 'default' });
+    return { adapter: drizzleAdapter({ db, dialect: 'mysql' }), statements };
+  };
+
+  it.each<[name: string, where: WhereClause[], change: (where: WhereClause[]) => void]>([
+    ['a clause', [eq('id', 'r1')], (where) => { where[0].value = 'r2'; }],
+    ['the list', [eq('id', 'r1')], (where) => { where.splice(0, 1, eq('id', 'r2')); }],
+    ['a list of values', [clause('id', 'in', ['r1'])], (where) => { (where[0].value as string[])[0] = 'r2'; }],
+  ])('reads back the written row on MySQL after a change to %s', async (_name, where, change) => {
+    const { adapter, statements } = openMysql(['r1', 'r2'], () => change(where));
+    expect(await adapter.update({ model, where, data: { a: 9 } })).toMatchObject({ id: 'r1' });
+    expect(statements).toEqual(['update', 'select']);
+  });
+
+  it('refuses a list with a group on MySQL before the write can start', async () => {
+    const duringWrite = vi.fn();
+    const { adapter, statements } = openMysql(['r1', 'r2'], duringWrite);
+    const where: WhereNode[] = [eq('id', 'r1'), or(eq('a', 1), eq('b', 1))];
+    const pending = adapter.update({ model, where, data: { a: 9 } });
+    where.splice(0, 2, eq('id', 'r2'));
+    await expect(pending).rejects.toBeInstanceOf(OperationNotSupportedError);
+    expect(duringWrite).not.toHaveBeenCalled();
+    expect(statements).toEqual([]);
+  });
+
+  it('names the filter of the write in NotFoundError on MySQL', async () => {
+    const where = [eq('id', 'missing')];
+    const { adapter } = openMysql([], () => { where[0].value = 'r2'; });
+    await expect(adapter.update({ model, where, data: { a: 9 } })).rejects.toMatchObject({
+      name: 'NotFoundError', context: { where: [eq('id', 'missing')] },
+    });
+  });
+
+  it.each(drizzleFixtures)('names the filter of the write in NotFoundError on %s', async (_name, open) => {
+    const where = [eq('id', 'missing')];
+    const { adapter, close } = await open({ logQuery: () => { where[0].value = 'r2'; } });
+    try {
+      await expect(adapter.update({ model, where, data: { a: 9 } })).rejects.toMatchObject({
+        name: 'NotFoundError', context: { where: [eq('id', 'missing')] },
+      });
+      expect(where).toEqual([eq('id', 'r2')]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+});
+
+describe('a single-row write whose filter is an empty group that selects every row', () => {
+  const items = mysqlTable(model, { id: varchar('id', { length: 20 }).primaryKey(), __ns: varchar('__ns', { length: 20 }), a: int('a') });
+  const openMysql: (typeof drizzleFixtures)[number] = ['Drizzle MySQL', async (logger) => ({
+    adapter: drizzleAdapter({
+      db: drizzleMysqlProxy(async () => ({ rows: [] }), { schema: { items }, mode: 'default', logger }), dialect: 'mysql',
+    }),
+    close: async () => undefined,
+  })];
+
+  it.each([...drizzleFixtures, openMysql])('is refused before any SQL on %s, with either error', async (name, open) => {
+    const statements: string[] = [];
+    const { adapter, close } = await open({ logQuery: (sql) => { statements.push(sql); } });
+    const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
+    const refusal = (run: Promise<unknown>) => run.then(() => 'accepted', (error: Error) =>
+      error instanceof OperationNotSupportedError ? 'unsupported' : error.message.replace(/;.*/, ''));
+    try {
+      for (const where of [[and()], [and(and())]]) {
+        expect(await refusal(adapter.update({ model, where, data: { a: 9 } }))).toBe('unsupported');
+        expect(await refusal(adapter.delete({ model, where })))
+          .toBe(name === 'Drizzle MySQL' ? 'delete requires a non-empty where clause' : 'unsupported');
+        expect(await refusal(scoped.update({ model, where, data: { a: 9 }, namespace: 'tenant-a' })))
+          .toBe('update requires a non-empty where clause');
+        expect(await refusal(scoped.delete({ model, where, namespace: 'tenant-a' })))
+          .toBe('delete requires a non-empty where clause');
+      }
+      expect(statements).toEqual([]);
+    } finally {
+      await close();
+    }
+  }, 30_000);
+});
