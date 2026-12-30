@@ -59,6 +59,11 @@
   together with `@datafn/client`. An older server replaces stored text, a number,
   or a list with the patch (DATA-212).
 
+### Fixed
+
+- Remote `client.search()` returns `{ results }` directly. Server errors reject
+  with their DataFn code and message (DATA-28).
+
 ## 0.3.0
 
 ### Added

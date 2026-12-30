@@ -195,7 +195,8 @@ describe("rate-limited reads", () => {
   });
 
   it("retries a refused search and leaves its wake-up time to searches", async () => {
-    const { client, query, search } = setup([refusal(5_000), refusal(1_000)]);
+    const result = { results: [{ id: "n1", resource: "notes", score: 1, data: { title: "first" } }] };
+    const { client, query, search } = setup([refusal(5_000), refusal(1_000), page(), { ok: true, result }]);
     const searching = client.search({ query: "first", source: "remote" });
     await advance(0);
     const reading = client.query(notes);
@@ -206,7 +207,7 @@ describe("rate-limited reads", () => {
     expect(search).toHaveBeenCalledTimes(1);
 
     await advance(4_000);
-    await expect(searching).resolves.toEqual(page());
+    await expect(searching).resolves.toEqual(result);
     expect(search).toHaveBeenCalledTimes(2);
   });
 

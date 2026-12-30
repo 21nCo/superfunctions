@@ -11,11 +11,14 @@ import { createClientError } from "../errors.js";
  *
  * - If wrapped success `{ ok: true, result }`, return `result`
  * - If wrapped error `{ ok: false, error }`, throw DatafnClientError
- * - If unwrapped query result `{ data, nextCursor }`, return as-is
- * - If unwrapped aggregate result `{ groups, nextCursor }`, return as-is
- * - Otherwise throw TRANSPORT_ERROR
+ * - For search, accept an unwrapped `{ results: [...] }`
+ * - Otherwise, accept unwrapped query or aggregate results with `nextCursor`
+ * - Reject unrecognized response shapes with TRANSPORT_ERROR
  */
-export function unwrapRemoteSuccess<T>(response: unknown): T {
+export function unwrapRemoteSuccess<T>(
+  response: unknown,
+  unwrappedShape: "query" | "search" = "query",
+): T {
   if (typeof response !== "object" || response === null) {
     createClientError(
       "TRANSPORT_ERROR",
@@ -47,13 +50,10 @@ export function unwrapRemoteSuccess<T>(response: unknown): T {
     }
   }
 
-  // Check for unwrapped query result
-  if ("data" in resp && "nextCursor" in resp) {
-    return response as T;
-  }
-
-  // Check for unwrapped aggregate result
-  if ("groups" in resp && "nextCursor" in resp) {
+  const isUnwrapped = unwrappedShape === "search"
+    ? Array.isArray(resp.results)
+    : "nextCursor" in resp && ("data" in resp || "groups" in resp);
+  if (isUnwrapped) {
     return response as T;
   }
 

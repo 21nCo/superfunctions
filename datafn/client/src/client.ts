@@ -89,6 +89,7 @@ import {
   snapshotReadPayload,
   type DatafnRateLimitRetryConfig,
 } from "./remote/rate-limit-retry.js";
+import { unwrapRemoteSuccess } from "./remote/unwrap.js";
 import {
   assertRemoteSearchAllowedForE2ee,
   prepareTransactPayloadForE2ee,
@@ -2207,14 +2208,16 @@ function _buildRawClient<S extends DatafnSchema>(
 
       const runRemoteSearch = async (): Promise<DatafnSearchResult> => {
         assertRemoteSearchAllowedForE2ee(config.e2ee);
-        if (typeof (remote as any).search === "function") {
+        const search = remote.search;
+        if (typeof search === "function") {
           const request = snapshotReadPayload({
             ...normalizedRaw, query, limit, limitPerResource, signal,
           });
-          return (await retrySearch(
-            () => (remote as any).search(request),
+          const response = await retrySearch(
+            () => search.call(remote, request),
             [signal, lifetime.signal],
-          )) as DatafnSearchResult;
+          );
+          return unwrapRemoteSuccess<DatafnSearchResult>(response, "search");
         }
         throw createClientError(
           "DFQL_UNSUPPORTED",
