@@ -346,15 +346,17 @@ describe('a filter the caller changes while a single-row update runs', () => {
   /** A MySQL table with two rows; `duringWrite` runs while the UPDATE is unanswered. */
   const openMysql = (stored: string[], duringWrite: () => void) => {
     const statements: string[] = [];
+    const readBack: unknown[] = [];
     const db = drizzleMysqlProxy(async (query, params) => {
       statements.push(query.split(' ')[0]);
       if (!query.startsWith('select')) {
         duringWrite();
         return { rows: [{ affectedRows: 1, insertId: 0 }] };
       }
+      readBack.push(...params);
       return { rows: stored.filter((id) => params.includes(id)).map((id) => [id, 9, 0, 0]) };
     }, { schema: { items }, mode: 'default' });
-    return { adapter: drizzleAdapter({ db, dialect: 'mysql' }), statements };
+    return { adapter: drizzleAdapter({ db, dialect: 'mysql' }), statements, readBack };
   };
 
   it.each<[name: string, where: WhereClause[], change: (where: WhereClause[]) => void]>([
@@ -378,12 +380,19 @@ describe('a filter the caller changes while a single-row update runs', () => {
     expect(statements).toEqual([]);
   });
 
-  it('names the filter of the write in NotFoundError on MySQL', async () => {
-    const where = [eq('id', 'missing')];
-    const { adapter } = openMysql([], () => { where[0].value = 'r2'; });
+  it.each<[name: string, create: () => unknown, change: (value: any) => void]>([
+    ['a date', () => new Date(0), (value: Date) => value.setTime(1)],
+    ['bytes', () => Buffer.from('r1'), (value: Buffer) => value.fill(0)],
+    ['a list of dates', () => [new Date(0)], ([value]: Date[]) => value.setTime(1)],
+  ])('keeps the filter of the write on MySQL after a change inside %s', async (_name, create, change) => {
+    const value = create();
+    const where = [clause('id', Array.isArray(value) ? 'in' : 'eq', value)];
+    const { adapter, readBack } = openMysql([], () => change(value));
     await expect(adapter.update({ model, where, data: { a: 9 } })).rejects.toMatchObject({
-      name: 'NotFoundError', context: { where: [eq('id', 'missing')] },
+      name: 'NotFoundError', context: { where: [{ ...where[0], value: create() }] },
     });
+    expect(value).not.toEqual(create());
+    expect(readBack[0]).toEqual([create()].flat()[0]);
   });
 
   it.each(drizzleFixtures)('names the filter of the write in NotFoundError on %s', async (_name, open) => {
