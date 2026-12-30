@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Preserve what the user typed or cleared in a styled Input or Textarea when the app replaces its element and later changes the reset default.
+
 ## 0.0.51
 
 - Textarea: `bind:value` reaches the app, and typing in the middle keeps the caret and undo.
