@@ -23,7 +23,10 @@ const GITHUB_PROJECT = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const LINEAR_PROJECT = /^[A-Za-z0-9_-]{1,128}$/;
 // Match literal and encoded digits without consuming digits inside other percent escapes.
 const URL_DIGIT = String.raw`(?:%3\d|(?<!%|%[\da-f])\d)`;
-const URL_CARD = new RegExp(String.raw`(?<!%3\d)(?:(?<!\w)|(?<=%[\da-f]{2}))${URL_DIGIT}{4}(?:(?:[\s+-]|%0[9A-D]|%20|%2D)?${URL_DIGIT}{4}){3}(?!\w|%3\d)`, "gi");
+// These characters match \s before a URL percent-encodes them.
+const WHITESPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+const ENCODED_WHITESPACE = Array.from(WHITESPACE, (character) => encodeURIComponent(character)).join("|");
+const URL_CARD = new RegExp(String.raw`(?<!%3\d)(?:(?<!\w)|(?<=%[\da-f]{2}))${URL_DIGIT}{4}(?:(?:[\s+-]|%2D|${ENCODED_WHITESPACE})?${URL_DIGIT}{4}){3}(?!\w|%3\d)`, "gi");
 
 export function isRecord(value: unknown): value is Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value);

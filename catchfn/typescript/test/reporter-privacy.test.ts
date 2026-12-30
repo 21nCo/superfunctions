@@ -166,7 +166,13 @@ describe("reporter privacy", () => {
     });
   });
 
-  it.each([["%31%31%31%31", "%2D"], ["11%311", "%2D"], ["11%311", "%09"], ["%31%31%31%31", "%0d"]])(
+  it.each([
+    ["%31%31%31%31", "%2D"],
+    ["11%311", "%2D"],
+    ["11%311", "%09"],
+    ["%31%31%31%31", "%0d"],
+    ["11%311", "%C2%A0"],
+  ])(
     "masks encoded card digits while leaving other escapes in place (%s, %s)", async (group, separator) => {
       const card = Array(4).fill(group).join(separator);
       const url = `/pay/${card}?q=card%20${card}&safe=%31%2F#${card}`;
