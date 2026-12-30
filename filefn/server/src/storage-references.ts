@@ -106,7 +106,8 @@ export interface StorageRefUse {
    * Refs an unfinished import claims: a `files` row points at the import's
    * version ID, but no `fileVersions` row has it. No import of an upload's
    * key is finished any more, but the object may be the only copy of the bytes:
-   * upload cleanup keeps it, and its own record of it, until that file is deleted.
+   * upload cleanup keeps it, and its own record of it, while the file still
+   * points at that import (not once it is deleted or replaced).
    */
   claimed: Set<string>;
 }
