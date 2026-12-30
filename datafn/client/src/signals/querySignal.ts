@@ -1333,7 +1333,7 @@ function createQuerySignal<T>(
           (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(staleTimeMs);
         if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
-          fetchQuery(true, returnNeedsRead).catch(() => {});
+          signal.refresh(returnNeedsRead).catch(() => {});
         }
         // Immediately deliver current value to new subscriber
         fn(currentValue);
