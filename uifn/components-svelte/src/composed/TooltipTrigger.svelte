@@ -58,15 +58,15 @@
       // Compared as text: an app's own id prefix can hold characters that a selector cannot.
       const next = [...container.querySelectorAll<HTMLElement>(`[${name}]`)]
         .find((element) => element.getAttribute(name) === marker) ?? null;
+      // A button without a type would also submit the form around it. An app's component that passes on an undefined type removes it at each change.
+      if (name === 'data-uifn-trigger-control' && next?.localName === 'button' && !next.hasAttribute('type')) next.setAttribute('type', 'button');
       if (next === control) return;
       control = next;
-      // A button without a type would also submit the form around it.
-      if (name === 'data-uifn-trigger-control' && control?.localName === 'button' && !control.hasAttribute('type')) control.setAttribute('type', 'button');
       owner.registerElement('trigger', undefined, control);
     };
     register();
     const observer = new MutationObserver(register);
-    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: [name] });
+    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: [name, 'type'] });
     return () => {
       observer.disconnect();
       if (control && owner.getElement('trigger') === control) owner.registerElement('trigger', undefined, null);

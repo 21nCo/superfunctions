@@ -185,12 +185,21 @@ it.each(['click', 'Enter', 'modified click', 'middle click'])('selects a native 
   expect(menuButton().getAttribute('aria-expanded')).toBe('false');
 });
 
-it.each([['dialog', 'Edit'], ['menu', 'Actions']])('opens the %s from a button without a type and does not submit its form', async (role, name) => {
+it.each([
+  ['dialog', 'Edit'],
+  ['menu', 'Actions'],
+  ['dialog', 'Edit profile'],
+  ['menu', 'More actions'],
+])('opens the %s from "%s", a button without a type, and does not submit its form', async (role, name) => {
   const onsubmit = vi.fn((event: SubmitEvent) => event.preventDefault());
   render(TypelessTriggerHarness, { onsubmit });
   await settle();
-  await fireEvent.click(screen.getByRole('button', { name }));
+  const button = screen.getByRole('button', { name });
+  await fireEvent.click(button);
   await settle();
   expect(screen.getByRole(role)).toBeTruthy();
+  await fireEvent.click(button);
+  await settle();
+  expect(screen.queryByRole(role)).toBeNull();
   expect(onsubmit).not.toHaveBeenCalled();
 });

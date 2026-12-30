@@ -27,6 +27,22 @@ test('custom buttons open the portaled dialog and menu from the keyboard and tak
   }
 });
 
+test('a button that passes on an undefined type opens its popup at each click without submitting the form', async ({ page }) => {
+  const submits = page.locator('[data-submits]');
+  for (const [role, name] of [['dialog', 'Profile'], ['menu', 'More']] as const) {
+    const popup = page.locator('#popups').getByRole(role);
+    for (let click = 0; click < 2; click += 1) {
+      await page.getByRole('button', { name }).click();
+      await expect(popup).toBeVisible();
+      await expect(submits).toHaveText('0');
+      await page.keyboard.press('Escape');
+      await expect(popup).toBeHidden();
+    }
+  }
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(submits).toHaveText('1');
+});
+
 test('names a cross-root menu after a media query changes the trigger text', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
   await page.getByLabel('Use a shadow root for the menu').check();

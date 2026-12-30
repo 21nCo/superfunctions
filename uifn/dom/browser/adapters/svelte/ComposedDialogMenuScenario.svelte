@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Dialog, Menu, type ComposedMenuProps } from '@uifn/components-svelte/composed';
+  import PassThroughButton from '../../../../components-svelte/tests/fixtures/PassThroughButton.svelte';
   import styles from '../../../../components/src/styles.css?inline';
 
   const items = [
@@ -9,6 +10,7 @@
     { value: 'delete', label: 'Delete', tone: 'danger' },
   ] as const;
   let selections = $state<string[]>([]);
+  let submits = $state(0);
   let placement = $state<ComposedMenuProps['placement']>('bottom-start');
   let dir = $state('ltr');
   let crossRoot = $state(false);
@@ -52,6 +54,16 @@
     {/snippet}
   </Menu>
 </div>
+<form onsubmit={(event) => { event.preventDefault(); submits += 1; }}>
+  <Dialog title="Profile" container="#popups">
+    {#snippet triggerControl(props)}<PassThroughButton {...props}>Profile</PassThroughButton>{/snippet}
+  </Dialog>
+  <Menu {items} container="#popups">
+    {#snippet triggerControl(props)}<PassThroughButton {...props}>More</PassThroughButton>{/snippet}
+  </Menu>
+  <button>Save</button>
+  <output data-submits>{submits}</output>
+</form>
 <output data-scenario-value>{selections.join(', ')}</output>
 
 <style>
