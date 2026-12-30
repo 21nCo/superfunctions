@@ -104,9 +104,9 @@ export interface StorageRefUse {
   referenced: Set<string>;
   /**
    * Refs an unfinished import claims: a `files` row points at the import's
-   * version ID, but no `fileVersions` row has it. The import may still publish
-   * the object, or be deleted without ever naming its key, so upload cleanup
-   * keeps both the object and its own record of it.
+   * version ID, but no `fileVersions` row has it. No import of an upload's
+   * key is finished any more, but the object may be the only copy of the bytes:
+   * upload cleanup keeps it, and its own record of it, until that file is deleted.
    */
   claimed: Set<string>;
 }
@@ -170,13 +170,12 @@ async function readOpenPublications(db: Adapter, namespace: string): Promise<Com
 
 /**
  * `findReferencedStorageRefs`, with the refs unfinished imports claim reported
- * apart. With `anyTarget`, a delete that follows is safe against an import that
- * publishes meanwhile: the files are read before the versions, so this sees the
- * import's claim or its version, or the file had already left the import. An
- * import of an upload key never writes its claim again, and reads it once more
- * after it inserted its version, so it then fails. Both sides must see each
- * other's latest writes: the reads need the primary database, not a replica
- * that may lag behind it.
+ * apart. A delete of an upload's object that follows is safe against imports:
+ * `importObject` publishes no version for an upload key, so only claims and
+ * versions an earlier server wrote are left to find. With `anyTarget` the files
+ * are read before the versions, so an import seen between the two shows its
+ * claim or its version. The reads need the primary database, not a replica that
+ * may lag behind it.
  */
 export async function findStorageRefUse(
   lookup: StorageReferenceLookup,

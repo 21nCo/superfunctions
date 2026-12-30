@@ -194,8 +194,9 @@ export function isDuplicateKeyError(error: unknown): boolean {
  * finds it and returns the existing file, and of two imports racing on one
  * object only the first version insert succeeds. The `files` row is written
  * first, pointing at that version; a row left by an import interrupted before
- * its version insert is resumed by a rerun with the same file ID, and one left
- * by the loser of a race is removed by it (or by a later rerun of it).
+ * its version insert is resumed by a rerun with the same file ID (never for an
+ * upload's key, which is refused before that), and one left by the loser of a
+ * race is removed by it (or by a later rerun of it).
  *
  * Within this process, imports of one object run one at a time (object key),
  * and the file ID claim runs under the per-fileId commit key upload completion
@@ -271,10 +272,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       throw errors.importConflict(request.storageKey, 'owner');
     }
     if (isUploadKey(request.storageKey)) {
-      // The import that wrote this version may have stopped before, or be at,
-      // its last check (confirmClaim): cleanup may have deleted the object, or
-      // the version may be removed again. A file replaced before this call is
-      // an ordinary rerun. One replaced only just before it, by whose move the
+      // An earlier server wrote this version, and may have stopped before, or be
+      // at, its last check: cleanup may have deleted the object, or that server
+      // may remove the version again. A file replaced before this call is an
+      // ordinary rerun. One replaced only just before it, by whose move the
       // other import is about to fail, cannot be told apart without a transaction.
       await statImported(request, target);
       const kept = await findVersion(version.versionId);

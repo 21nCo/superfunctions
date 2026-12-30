@@ -203,24 +203,35 @@ the object; it checks it with one HEAD (`statObject`). It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
-characters, in any letter case) belongs to an upload, whose cleanup may be
-deleting the object, so a new import of it fails with `400 FILEFN_INVALID_REQUEST`.
-So does a new import of a key that ends like a stitched object's: `.c` followed by
-12 hexadecimal characters, in any letter case, with or without a version ID.
-The check looks only at the key: copy an object that another FileFn installation
-wrote to a new key before importing it. An import of such a key that is already
-registered still returns its file, and one that stopped after writing its file row
-can be completed by the same owner and tenant with the same `fileId`, unless that
-file has since been deleted or replaced. An unfinished import of a proxy upload's
+characters, in any letter case) belongs to an upload. The upload's cleanup, or a
+delete of its file, may be deleting the object, so an import of it fails with
+`400 FILEFN_INVALID_REQUEST` and publishes nothing. So does an import of a key that
+ends like a stitched object's: `.c` followed by 12 hexadecimal characters, in any
+letter case, with or without a version ID. The check looks only at the key: copy an
+object that another FileFn installation wrote to a new key before importing it. An
+import of such a key that an earlier version finished still returns its file. The
+rule does not cover other upload keys from FileFn versions whose version IDs had an
+earlier format.
+
+An import of such a key that an earlier version registered but did not finish can no
+longer be finished, not even by its owner. Its file is still listed, but it has no
+version, so a download answers `404`. To keep the bytes, in this order:
+
+1. Copy the object to a new key that does not have either form.
+2. Delete the old file. Deleting it does not touch the upload's object.
+3. Import the copy, with the same `fileId` if you want to keep it.
+
+Copy first: upload cleanup keeps a final or stitched object while the old file
+exists, but can delete it once the file is gone. It never keeps a proxy upload's
 part (an upload key ending in `.part<number>`, which a final object's file name can
-also produce) is refused as well: cleanup can delete a part at any time, so copy it
-to a new key before anything else and import the copy. The rule does not cover other upload keys from FileFn
-versions whose version IDs had an earlier format.
+also produce) for an unfinished import, so copy a part at once. The old file also
+does not protect the object from the owner of the upload: if they have deleted the
+uploaded file, the bytes are gone and cannot be recovered. Delete the old file then.
 
 Imports and upload cleanup check each other's rows in the database, so both need
 reads that see the latest writes: give FileFn the primary database, not a replica
 that may lag behind it. While servers of an earlier version still run, they do not
-follow these rules; finish the update before you retry unfinished imports.
+follow these rules; finish the update before you import again.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
@@ -285,14 +296,14 @@ const { file, version, created } = await fileFn.services.files.importObject({
   record that was stored but whose response was lost (the call fails and a rerun
   records again); a process stopped between the record and the insert; a failed
   take-back (the insert's error is thrown; a rerun after an insert that wrote
-  nothing records again); a file deleted while an import of an upload's own key
-  finishes; and, across processes, two imports of one object with
-  the same `fileId` where the losing insert fails with an error other than a
+  nothing records again); an unfinished import of an upload's own key from an
+  earlier version, if that version had already recorded its bytes (deleting the
+  file does not take them back); and, across processes, two imports of one object
+  with the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
   calls return `created: true` and the bytes are counted twice. One case errs the
-  other way: an import of an upload's own key that fails because its file was
-  replaced, while that file is being deleted, can have its bytes taken back twice. Exactly-once
-  accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
+  other way: an import that fails because its file was deleted meanwhile can have
+  its bytes taken back twice. Exactly-once accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
   schedules no processing; call `services.processing.triggerProcessingForFile` for
   previews.
 - **Trust.** The import trusts that the object at the key is the one meant; an
