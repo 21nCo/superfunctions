@@ -1491,7 +1491,10 @@ function _buildRawClient<S extends DatafnSchema>(
         ({ mutationId: mutationId!, mutation: structuredClone(mutation), timestampMs }));
     },
     async resolveHeldEdits(action, mutationIds) {
-      const resolved = await syncEngine?.resolveHeldEdits(action, mutationIds) ?? 0;
+      // Queries leave out an edit as soon as it waits for repair.
+      const resolved = syncEngine
+        ? await duringSignalWrite(() => syncEngine.resolveHeldEdits(action, mutationIds))
+        : 0;
       await syncStatusController.refreshStatus();
       return resolved;
     },

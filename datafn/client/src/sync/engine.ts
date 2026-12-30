@@ -2524,7 +2524,8 @@ export class SyncEngine {
     // The outbox lock first, as a push pass takes it: a send still in flight, in
     // this tab or another, must record its outcome before its entry is repaired.
     const applying = <T>(work: () => Promise<T>) => this.storage.withSyncLock ? this.storage.withSyncLock("outbox", work) : work();
-    return applying(() => this.withLocalWrite(async () => {
+    // Inside both locks: waiting for another tab changes nothing yet.
+    return applying(() => this.withLocalWrite(() => this.duringOutboxWrite(async () => {
       assertCurrent();
       const outbox = await this.readOutbox();
       // A clear in this or another tab since the read began makes it stale, even if the same rows came back.
@@ -2591,7 +2592,7 @@ export class SyncEngine {
         ...recordIds(snapshot.changes.records[resource] ?? []),
         ...(snapshot.changes.deleted[resource] ?? []),
       ], indexWasCurrent.has(resource)]);
-    }));
+    })));
   }
 
   private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {
