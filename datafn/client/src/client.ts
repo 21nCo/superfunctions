@@ -1762,10 +1762,12 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async transact(payload: unknown) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      const prepared = await prepareTransactPayloadForE2ee(schema, config.e2ee, payload);
-      const run = () => executeTransact(remote, prepared);
-      return isReadOnlyTransact(prepared) ? run() : duringSignalWrite(run);
+      const run = async () => {
+        await awaitNativeBridgeReady();
+        return executeTransact(remote, await prepareTransactPayloadForE2ee(schema, config.e2ee, payload));
+      };
+      // Encryption keeps the kind of every step, so the caller's payload tells.
+      return isReadOnlyTransact(payload) ? run() : duringSignalWrite(run);
     },
 
     /**
@@ -1773,27 +1775,29 @@ function _buildRawClient<S extends DatafnSchema>(
      */
     async mutate(mutation: unknown | unknown[]) {
       guardDestroyed();
-      await awaitNativeBridgeReady();
-      await searchProviderInitPromise;
-      await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
-      await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
-      return duringSignalWrite(() => executeMutation(
-        remote,
-        eventBus,
-        getTimestamp,
-        mutation,
-        resolvedStorage,
-        config.plugins || [],
-        schema,
-        schedulePush,
-        config.sync?.offlinability,
-        config.clientId,
-        debouncerMap,
-        config.searchProvider,
-        config.e2ee,
-        syncEngine?.withLocalWrite.bind(syncEngine),
-        syncEngine?.maxPushAgeMs,
-      ));
+      return duringSignalWrite(async () => {
+        await awaitNativeBridgeReady();
+        await searchProviderInitPromise;
+        await storageValidationPromise; // STORAGE-INIT-001: fail fast if stores are missing
+        await localOnlyInitPromise; // Ensure hydration state is ready in local-only mode
+        return executeMutation(
+          remote,
+          eventBus,
+          getTimestamp,
+          mutation,
+          resolvedStorage,
+          config.plugins || [],
+          schema,
+          schedulePush,
+          config.sync?.offlinability,
+          config.clientId,
+          debouncerMap,
+          config.searchProvider,
+          config.e2ee,
+          syncEngine?.withLocalWrite.bind(syncEngine),
+          syncEngine?.maxPushAgeMs,
+        );
+      });
     },
 
     /**

@@ -1315,7 +1315,7 @@ function createQuerySignal<T>(
   });
 
   const signal = {
-    subscribe(fn: (value: T) => void, batchStaleTimeMs = 0): () => void {
+    subscribe(fn: (value: T) => void, staleTimeMs = 0): () => void {
       subscribers.add(fn);
 
       // Lazy fetch on first subscribe
@@ -1327,8 +1327,8 @@ function createQuerySignal<T>(
         // A write arrived while no one subscribed: re-read once. Decided
         // before delivering, since the handler may subscribe others. Queues
         // behind a read already in flight, which may predate the write.
-        const returnNeedsRead = batchStaleTimeMs > 0 &&
-          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(batchStaleTimeMs);
+        const returnNeedsRead = staleTimeMs > 0 &&
+          (!inFlight || signal.hasReadInvalidation()) && !signal.isFresh(staleTimeMs);
         if (!disposed && (staleWhileIdle || returnNeedsRead)) {
           staleWhileIdle = false;
           fetchQuery(true, returnNeedsRead).catch(() => {});

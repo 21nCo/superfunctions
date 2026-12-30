@@ -112,7 +112,7 @@ export class LiveSignal<T> implements DatafnSignal<T> {
       }
     };
     const raw = this.raw as DatafnSignal<T> & Partial<BatchSignal<T>>;
-    const unsub = raw.forwardsStaleTime
+    const unsub = this.supportsStaleTime
       ? raw.subscribe(onValue, this.staleTimeMs ?? 0)
       : raw.subscribe(onValue);
     attaching = false;
