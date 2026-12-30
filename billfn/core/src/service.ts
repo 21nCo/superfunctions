@@ -8432,7 +8432,7 @@ async function applyUnlinkedWebhookEvent(
   }
   const event = {
     ...await withTrustedCheckoutReference(deps, row.provider, storedEvent, state),
-    trialCheckoutReference: storedEvent.checkoutReferenceId
+    trialCheckoutReference: storedEvent.trialCheckoutReference ?? storedEvent.checkoutReferenceId
   };
   const projection = await resolveProjectionContextForProviderState(deps, {
     provider: row.provider,
@@ -9042,6 +9042,7 @@ function serializeParsedWebhookEvent(event: {
   providerChargeId?: string;
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
+  trialCheckoutReference?: string;
   billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
@@ -9057,6 +9058,9 @@ function serializeParsedWebhookEvent(event: {
     providerChargeId: event.providerChargeId,
     checkoutReferenceId: event.checkoutReferenceId,
     ...(event.checkoutReferenceSource ? { checkoutReferenceSource: event.checkoutReferenceSource } : {}),
+    // A reference that was not trusted to link the event still tells the trial rule which checkout it refers to.
+    ...(event.trialCheckoutReference && event.trialCheckoutReference !== event.checkoutReferenceId
+      ? { trialCheckoutReference: event.trialCheckoutReference } : {}),
     billingState: event.billingState,
     ...(event.refund ? { refund: event.refund } : {}),
     raw: event.raw
@@ -9079,6 +9083,7 @@ function deserializeParsedWebhookEvent(value: unknown) {
     providerChargeId: readString(record, 'providerChargeId') ?? undefined,
     checkoutReferenceId: readString(record, 'checkoutReferenceId') ?? undefined,
     checkoutReferenceSource: readCheckoutReferenceSource(record.checkoutReferenceSource),
+    trialCheckoutReference: readString(record, 'trialCheckoutReference') ?? undefined,
     billingState: asRecord(record.billingState) as unknown as NonNullable<
       Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>
     > | undefined,

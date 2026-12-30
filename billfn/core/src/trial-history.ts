@@ -73,14 +73,17 @@ function hasDodoTrial(provider: BillingProviderName, reference: string | undefin
     typeof duration === 'number' && Number.isSafeInteger(duration) && duration > 0;
 }
 
+/** An optional history lookup for a checkout whose price has no catalog trial must not delay restoring access. */
+function offersNoTrial(deps: TrialDeps, checkout: BillFnCheckoutSession) {
+  const price = resolvePlan(deps.catalog, checkout.planKey)?.prices.find((candidate) =>
+    candidate.provider === checkout.provider && candidate.priceId === checkout.priceId
+  );
+  return Boolean(price) && !(typeof price?.trialDays === 'number' && price.trialDays > 0);
+}
+
 async function findTrialOffer(deps: TrialDeps, storage: TrialStorage, checkout: BillFnCheckoutSession, allowUnavailable = false) {
   const offer = await storage.findBillingEvent(deps.db, deps.namespace, `trial_offer_${checkout.checkoutSessionId}`).catch((error) => {
-    if (!allowUnavailable) throw error;
-    const price = resolvePlan(deps.catalog, checkout.planKey)?.prices.find((candidate) =>
-      candidate.provider === checkout.provider && candidate.priceId === checkout.priceId
-    );
-    // An optional history lookup for a price without a catalog trial must not delay restoring access.
-    if (!price || (typeof price.trialDays === 'number' && price.trialDays > 0)) throw error;
+    if (!allowUnavailable || !offersNoTrial(deps, checkout)) throw error;
     deps.metrics.track('subscription.trial_offer_unavailable', { provider: checkout.provider });
     return null;
   });
@@ -112,17 +115,24 @@ function reportedFamily(
 
 /**
  * The subscription a checkout belongs to. Before BillFn binds a checkout to a subscription without proof, it records
- * whose checkout it was, so that its own write never becomes the proof.
+ * whose checkout it was, so that its own write never becomes the proof. `undefined`: that record could not be read and
+ * no trial is at stake, so the checkout proves nothing.
  */
-async function checkoutOwner(deps: TrialDeps, storage: TrialStorage, checkout: BillFnCheckoutSession) {
-  const event = await storage.findBillingEvent(deps.db, deps.namespace, `trial_unproven_${checkout.checkoutSessionId}`);
+async function checkoutOwner(deps: TrialDeps, storage: TrialStorage, checkout: BillFnCheckoutSession, allowUnavailable: boolean) {
+  const event = await storage.findBillingEvent(deps.db, deps.namespace, `trial_unproven_${checkout.checkoutSessionId}`).catch((error) => {
+    if (!allowUnavailable || !offersNoTrial(deps, checkout)) throw error;
+    return undefined;
+  });
+  if (event === undefined) return undefined;
   if (event?.type !== TRIAL_UNPROVEN) return { reference: checkout.providerSubscriptionId, contested: false };
   const { providerSubscriptionId } = event.payload;
   return { reference: typeof providerSubscriptionId === 'string' ? providerSubscriptionId : undefined, contested: true };
 }
 
 /** The checkout that belongs to the row by a reference it holds, or held before the provider replaced it. */
-async function boundCheckout(deps: TrialDeps, storage: TrialStorage, subscription: BillFnSubscription) {
+async function boundCheckout(
+  deps: TrialDeps, storage: TrialStorage, subscription: BillFnSubscription, allowUnavailable: boolean
+) {
   const { provider, billingAccountId, providerCheckoutId, providerSubscriptionId, providerChargeId } = subscription;
   const replaced = await storage.replacedReferencesOf(deps, subscription);
   const bindings = {
@@ -146,7 +156,9 @@ async function boundCheckout(deps: TrialDeps, storage: TrialStorage, subscriptio
     for (const checkout of checkouts) {
       const value = checkout[field as keyof typeof bindings];
       if (checkout.billingAccountId !== billingAccountId || !value || !values.includes(value)) continue;
-      const { reference, contested } = await checkoutOwner(deps, storage, checkout);
+      const owner = await checkoutOwner(deps, storage, checkout, allowUnavailable);
+      if (!owner) continue;
+      const { reference, contested } = owner;
       if (reference ? reference === providerSubscriptionId || (!contested && replaced.includes(reference)) : !contested) return checkout;
     }
   }
@@ -184,11 +196,13 @@ async function findTrialCheckout(
   // Only the checkout reference led another subscription's state to this row. Neither the row nor the checkout is its own.
   if (checkout && providerSubscriptionId && state.providerSubscriptionId && providerSubscriptionId !== state.providerSubscriptionId &&
       (!state.providerChargeId || state.providerChargeId !== providerChargeId)) return { unproven: checkout };
-  const bound = await boundCheckout(deps, storage, subscription);
+  const bound = await boundCheckout(deps, storage, subscription, allowUnavailable);
   if (bound) return { checkout: bound };
   if (!checkout) return {};
   if (!sameAccount) return { unproven: checkout };
-  const { reference, contested } = await checkoutOwner(deps, storage, checkout);
+  const owner = await checkoutOwner(deps, storage, checkout, allowUnavailable);
+  if (!owner) return {};
+  const { reference, contested } = owner;
   if (reference || contested) {
     const own = reference && [providerSubscriptionId, state.providerSubscriptionId].includes(reference);
     return own ? { checkout } : { unproven: checkout };
@@ -245,11 +259,12 @@ async function storedTrialFamily(
   const state = { subscriptionStatus: status, checkoutStatus: 'succeeded', providerSubscriptionId, raw: metadata } as const;
   // The row's metadata merges older records, so a checkout session named there is not the provider's current word.
   const { checkout_session_id: _merged, ...raw } = metadata ?? {};
+  const optional = allowUnavailable && !dodoTrial && status !== 'trialing';
   const { checkout, unproven }: TrialCheckout = dodoTrial
     ? await findTrialCheckout(deps, storage, { subscription, state: { ...state, raw } })
-    : { checkout: await boundCheckout(deps, storage, subscription) };
+    : { checkout: await boundCheckout(deps, storage, subscription, optional) };
   if (unproven) return undefined;
-  const offer = checkout && await findTrialOffer(deps, storage, checkout, allowUnavailable && !dodoTrial && status !== 'trialing');
+  const offer = checkout && await findTrialOffer(deps, storage, checkout, optional);
   const family = offer?.family;
   if (status === 'trialing' && provider !== 'dodo') {
     // The stored selection belongs to this trialing state. Merged raw product fields
@@ -346,21 +361,23 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
   if (!confirmed && !binding) return;
   const dodoTrial = hasDodoTrial(provider, state.providerSubscriptionId, state.raw);
   const trialing = state.subscriptionStatus === 'trialing';
-  const { checkout, unproven } = await findTrialCheckout(deps, storage, observation, !dodoTrial && !trialing);
+  // Without a trial in the provider's own record, only a recorded offer can put one at stake.
+  const optional = !dodoTrial && !trialing;
+  const { checkout, unproven } = await findTrialCheckout(deps, storage, observation, optional);
   if (unproven && unproven.checkoutSessionId === binding?.checkoutSessionId) {
     await recordOnce(deps, storage, `trial_unproven_${unproven.checkoutSessionId}`, billingAccountId, TRIAL_UNPROVEN,
       { providerSubscriptionId: unproven.providerSubscriptionId });
   }
   if (!confirmed) return;
+  const referred = checkout ?? unproven;
+  const offer = referred && await findTrialOffer(deps, storage, referred, optional);
+  if (!offer && optional) return;
   const recorded = await readTrialOrigin(deps, storage, subscription);
   if (recorded !== undefined) {
     // An interrupted write may have stored the origin before the account-family event.
     await recordTrialFamily(deps, storage, subscription, recorded);
     return;
   }
-  const referred = checkout ?? unproven;
-  const offer = referred && await findTrialOffer(deps, storage, referred, !dodoTrial && !trialing);
-  if (!offer && !dodoTrial && !trialing) return;
   const plan = checkout && dodoTrial ? resolvePlan(deps.catalog, checkout.planKey) : undefined;
   const family = unproven ? undefined : offer?.family ?? plan?.family ?? plan?.planKey ?? reportedFamily(deps, storage, provider, state);
   if (family === undefined) {
