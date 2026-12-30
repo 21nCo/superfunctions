@@ -23,6 +23,7 @@ import {
   firstEndpoint,
   relationFkFieldForManyOne,
   getJoinStoreKey,
+  htreeLinkClosesCycle,
   linkedHtreeChildren,
   normalizeRelationPayload,
   resolveEndpointResource,
@@ -144,7 +145,8 @@ async function resolveAncestorInactive(
       const parentId = record[htreeFkField(relation)];
       if (typeof parentId !== "string" || parentId.length === 0) continue;
       const parent = await storage.getRecord(resolveEndpointResource(relation.from, parentId, schema) ?? resource, parentId);
-      if (isRecordEffectivelyInactive(parent)) return true;
+      if (isRecordEffectivelyInactive(parent) && !await htreeLinkClosesCycle(relation, record, (id) =>
+        storage.getRecord(resource, id))) return true;
     } else if (relation.type === "many-one") {
       const parentId = record[relationFkFieldForManyOne(relation)];
       if (typeof parentId !== "string" || parentId.length === 0) continue;
@@ -621,6 +623,13 @@ async function deleteRecordWithRelationPolicies(
   visited.add(visitKey);
   await applyRelationDeletePolicies(storage, schema, resource, id, visited);
   await storage.deleteRecord(resource, id);
+  // Rows without a path that are still linked to the deleted row no longer inherit from it.
+  for (const relation of schema.relations ?? []) {
+    if (relation.type !== "htree" || relation.inheritsInactive !== true || !endpointIncludes(relation.to, resource)) continue;
+    const rows = await storage.findRecords(resource, htreeFkField(relation), id);
+    await applyInactivePropagation(storage, schema,
+      linkedHtreeChildren(relation, rows, id).map((row) => ({ resource, id: row.id as string })));
+  }
 }
 
 async function updateHtreeDescendantPaths(

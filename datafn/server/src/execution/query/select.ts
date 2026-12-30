@@ -210,7 +210,7 @@ function htreeChildren(
       ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
       : candidatePath === prefix;
   });
-  const linked = selectLinkedHtreeRows({
+  const linked = relation.relation !== "children" ? new Map<Record<string, unknown>, string>() : selectLinkedHtreeRows({
     schema, relation, anchor: record, rows: allRecords, placed, deep, metadata,
     pathOf: (row) => htreePath(row, relation),
   });

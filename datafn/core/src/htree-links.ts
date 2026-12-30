@@ -1,7 +1,8 @@
 import { resolveCapabilities } from "./capabilities.js";
 import { endpointList } from "./relation-endpoints.js";
 import { relationFkFieldForHtree } from "./relation-fks.js";
-import type { DatafnRelationSchema, DatafnSchema } from "./types.js";
+import { resourceRequiresAncestorInactive } from "./system-fields.js";
+import type { DatafnRelationSchema, DatafnResourceSchema, DatafnSchema } from "./types.js";
 
 type Row = Record<string, unknown>;
 
@@ -19,23 +20,45 @@ function linkedHtreeParentId(relation: DatafnRelationSchema, row: Row): string |
   return typeof parentId === "string" && parentId && parentId !== row.id ? parentId : undefined;
 }
 
-/**
- * Rows linked directly to `parentId`, for writes that pass state down the tree.
- * A link that closes a cycle is left out, or its rows would keep each other inactive.
- */
+/** Rows linked directly to `parentId`, for writes that pass state down the tree. */
 export function linkedHtreeChildren(
   relation: DatafnRelationSchema,
   rows: readonly Row[],
   parentId: string,
 ): Row[] {
-  const children = rows.filter((row) => linkedHtreeParentId(relation, row) === parentId);
-  if (children.length === 0) return children;
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const above = new Set<unknown>();
-  for (let id: unknown = parentId; id && !above.has(id); id = byId.get(id)?.[relationFkFieldForHtree(relation)]) {
-    above.add(id);
+  return rows.filter((row) => linkedHtreeParentId(relation, row) === parentId);
+}
+
+/**
+ * Whether the link of a row without a stored path leads back to the row. Such a
+ * link passes no inactivity on, or its rows would keep each other inactive.
+ */
+export async function htreeLinkClosesCycle(
+  relation: DatafnRelationSchema,
+  row: Row,
+  load: (id: string) => Promise<Row | null | undefined>,
+): Promise<boolean> {
+  const field = relationFkFieldForHtree(relation);
+  const seen = new Set<string>();
+  let id: unknown = linkedHtreeParentId(relation, row);
+  while (typeof id === "string" && id && !seen.has(id)) {
+    if (id === row.id) return true;
+    seen.add(id);
+    id = (await load(id))?.[field];
   }
-  return children.filter((child) => !above.has(child.id));
+  return false;
+}
+
+/** Whether the resource's read policy lets a caller read every one of `names`. */
+function canReadFields(schema: DatafnSchema, resource: DatafnResourceSchema, names: string[]): boolean {
+  let readable = resource.permissions && (resource.permissions.read?.fields ?? []);
+  if (!readable && resource.defaultPermissions !== false) {
+    const defaults = schema.defaultPermissions;
+    const { read, write } = typeof defaults === "string" ? { read: defaults, write: defaults } : defaults ?? {};
+    if (read === "allResourceFields") readable = resource.fields.map((field) => field.name);
+    else if (write === "allResourceFields") readable = [];
+  }
+  return !readable || names.every((name) => readable.includes(name));
 }
 
 /**
@@ -51,14 +74,13 @@ export function selectLinkedHtreeRows(options: {
   placed: readonly Row[];
   pathOf: (row: Row) => string;
   deep: boolean;
-  metadata?: { includeArchived?: boolean; includeTrashed?: boolean };
+  metadata?: { includeArchived?: boolean; includeTrashed?: boolean; includeAncestorInactive?: boolean | null };
 }): Map<Row, string> {
   const { schema, relation, anchor, rows, placed, pathOf, deep, metadata } = options;
   const selected = new Map<Row, string>();
   const resource = schema.resources.find((entry) => entry.name === endpointList(relation.to)[0]);
   const treeFields = [relation.pathField || "parentPath", relationFkFieldForHtree(relation)];
-  if (!resource || (resource.permissions &&
-      !treeFields.every((field) => resource.permissions?.read?.fields?.includes(field)))) return selected;
+  if (!resource || !canReadFields(schema, resource, treeFields)) return selected;
 
   const byParent = new Map<string, Row[]>();
   for (const row of rows) {
@@ -72,15 +94,21 @@ export function selectLinkedHtreeRows(options: {
   const capabilities = resolveCapabilities(schema.capabilities, resource.capabilities);
   const hidesArchived = metadata?.includeArchived !== true && capabilities.includes("archivable");
   const hidesTrashed = metadata?.includeTrashed !== true && capabilities.includes("trash");
+  const hidesInherited = metadata?.includeAncestorInactive !== true &&
+    resourceRequiresAncestorInactive(schema.relations, resource.name);
+  // Older writes left the flag of linked rows unset, so the parent's own state counts too.
+  const closed = (row: Row) => hidesInherited && relation.inheritsInactive === true &&
+    (row.isArchived === true || row.trashedAt != null || row.isAncestorInactive === true);
   const seen = new Set([anchor.id, ...placed.map((row) => row.id)]);
-  const parents = (deep ? [anchor, ...placed] : [anchor]).map((row) => ({ id: String(row.id), path: pathOf(row) }));
+  const parents = (deep ? [anchor, ...placed] : [anchor]).filter((row) => !closed(row)).map((row) => ({ id: String(row.id), path: pathOf(row) }));
   for (const parent of parents) {
     const path = parent.path ? `${parent.path}-${parent.id}` : parent.id;
     for (const child of byParent.get(parent.id) ?? []) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
-      if (deep) parents.push({ id: String(child.id), path });
-      if ((hidesArchived && child.isArchived === true) || (hidesTrashed && child.trashedAt != null)) continue;
+      if (deep && !closed(child)) parents.push({ id: String(child.id), path });
+      if ((hidesArchived && child.isArchived === true) || (hidesTrashed && child.trashedAt != null) ||
+          (hidesInherited && child.isAncestorInactive === true)) continue;
       selected.set(child, path);
     }
   }

@@ -10,6 +10,7 @@ import {
   firstEndpoint,
   getJoinStoreKey,
   getRelationJoinTableName,
+  htreeLinkClosesCycle,
   linkedHtreeChildren,
   normalizeRelationPayload,
   RELATION_CAPABILITY_FIELD_DEFS,
@@ -198,7 +199,8 @@ export async function resolveAncestorInactive(
         parentId,
         namespace,
       );
-      if (isRecordEffectivelyInactive(parent)) return true;
+      if (isRecordEffectivelyInactive(parent) && !await htreeLinkClosesCycle(relation, record, (id) =>
+        findOneRecord(adapter, resource, id, namespace))) return true;
     } else if (relation.type === "many-one") {
       const parentId = record[relationFkFieldForManyOne(relation)];
       if (typeof parentId !== "string" || parentId.length === 0) continue;

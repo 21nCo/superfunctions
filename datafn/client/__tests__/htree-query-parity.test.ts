@@ -5,6 +5,7 @@ import { memoryAdapter } from "@superfunctions/db/adapters";
 import { seedFixture } from "../../server/__tests__/helpers/seed-fixture";
 import { MemoryStorageAdapter } from "../src/adapters/memoryStorage.js";
 import { createDatafnClient } from "../src/client.js";
+import { applyOptimisticMutationToStorage } from "../src/offline/mutate.js";
 
 const schema: DatafnSchema = {
   resources: [{
@@ -163,6 +164,45 @@ describe("public htree query parity", () => {
     await expectBoth("root", select, "active trashed", { includeTrashed: true });
   });
 
+  it("leaves out linked rows below an inactive parent whose flag was never passed on", async () => {
+    await start([
+      { id: "root", lineage: "" },
+      { id: "archived", lineage: "root", upperId: "root", isArchived: true },
+      { id: "below", upperId: "archived" },
+      { id: "deeper", upperId: "below" },
+    ]);
+    // `children.**` still shows a stored archived row on both sides, as before.
+    await expectBoth("root", "children.**", "archived");
+    await expectBoth("archived", "children.*", "");
+    await expectBoth("archived", "children.**", "below deeper", { includeAncestorInactive: true });
+  });
+
+  it("leaves out linked rows that inherit inactivity through another relation", async () => {
+    const other = { type: "many-one" as const, from: "objective", to: "objective", relation: "sponsor", fkField: "sponsorId", inheritsInactive: true };
+    await start([
+      { id: "root", lineage: "" },
+      { id: "active", upperId: "root" },
+      { id: "sponsored", upperId: "root", isAncestorInactive: true },
+    ], { ...schema, relations: [{ ...schema.relations![0], inheritsInactive: false }, other] });
+    await expectBoth("root", "children.*", "active");
+  });
+
+  it("does not follow links when the default permissions leave the parent field unreadable", async () => {
+    const [objective] = schema.resources;
+    await start([{ id: "root", lineage: "" }, { id: "linked", upperId: "root" }], {
+      ...schema,
+      defaultPermissions: "allResourceFields",
+      resources: [{ ...objective, fields: objective.fields.filter(({ name }) => name !== "upperId") }],
+    });
+    await expectBoth("root", "children.*", "");
+  });
+
+  it("does not follow links for an inverse relation named children", async () => {
+    await start([{ id: "root", lineage: "" }, { id: "linked", upperId: "root" }],
+      { ...schema, relations: [{ ...schema.relations![0], relation: "descendants", inverse: "children" }] });
+    expect(await fromServer("root", "children.*")).toBe("");
+  });
+
   it("archives and restores a linked branch through the public route", async () => {
     await start([
       { id: "root", lineage: "" },
@@ -246,4 +286,17 @@ describe("public htree query parity", () => {
     }
     expect(answers).toEqual(expected);
   });
+});
+
+it("refreshes linked rows after offline writes", async () => {
+  const storage = new MemoryStorageAdapter();
+  for (const row of [{ id: "root", lineage: "" }, { id: "child", upperId: "root" }, { id: "leaf", upperId: "child" }]) {
+    await storage.upsertRecord("objective", { label: row.id, isAncestorInactive: false, ...row });
+  }
+  for (const [operation, inactive] of [["archive", true], ["unarchive", false], ["archive", true], ["delete", false]] as const) {
+    await applyOptimisticMutationToStorage(storage, schema, { resource: "objective", version: 1, operation, id: "root" }, 1);
+    for (const id of ["child", "leaf"]) {
+      expect((await storage.getRecord("objective", id))?.isAncestorInactive, `${operation} ${id}`).toBe(inactive);
+    }
+  }
 });

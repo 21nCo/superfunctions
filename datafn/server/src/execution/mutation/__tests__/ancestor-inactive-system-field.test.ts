@@ -248,6 +248,15 @@ describe("isAncestorInactive as a system field (server)", () => {
       }
     });
 
+    it("clears inherited flags when a later merge closes a cycle", async () => {
+      await seed({ id: "goal:a", parentPath: null }, { id: "goal:b", parentId: "goal:a" });
+      await mutate("mutation", "archive", "goal:a");
+      expect((await get("goals", "goal:b")).isAncestorInactive).toBe(true);
+      await mutate("mutation", "merge", "goal:a", { record: { parentId: "goal:b" } });
+      await mutate("mutation", "unarchive", "goal:a");
+      for (const id of ["goal:a", "goal:b"]) expect((await get("goals", id)).isAncestorInactive, id).toBe(false);
+    });
+
     it("keeps the earlier flag of a row with a stored path and a link to another row", async () => {
       await seed(
         { id: "goal:root", parentPath: "" },
