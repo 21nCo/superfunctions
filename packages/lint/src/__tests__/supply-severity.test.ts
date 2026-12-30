@@ -282,6 +282,17 @@ it.each([
   expect(await missing()).toEqual([]);
 });
 
+it.each(['.pnp.cjs', '.pnp.js'])('treats unresolved installations as informational with a %s loader', async loader => {
+  await write({
+    'package.json': { dependencies: { authfn: '*', '@mcpfn/core': '*' } },
+    'superfunctions.config.json': { libraries: ['src/server.ts'], lint: { adopt: ['mcpfn'] } },
+    'src/server.ts': "import { authfn } from 'authfn'; authfn({});",
+    [loader]: 'throw new Error("Lint must not execute the loader");',
+  });
+  const missing = (await lint()).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+  expect(missing.map(({ match, severity }) => [match, severity]).sort()).toEqual([['authfn', 'info'], ['mcpfn', 'info']]);
+});
+
 it.each([{}, { 'apps/web/server/package.yaml': 'name: config-only-server' }])(
   'resolves an initializer alias through a config outside the workspace member set (%j)', async extra => {
     await write({

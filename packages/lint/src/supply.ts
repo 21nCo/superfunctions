@@ -281,6 +281,9 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     }
   }
 
+  // A Plug'n'Play installation can resolve packages without node_modules.
+  const hasPnpLoader = (await Promise.all(['.pnp.cjs', '.pnp.js']
+    .map(name => regularProjectFile(join(project.cwd, name), physicalRoot)))).some(Boolean);
   for (const { cwd, configPath, adoption } of project.scopes) {
     const file = manifestAt(cwd);
     for (const [fn, { sources }] of Object.entries(adoption)) {
@@ -291,8 +294,10 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const missingExplicit = sources.includes('lint.adopt') && ![...installedByScope].some(([directory, functions]) =>
         functions.has(fn) && (contains(directory, cwd) || contains(cwd, directory)));
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
-        findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn, severity: 'error',
-          message: `Install a dependency for ${fn} or remove its adoption declaration.` });
+        findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn,
+          severity: hasPnpLoader ? 'info' : 'error',
+          message: hasPnpLoader ? `Verify that Yarn Plug'n'Play can resolve a dependency for ${fn}.`
+            : `Install a dependency for ${fn} or remove its adoption declaration.` });
       }
     }
   }
