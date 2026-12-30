@@ -27,6 +27,27 @@ it("stops a known run machine omitted from the list", async () => {
   expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
 });
 
+it("retries the ownership check and stops the machine after a transient detail failure", async () => {
+  vi.useFakeTimers();
+  try {
+    let failDetail = false;
+    const { adapter, calls, connection } = setup(async ({ method, url }, next) => {
+      if (!failDetail || method !== "GET" || !url.pathname.endsWith(machineId)) return next();
+      failDetail = false;
+      return failure(503, "host_unavailable");
+    });
+    const live = guardLiveInstabox(adapter, run, connection);
+    await live.adapter.create(request);
+    failDetail = true;
+    const result = live.cleanup().catch(error => error);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(calls.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+    expect(await result).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("stops an owned machine first seen in the final list and checks it by ID", async () => {
   const { adapter, calls, connection } = setup();
   await adapter.create({ ...request, metadata: { runfnLive: run } });

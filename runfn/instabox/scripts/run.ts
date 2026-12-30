@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { RunFnError, runfn, type AdapterCreateOptions, type Machine } from "@runfn/core";
 import { instabox, type InstaboxOptions } from "../src/index.js";
 import { connect, getMachine, MACHINE_ID, readJson, record, unknownResult, type Api } from "../src/http.js";
-import { guardLiveInstabox } from "../src/__tests__/live-guard.js";
+import { guardLiveInstabox, type TrackedCreate } from "../src/__tests__/live-guard.js";
 
 export const MINUTE = 60_000;
 export const MAX_STARTS = 4;
@@ -47,10 +47,11 @@ async function listRun(api: Api, run: string, signal = AbortSignal.timeout(READB
   }
 }
 
-async function createComparison(api: Api, input: AdapterCreateOptions, secretName: string, remember: (id: string) => void,
+async function createComparison(api: Api, input: AdapterCreateOptions, secretName: string, remember: (create: TrackedCreate) => void,
   callerSignal?: AbortSignal) {
   const limit = AbortSignal.timeout(MINUTE);
   const signal = callerSignal ? AbortSignal.any([callerSignal, limit]) : limit;
+  const requestedAt = Date.now();
   const response = await api.request("/v1/machines", {
     method: "POST",
     signal,
@@ -71,21 +72,31 @@ async function createComparison(api: Api, input: AdapterCreateOptions, secretNam
     throw unknownResult();
   }
   const { id: operationId, machineId } = operation;
-  if (typeof operationId !== "string" || !/^op_[a-zA-Z0-9_-]+$/.test(operationId) || !validId(machineId)) throw unknownResult();
-  remember(machineId);
-  while (operation.state === "running" || operation.state === "queued") {
-    signal.throwIfAborted();
-    operation = record(await readJson(await api.request("/v1/operations/" + operationId + "?wait=2s", { signal })));
-    if (operation.id !== operationId || operation.machineId !== machineId) throw unknownResult();
+  if (typeof operationId !== "string" || !/^op_[a-zA-Z0-9_-]+$/.test(operationId) || !validId(machineId) ||
+      api.containsKey(machineId) || api.containsKey(operationId)) throw unknownResult();
+
+  async function wait(signal: AbortSignal) {
+    while (operation.state === "running" || operation.state === "queued") {
+      signal.throwIfAborted();
+      const next = record(await readJson(await api.request("/v1/operations/" + operationId + "?wait=2s", { signal })));
+      if (next.id !== operationId || next.machineId !== machineId) throw unknownResult();
+      signal.throwIfAborted();
+      operation = next;
+    }
+    if (operation.state !== "succeeded" && operation.state !== "failed") throw unknownResult();
+    return operation;
   }
-  if (operation.state === "failed") throw api.failure(operation.error);
-  if (operation.state !== "succeeded") throw unknownResult();
+
+  const create: TrackedCreate = { id: machineId, requestedAt, wait };
+  remember(create);
+  if ((await wait(signal)).state === "failed") throw api.failure(operation.error);
   const machine = await getMachine(api, machineId, signal);
   const expiresAt = Date.parse(String(machine?.deleteAt));
   const createdAt = Date.parse(String(machine?.createdAt));
   if (!machine || machine.state !== "running" || machine.vault !== true ||
       !Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > createdAt + 61_000 ||
       record(machine.metadata).runfnLive !== input.metadata?.runfnLive) throw unknownResult();
+  create.deleteAt = expiresAt;
   return { id: machineId, expiresAt, metadata: { runfnLive: String(input.metadata?.runfnLive) } };
 }
 
@@ -93,17 +104,32 @@ export function openSession(connection: Connection, run: string, comparison?: En
   const api = connect(connection);
   const real = instabox(connection);
   const list = (signal?: AbortSignal) => listRun(api, run, signal);
+  let tracked: TrackedCreate | undefined;
   const guard: ReturnType<typeof guardLiveInstabox> = guardLiveInstabox({
     ...real,
     get secrets() { return real.secrets; },
     list: () => list(),
     create: comparison === undefined ? real.create : (input, signal) =>
-      createComparison(api, input, comparison.name, id => guard.rememberMachine(id), signal),
+      createComparison(api, input, comparison.name, create => {
+        tracked = create;
+        guard.trackCreate(create);
+      }, signal),
   }, run, connection, TEMPLATE);
   return {
     guard,
     list,
     detail: (id: string, signal: AbortSignal) => getMachine(api, id, signal),
+    cleanupFailure() {
+      const message = "Machine cleanup could not be confirmed.";
+      if (!tracked) return new LiveFailure(message);
+      let schedule = "Provider reported no automatic deletion deadline.";
+      if (tracked.deleteAt === undefined) {
+        schedule = "Requested deletion 60 seconds after creation (request-time estimate " + new Date(tracked.requestedAt + MINUTE).toISOString() + ").";
+      } else if (tracked.deleteAt !== null) {
+        schedule = "Scheduled automatic deletion: " + new Date(tracked.deleteAt).toISOString() + ".";
+      }
+      return new LiveFailure(message + " Comparison machine " + tracked.id + ". " + schedule);
+    },
   };
 }
 
@@ -201,7 +227,7 @@ export async function runPoints(points: readonly Point[], { open, signal: caller
       })]);
     } finally {
       signal.removeEventListener("abort", cancel);
-      await clean().catch(() => { throw new LiveFailure("Machine cleanup could not be confirmed."); });
+      await clean().catch(() => { throw session.cleanupFailure(); });
       busy = false;
     }
   }
@@ -212,7 +238,7 @@ export async function runPoints(points: readonly Point[], { open, signal: caller
       await point({ signal, log, use });
     }
     signal.throwIfAborted();
-    for (const session of sessions) await session.guard.cleanup();
+    for (const session of sessions) await session.guard.cleanup().catch(() => { throw session.cleanupFailure(); });
     signal.throwIfAborted();
     log("All run machines confirmed gone.");
   } finally {

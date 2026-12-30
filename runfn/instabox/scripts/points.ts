@@ -193,12 +193,12 @@ const PROBE = `
   name=$1 wanted=$2 seen=0 matched=0
   if [[ -v "$name" ]]; then
     seen=1
-    [[ \${!name} != "$wanted" ]] || matched=1
+    if [[ "$3" == vault && \${!name} == "$wanted" ]]; then matched=1; fi
   fi
   path="$HOME/$name"
   if [[ -f "$path" ]]; then
     seen=1
-    [[ "$(head -c 128 -- "$path")" != "$wanted" ]] || matched=1
+    if [[ "$3" == vault && "$(head -c 128 -- "$path")" == "$wanted" ]]; then matched=1; fi
   fi
   if [[ "$3" == secret ]]; then
     path=/run/instabox/secrets/env

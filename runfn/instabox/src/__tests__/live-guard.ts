@@ -4,6 +4,13 @@ import { connect, getMachine, record } from "../http.js";
 export const MAX_LIFE_MS = 240_000;
 const READBACK_MS = 10_000;
 
+export type TrackedCreate = {
+  id: string;
+  wait: (signal: AbortSignal) => Promise<unknown>;
+  requestedAt: number;
+  deleteAt?: number | null;
+};
+
 export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: Parameters<typeof connect>[0], template?: string) {
   const api = connect(connection);
   const label = { runfnLive: run };
@@ -12,6 +19,7 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
   let knownBeforeCreate = new Set<string>();
   let activeKey: string | undefined;
   let activeId: string | undefined;
+  let trackedCreate: TrackedCreate | undefined;
   let uncertain: string | undefined;
   let queue = Promise.resolve();
   let closing = false;
@@ -38,22 +46,30 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     uncertain = undefined;
   }
 
-  async function stop(id: string, foreign?: Set<string>) {
-    const current = await details(id);
+  async function stop(id: string, foreign?: Set<string>, signal?: AbortSignal) {
+    const current = await details(id, signal);
     if (current && record(current.metadata).runfnLive !== run) {
       foreign?.add(id);
       if (knownIds.has(id)) throw new RunFnError("STOP_FAILED");
-      return;
+      return false;
+    }
+    if (current && trackedCreate?.id === id) {
+      const deleteAt = Date.parse(String(current.deleteAt));
+      if (current.deleteAt === null || Number.isFinite(deleteAt)) {
+        trackedCreate.deleteAt = current.deleteAt === null ? null : deleteAt;
+      }
     }
     if (current && current.state !== "deleted") {
+      signal?.throwIfAborted();
       await real.stop(id);
-      const remaining = await details(id);
+      const remaining = await details(id, signal);
       if (remaining && remaining.state !== "deleted") throw new RunFnError("STOP_FAILED");
     }
     clearActive(id);
+    return true;
   }
 
-  async function verifyGone(ids: Set<string>) {
+  async function stopAndVerify(ids: Set<string>, foreign: Set<string>) {
     if (ids.size === 0) return true;
     const pending = new Set(ids);
     const controller = new AbortController();
@@ -67,11 +83,9 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
     async function readBack() {
       while (pending.size && !controller.signal.aborted) {
         await Promise.allSettled([...pending].map(async id => {
-          const current = await details(id, controller.signal);
-          if (!current || current.state === "deleted") {
-            pending.delete(id);
-            clearActive(id);
-          }
+          // An acknowledged create can still make the machine visible after an empty read.
+          if (trackedCreate?.id === id) await trackedCreate.wait(controller.signal);
+          if (await stop(id, foreign, controller.signal)) pending.delete(id);
         }));
         if (pending.size && !controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 250));
       }
@@ -111,13 +125,17 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
         throw error;
       }
     }),
-    stop: (id) => serial(() => stop(id)),
+    stop: (id) => serial(async () => { await stop(id); }),
   };
   Object.defineProperty(adapter, "secrets", { enumerable: false });
   return {
     adapter,
     owned,
     rememberMachine: (id: string) => { knownIds.add(id); },
+    trackCreate(create: TrackedCreate) {
+      trackedCreate = create;
+      knownIds.add(create.id);
+    },
     refusal: () => refused,
     async cleanup({ immediate = false, watchForLateStart = false } = {}) {
       closing = true;
@@ -133,7 +151,10 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
       async function readOwned() {
         try {
           const listed = await owned();
-          for (const { id } of listed) {
+          for (const { id, expiresAt } of listed) {
+            if (trackedCreate?.id === id && trackedCreate.deleteAt === undefined && Number.isFinite(expiresAt)) {
+              trackedCreate.deleteAt = expiresAt;
+            }
             observed.add(id);
             ids.add(id);
           }
@@ -152,17 +173,12 @@ export function guardLiveInstabox(real: RunFnAdapter, run: string, connection: P
         await new Promise(resolve => setTimeout(resolve, 250));
       } while (Date.now() < observeUntil);
 
-      async function stopAndVerify(targets: Set<string>) {
-        await Promise.allSettled([...targets].map(id => stop(id, foreign)));
-        return verifyGone(targets);
-      }
-
       const first = new Set(ids);
-      let gone = await stopAndVerify(first);
+      let gone = await stopAndVerify(first, foreign);
       let remaining = await readOwned();
       const late = new Set([...ids].filter(id => !first.has(id)));
       if (late.size) {
-        gone = await stopAndVerify(late) && gone;
+        gone = await stopAndVerify(late, foreign) && gone;
         remaining = await readOwned();
       }
       if (remaining.length || !gone) failures.push(new RunFnError("STOP_FAILED"));

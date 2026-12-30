@@ -3,8 +3,9 @@ import { spawn, spawnSync, type fork } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { apiKey, errorBody, exit, failure, frame, machineId, sse } from "../src/__tests__/fixture.js";
+import { apiKey, createId, errorBody, exit, failure, frame, machineId, operation, sse } from "../src/__tests__/fixture.js";
 import { callerChild, confirmLeaseGone, credentials, killedCaller, stoppedCommand } from "./points.js";
 import { MAX_STARTS, MINUTE, openSession, runPoints, type Point, type PointSession } from "./run.js";
 
@@ -29,8 +30,16 @@ const secret = { name: "RUNFN_TEST_SECRET", value: "test-secret" };
 type Guest = (argv: string[]) => Response;
 const bashTests = it.skipIf(process.platform !== "linux");
 
-function fixture({ problem, guest }: { problem?: "refuse" | "open create" | "ignore stop"; guest?: Guest } = {}) {
+type Comparison = "settles" | "stays queued" | "cannot delete";
+
+function fixture({ problem, guest, comparison }: {
+  problem?: "refuse" | "open create" | "ignore stop";
+  guest?: Guest;
+  comparison?: Comparison;
+} = {}) {
   let box: { metadata: Record<string, string>; vault: boolean; createdAt: number; deleteAt: number } | undefined;
+  let queued: { metadata: Record<string, string>; acceptedAt: number } | undefined;
+  let operationReads = 0;
   let marked = false;
   let complete: ReadableStreamDefaultController<Uint8Array> | undefined;
   const starts: Record<string, unknown>[] = [];
@@ -54,6 +63,10 @@ function fixture({ problem, guest }: { problem?: "refuse" | "open create" | "ign
       const body = JSON.parse(String(init?.body));
       starts.push(body);
       if (problem === "refuse") return failure(429, "no_capacity");
+      if (comparison && body.vault) {
+        queued = { metadata: body.metadata, acceptedAt: Date.now() };
+        return Response.json(operation("create", "queued"), { status: 202 });
+      }
       place(body.metadata, body.vault, body.deleteAfterSeconds * 1_000);
       if (problem === "open create") return new Promise<Response>((_, reject) => {
         const signal = init!.signal!;
@@ -61,6 +74,14 @@ function fixture({ problem, guest }: { problem?: "refuse" | "open create" | "ign
         else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
       return Response.json({ id: "op_test_create", machineId, type: "create", state: "succeeded" }, { status: 202 });
+    }
+    if (path === "/v1/operations/" + createId && queued) {
+      await delay(++operationReads === 1 ? MINUTE : 250, undefined, { signal: init?.signal ?? undefined });
+      if (comparison === "stays queued" || Date.now() < queued.acceptedAt + 1_000) {
+        return Response.json(operation("create", "running"));
+      }
+      if (!box) place(queued.metadata, true, MINUTE);
+      return Response.json(operation("create", "succeeded"));
     }
     const detail = box && {
       ...box, id: machineId, state: "running", createdAt: new Date(box.createdAt).toISOString(),
@@ -70,6 +91,7 @@ function fixture({ problem, guest }: { problem?: "refuse" | "open create" | "ign
     if (path === "/v1/machines/" + machineId) {
       if (!detail) return failure(404, "not_found");
       if (method === "DELETE") {
+        if (comparison === "cannot delete") return failure(503, "host_unavailable");
         deleted.push(machineId);
         box = undefined;
         if (marked && complete) {
@@ -169,9 +191,38 @@ it.each(["time limit", "interrupt"])("starts cleanup while a create is open at %
   }
 });
 
+it.each(["settles", "stays queued", "cannot delete"] as const)("handles an interrupted comparison create that %s", async comparison => {
+  vi.useFakeTimers();
+  try {
+    const acceptedAt = Date.now();
+    const provider = fixture({ comparison });
+    const controller = new AbortController();
+    const point: Point = ({ use }) => use(async session => { await session.start(MINUTE); }, secret);
+    const result = runPoints([point], { ...provider.options, signal: controller.signal }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(new Error("test interruption"));
+    await vi.advanceTimersByTimeAsync(12_000);
+    const outcome = await result;
+    expect(provider.starts).toHaveLength(1);
+    if (comparison === "settles") {
+      expect(outcome).toMatchObject({ message: "test interruption" });
+      expect(provider.deleted).toEqual([machineId]);
+      expect(provider.expiry()).toBe(0);
+    } else {
+      const deadline = comparison === "cannot delete" ? provider.expiry() : acceptedAt + MINUTE;
+      expect(outcome).toMatchObject({ message: expect.stringContaining("cleanup could not be confirmed") });
+      expect(outcome.message).toContain(machineId);
+      expect(outcome.message).toContain(new Date(deadline).toISOString());
+      expect(provider.deleted).toEqual([]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // The macOS system Bash 3.2 lacks the guest's Bash features. Linux runs the real commands.
-bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unreadable folder", "grep failure"] as const)(
-  "compares Vault and Secret delivery in Bash when %s", async outcome => {
+bashTests.for(["verified", "missing secret", "environment only", "leak", "unreadable file", "unreadable folder", "grep failure"] as const)(
+  "compares Vault and Secret delivery in Bash when %s", async (outcome, { skip }) => {
     const inconclusive = ["unreadable file", "unreadable folder", "grep failure"].includes(outcome);
     const dir = mkdtempSync(join(tmpdir(), "runfn-probe-"));
     try {
@@ -181,7 +232,7 @@ bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unread
         const [program, , script, ...args] = argv;
         const comparison = provider.starts.at(-1)?.vault === true;
         const env = { HOME: dir, PATH: dir + ":/usr/bin:/bin",
-          ...(comparison && { [vault.name]: vault.value, ...(inconclusive && { [secret.name]: secret.value }) }) };
+          ...(comparison && { [vault.name]: vault.value, ...((inconclusive || outcome === "environment only") && { [secret.name]: secret.value }) }) };
         const result = spawnSync(program, ["-c", script.replaceAll("/run/instabox/secrets/env", path), ...args],
           { env, encoding: "utf8", timeout: 5_000 });
         if (result.error) throw result.error;
@@ -192,6 +243,12 @@ bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unread
       if (outcome === "leak") writeFileSync(path, secret.name + "=" + secret.value + "\n");
       if (outcome === "unreadable file") writeFileSync(path, "", { mode: 0 });
       if (outcome === "unreadable folder") chmodSync(folder, 0);
+      if (outcome === "unreadable file" || outcome === "unreadable folder") {
+        const target = outcome === "unreadable file" ? path : folder;
+        const access = spawnSync("bash", ["-c", '[[ -r "$1" && ( -f "$1" || -x "$1" ) ]]', "test", target], { timeout: 5_000 });
+        if (access.error) throw access.error;
+        skip(access.status === 0, "Bash can access mode 000 as this runner user.");
+      }
       if (outcome === "grep failure") {
         writeFileSync(path, "");
         writeFileSync(join(dir, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o700 });
@@ -199,7 +256,7 @@ bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unread
       const point: Point = runner => credentials(vault, secret)({
         ...runner,
         use: (perform, comparison) => {
-          if (comparison && !inconclusive && outcome !== "missing secret") writeFileSync(path, "export " + secret.name + "='" + secret.value + "'\n");
+          if (comparison && !inconclusive && outcome !== "missing secret" && outcome !== "environment only") writeFileSync(path, "export " + secret.name + "='" + secret.value + "'\n");
           return runner.use(perform, comparison);
         },
       });
@@ -209,7 +266,7 @@ bashTests.each(["verified", "missing secret", "leak", "unreadable file", "unread
         expect(provider.starts).toMatchObject([{ vault: false }, { vault: true, envSecrets: [secret.name] }]);
         expect(provider.log).toHaveBeenCalledWith("Secret: passed");
       } else {
-        const message = outcome === "leak" ? "received a synthetic entry" : outcome === "missing secret" ? "not proven" : "probe failed";
+        const message = outcome === "leak" ? "received a synthetic entry" : inconclusive ? "probe failed" : "not proven";
         await expect(result).rejects.toThrow(message);
         expect(provider.log).not.toHaveBeenCalledWith("Secret: passed");
       }
