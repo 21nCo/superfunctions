@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
 import { satisfies, type LintProject } from './pack.js';
@@ -71,8 +71,27 @@ async function regularProjectFile(file: string, root: string): Promise<boolean> 
   return path !== undefined && contains(root, path) && (await stat(path).catch(() => undefined))?.isFile() === true;
 }
 
+async function hasPnpLoader(cwd: string): Promise<boolean> {
+  for (let directory = cwd; ; directory = dirname(directory)) {
+    if (await regularProjectFile(join(directory, '.pnp.cjs'), directory) ||
+        await regularProjectFile(join(directory, '.pnp.js'), directory)) return true;
+    if (dirname(directory) === directory) return false;
+  }
+}
+
 function exactVersion(value: unknown): string | undefined {
   return typeof value === 'string' && VERSION.test(value) ? value.replace(/^v/, '').split('+', 1)[0] : undefined;
+}
+
+/** Use exact declarations as evidence where a workspace has no resolved version. */
+function installedWithPins(installed: VersionFiles, declared: VersionFiles): VersionFiles {
+  const installedFiles = new Set([...installed.values()].flatMap(files => [...files]));
+  const result = new Map(installed);
+  for (const [version, files] of declared) {
+    const unresolved = [...files].filter(file => !installedFiles.has(file));
+    if (unresolved.length) result.set(version, new Set([...(result.get(version) ?? []), ...unresolved]));
+  }
+  return result;
 }
 
 function incompatible(version: string, range: string): boolean {
@@ -212,7 +231,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
           match: `${section}: ${name}@${spec}`, message: `Use an npm release for ${name} instead of ${spec}.` });
       }
 
-      const declaredVersion = 'range' in source ? exactVersion(source.range) : undefined;
+      const declaredVersion = 'range' in source ? exactVersion(source.range.replace(/^=\s*/, '')) : undefined;
       recordVersion(target, fn, file, 'declared', declaredVersion);
       recordVersion(target, fn, file, 'installed', exactVersion(installed?.manifest.version));
     }
@@ -282,8 +301,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   }
 
   // A Plug'n'Play installation can resolve packages without node_modules.
-  const hasPnpLoader = (await Promise.all(['.pnp.cjs', '.pnp.js']
-    .map(name => regularProjectFile(join(project.cwd, name), physicalRoot)))).some(Boolean);
+  const pnp = await hasPnpLoader(physicalRoot);
   for (const { cwd, configPath, adoption } of project.scopes) {
     const file = manifestAt(cwd);
     for (const [fn, { sources }] of Object.entries(adoption)) {
@@ -295,8 +313,8 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
         functions.has(fn) && (contains(directory, cwd) || contains(cwd, directory)));
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
         findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn,
-          severity: hasPnpLoader ? 'info' : 'error',
-          message: hasPnpLoader ? `Verify that Yarn Plug'n'Play can resolve a dependency for ${fn}.`
+          severity: pnp ? 'info' : 'error',
+          message: pnp ? `Verify that Yarn Plug'n'Play can resolve a dependency for ${fn}.`
             : `Install a dependency for ${fn} or remove its adoption declaration.` });
       }
     }
@@ -306,10 +324,11 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     // A stale installation of a single declared version is a different
     // problem from a repository using two versions of the same package.
     const severityAt = async (file: string) => policy.forFile(file)(mixedRule, fn, 'error') ?? 'error';
-    const contributors = await Promise.all([strongestMismatch(declared, severityAt), strongestMismatch(installed, severityAt)]);
+    const resolved = installedWithPins(installed, declared);
+    const contributors = await Promise.all([strongestMismatch(declared, severityAt), strongestMismatch(resolved, severityAt)]);
     const match = contributors.filter(candidate => candidate !== undefined).sort((a, b) => order(b.severity, a.severity))[0];
     if (!match) continue;
-    const mixed = new Set([...(declared.size > 1 ? declared.keys() : []), ...(installed.size > 1 ? installed.keys() : [])]);
+    const mixed = new Set([...(declared.size > 1 ? declared.keys() : []), ...(resolved.size > 1 ? resolved.keys() : [])]);
     const list = [...mixed].sort().join(', ');
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });

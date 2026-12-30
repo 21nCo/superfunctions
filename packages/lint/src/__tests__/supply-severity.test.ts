@@ -216,6 +216,22 @@ it('finds distinct installed workspace copies even when the declared ranges are 
   expect(findings).toEqual([expect.objectContaining({ fn: 'mcpfn', match: '@mcpfn/core: 0.0.5, 0.0.7' })]);
 });
 
+it.each([
+  ['=0.0.5', '^0.0.7', '0.0.7', true],
+  ['=0.0.5', '0.0.7', undefined, true],
+  ['=0.0.5', '*', undefined, false],
+])('compares workspace pins %s and %s with available resolved evidence', async (one, two, installed, mixed) => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'apps/one/package.json': { dependencies: { '@mcpfn/core': one } },
+    'apps/two/package.json': { dependencies: { '@mcpfn/core': two } },
+    ...(installed && { 'apps/two/node_modules/@mcpfn/core/package.json': { version: installed } }),
+    ...(!mixed && { 'apps/one/node_modules/@mcpfn/core/package.json': { version: '0.0.7' } }),
+  });
+  const findings = (await lint()).filter(({ rule }) => rule === 'superfunctions/mixed-versions');
+  expect(findings.map(({ match }) => match)).toEqual(mixed ? ['@mcpfn/core: 0.0.5, 0.0.7'] : []);
+});
+
 it('keeps a mixed-version error when an earlier contributor declines the function', async () => {
   await write({
     'package.json': { workspaces: ['apps/*'] },
@@ -282,16 +298,18 @@ it.each([
   expect(await missing()).toEqual([]);
 });
 
-it.each(['.pnp.cjs', '.pnp.js'])('treats unresolved installations as informational with a %s loader', async loader => {
-  await write({
-    'package.json': { dependencies: { authfn: '*', '@mcpfn/core': '*' } },
-    'superfunctions.config.json': { libraries: ['src/server.ts'], lint: { adopt: ['mcpfn'] } },
-    'src/server.ts': "import { authfn } from 'authfn'; authfn({});",
-    [loader]: 'throw new Error("Lint must not execute the loader");',
+it.each([['.pnp.cjs', ''], ['.pnp.js', ''], ['.pnp.cjs', 'apps/web/']])(
+  'treats unresolved installations as informational with a %s loader from %j', async (loader, member) => {
+    await write({
+      [member + 'package.json']: { dependencies: { authfn: '*', '@mcpfn/core': '*' } },
+      [member + 'superfunctions.config.json']: { libraries: ['src/server.ts'], lint: { adopt: ['mcpfn'] } },
+      [member + 'src/server.ts']: "import { authfn } from 'authfn'; authfn({});",
+      [loader]: 'throw new Error("Lint must not execute the loader");',
+    });
+    const project = await loadProject({ cwd: join(cwd, member) });
+    const missing = (await runLint({ project })).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
+    expect(missing.map(({ match, severity }) => [match, severity]).sort()).toEqual([['authfn', 'info'], ['mcpfn', 'info']]);
   });
-  const missing = (await lint()).filter(({ rule }) => rule === 'superfunctions/declared-not-installed');
-  expect(missing.map(({ match, severity }) => [match, severity]).sort()).toEqual([['authfn', 'info'], ['mcpfn', 'info']]);
-});
 
 it.each([{}, { 'apps/web/server/package.yaml': 'name: config-only-server' }])(
   'resolves an initializer alias through a config outside the workspace member set (%j)', async extra => {
@@ -463,6 +481,50 @@ it('honors a real JSX expression comment in lexer-only mode', () => {
     `{oldCall()}\n{/* sfs-lint-disable-next-line ${rule} -- SFNS-101 */}\n{oldCall()}\n</div>;`;
   const result = readDirectives(readFile('index.tsx', source, {}));
   expect([...result.disabled]).toEqual([[5, new Set([rule])]]);
+});
+
+it.each([
+  ['line', '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101'],
+  ['block', '/* sfs-lint-disable-next-line authfn/old-call -- SFNS-101 */'],
+])('honors a %s comment between JSX attributes in lexer-only mode', (_kind, comment) => {
+  const file = readFile('index.tsx', ['const view = <Button', comment, 'onClick={() => oldCall()}', '/>;'].join('\n'));
+  expect(readDirectives(file).disabled).toEqual(new Map([[3, new Set(['authfn/old-call'])]]));
+});
+
+it('scans lexer-only TSX generic arrows in proportion to the file length', () => {
+  function scans(count: number) {
+    const functions = 'function f() { const g = <T extends object>(x: T) => x; return <span />; }\n'.repeat(count);
+    const file = readFile('index.tsx', functions + '// sfs-lint-disable-next-line authfn/old-call -- SFNS-101\noldCall();');
+    const exec = vi.spyOn(RegExp.prototype, 'exec');
+    try {
+      const result = readDirectives(file);
+      return { result, count: exec.mock.calls.length };
+    } finally {
+      exec.mockRestore();
+    }
+  }
+  const small = scans(4);
+  const large = scans(16);
+  expect(large.result.disabled.get(18)?.has('authfn/old-call')).toBe(true);
+  expect(large.count).toBeLessThan(small.count * 5);
+});
+
+it('keeps real TypeScript directives after JSX text and ignores quoted attributes', async () => {
+  const rule = 'authfn/old-call';
+  const disable = 'sfs-lint-disable-next-line ' + rule + ' -- SFNS-101';
+  await write({ 'src/index.tsx': [
+    'const view = <div>', '<code>/api/*</code>', '{/* ' + disable + ' */}', '{oldCall()}',
+    '<Item title="', '// ' + disable, '" value={oldCall()} />', '</div>;',
+  ].join('\n') });
+  expect((await lint(pack('authfn'))).map(({ line, severity }) => [line, severity])).toEqual([[4, 'off'], [7, 'info']]);
+});
+
+it.each([
+  ['index.tsx', ['const view = <List<string>>', '// %s', '{oldCall()}', '</List>;']],
+  ['index.vue', ['<div title="<!-- %s -->">', '<script>oldCall()</script>', '</div>']],
+])('ignores directive-shaped literal text in %s', (path, lines) => {
+  const source = lines.join('\n').replace('%s', 'sfs-lint-disable-next-line authfn/old-call -- SFNS-101');
+  expect(readDirectives(readFile(path, source)).disabled.size).toBe(0);
 });
 
 it('formats zero severity counts for clean classified runs and preserves the generic empty output', async () => {

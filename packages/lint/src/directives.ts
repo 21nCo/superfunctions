@@ -1,26 +1,33 @@
 import type { SourceModule } from '@superfunctions/project/source';
-import type { Node } from 'typescript';
+import type { JsxOpeningLikeElement, Node } from 'typescript';
 import type { LintFile } from './facets.js';
-import { lex, type Range } from './lexer.js';
+import { blank, lex, type Range } from './lexer.js';
 
 const DISABLE = /^sfs-lint-disable-next-line(?=\s|$)/;
 const WITH_ISSUE = /^\s+(\S+)\s+--\s+[A-Z][A-Z0-9]+-\d+$/;
 
-function jsxText(source: string, typescript: SourceModule): Range[] {
+function jsxLiteralRanges(source: string, typescript: SourceModule): Range[] {
   const ranges: Range[] = [];
   const pending: Node[] = [typescript.parseSourceFile('script.tsx', source)];
   while (pending.length) {
     const node = pending.pop()!;
     if ('containsOnlyTriviaWhiteSpaces' in node) ranges.push([node.pos, node.end]);
+    if ('attributes' in node) {
+      for (const attribute of (node as JsxOpeningLikeElement).attributes?.properties ?? []) {
+        const value = 'initializer' in attribute ? attribute.initializer : undefined;
+        if (!value || !('text' in value)) continue;
+        const start = value.getStart() + 1;
+        if (start < value.end - 1) ranges.push([start, value.end - 1]);
+      }
+    }
     node.forEachChild(child => { pending.push(child); });
   }
   return ranges;
 }
 
-function scriptDirectives(source: string, comments: Range[], typescript?: SourceModule): Range[] {
+function scriptDirectives(source: string, typescript?: SourceModule): Range[] {
   if (typescript) try {
-    const ranges = jsxText(source, typescript);
-    return comments.filter(([from]) => !ranges.some(([begin, end]) => from >= begin && from < end));
+    source = blank(source, jsxLiteralRanges(source, typescript));
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
   }
@@ -33,7 +40,7 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
   let line = 1;
   let start = 0;
   if (!source.includes('sfs-lint-disable-next-line')) return { disabled, invalid };
-  if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) comments = scriptDirectives(source, comments, typescript);
+  if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) comments = scriptDirectives(source, typescript);
   for (const [from, to] of comments) {
     const raw = source.slice(from, to);
     const length = raw.startsWith('<!--') ? 4 : raw.startsWith('//') || raw.startsWith('/*') ? 2 : 0;
