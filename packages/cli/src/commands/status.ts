@@ -2,7 +2,7 @@
  * Status command - show current schema versions and migration status
  */
 
-import { loadConfig } from '../utils/config.js';
+import { loadSchemaConfig } from '../utils/config.js';
 import { detectInstalledLibraries } from '../utils/libraries.js';
 import { createAdapterFromConfig } from '../utils/adapter-helper.js';
 import { diffSchemas } from '../utils/schema-diff.js';
@@ -13,7 +13,7 @@ export async function showStatus(configPath: string): Promise<void> {
   console.log('📊 Superfunctions Schema Status\n');
 
   // Load config
-  const config = await loadConfig(configPath);
+  const config = await loadSchemaConfig(configPath);
   if (!config) {
     console.log('❌ No config found. Create one with: superfunctions init');
     process.exitCode = 1;

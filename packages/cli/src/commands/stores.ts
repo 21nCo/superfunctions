@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from '../utils/config.js';
+import { loadSchemaConfig } from '../utils/config.js';
 import type {
   ProvisionableStoreAdapter,
   RuntimeStores,
@@ -25,7 +25,7 @@ export async function generateStoreProvisioning(
 ): Promise<void> {
   console.log('🔨 Generating runtime store provisioning artifacts...\n');
 
-  const config = await loadConfig(options.config);
+  const config = await loadSchemaConfig(options.config);
   if (!config) {
     console.log('❌ No config found. Create one with: superfunctions init');
     process.exitCode = 1;

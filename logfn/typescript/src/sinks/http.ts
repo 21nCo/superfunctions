@@ -266,8 +266,10 @@ function ref(timer: Timer): void {
 
 const encoder = new TextEncoder();
 
-// Browsers reject keepalive requests whose body is over 64 KiB.
+// Browsers reject a keepalive request when the bodies of all open ones come to
+// over 64 KiB, so every sink on the page shares this limit.
 const KEEPALIVE_MAX_BYTES = 60_000;
+let keepaliveBytes = 0;
 
 // Pause after a failed delivery of stored events, which are kept and retried.
 const STORED_RETRY_MS = 30_000;
@@ -469,10 +471,13 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
         reject(new Error(`timed out after ${timeoutMs}ms`));
       }, timeoutMs);
     });
-    // Checked in UTF-8 bytes: a body of multibyte text is longer than its
-    // string length, and an oversized keepalive request always fails.
-    const keepalive =
-      typeof window !== "undefined" && encoder.encode(body).length <= KEEPALIVE_MAX_BYTES;
+    // Counted in UTF-8 bytes: a body of multibyte text is longer than its
+    // string length, and a keepalive request over the limit always fails.
+    const size = typeof window === "undefined" ? Infinity : encoder.encode(body).length;
+    const keepalive = size <= KEEPALIVE_MAX_BYTES - keepaliveBytes;
+    // Taken before fetch is called, which may itself log to another sink.
+    const reserved = keepalive ? size : 0;
+    keepaliveBytes += reserved;
 
     // Every response is released, also one that arrives after the timeout (a
     // fetch that ignores the abort signal). The async wrapper turns a fetch
@@ -494,6 +499,11 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     } finally {
       callingFetch = false;
     }
+    // A fetch that never settles keeps its bytes: later bodies may go without keepalive.
+    const settled = () => {
+      keepaliveBytes -= reserved;
+    };
+    request.then(settled, settled);
     request.then(release, () => {});
 
     try {

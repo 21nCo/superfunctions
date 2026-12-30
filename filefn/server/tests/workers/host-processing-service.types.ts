@@ -9,7 +9,7 @@ type UploadConfig = Parameters<typeof createUploadSessionService>[0];
 
 export function acceptsHostProcessingServices(config: Omit<UploadConfig, 'processingService'>, host: ProcessingService) {
   createUploadSessionService({ ...config, processingService: { triggerProcessing: host.triggerProcessing } });
-  // Every method published in 0.9.0, which alone make a whole service.
+  // Hosts can supply a complete processing service with these methods alone.
   createUploadSessionService({
     ...config,
     processingService: {
@@ -32,7 +32,7 @@ export function acceptsHostProcessingServices(config: Omit<UploadConfig, 'proces
   });
 }
 
-/** The file and version records of 0.9.0, spelled out so a field added since is refused here. */
+/** The file and version fields a host could supply before generation marks were added. */
 interface PublishedFile {
   fileId: string;
   currentVersionId: string;

@@ -410,8 +410,9 @@ Posts `{"events": [...]}` to `url` in batches.
 - Background timers are unref'd so they do not keep a Node process alive;
   while a caller awaits `flush()` or `close()` the retry backoff and request
   timeout do, so the awaited batch is sent or dropped before exit. In
-  browsers the request uses `keepalive` when the body is at most 60,000 bytes
-  of UTF-8.
+  browsers the request uses `keepalive` when the body fits in 60,000 bytes of
+  UTF-8, a limit shared by all open `keepalive` requests of the page's HTTP
+  sinks; otherwise it is sent without `keepalive`.
 - `fetch` can be supplied; by default `globalThis.fetch` is used per request.
   An instrumented `fetch`, `onDrop` or `onError` may log to the same sink or
   call its `flush()`/`close()`: those calls join the running delivery and

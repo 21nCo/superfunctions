@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.50
+
+- Anchor horizontal scrollbar thumbs to the resolved viewport direction.
+
+## 0.0.49
+
+- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
+- Honor the environment locale for selection typeahead and filtering when the component has no locale.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
+- Space with Control, Alt or Meta leaves the selection and typed prefix intact in Select and Listbox. Ctrl+Space alone toggles the focused option in a multi-select Listbox.
+
 ## 0.0.48
 
 - Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.

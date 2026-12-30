@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.49
+
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
 ## 0.0.47
 
 - Update dependency pins for the arrow-key focus fixes in @uifn/core.
