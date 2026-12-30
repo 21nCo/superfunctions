@@ -1,9 +1,35 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { RunFnError } from "@runfn/core";
 import { expect, it, vi } from "vitest";
 import { E2BResponseError } from "../src/sdk.js";
 import { guardLiveE2B, LIFE, LIVE_LABEL } from "../src/__tests__/live-guard.js";
-import { MINUTE, setup } from "../src/__tests__/fixture.js";
+import { apiKey, MINUTE, setup } from "../src/__tests__/fixture.js";
+import { callerChild } from "./killed-caller.js";
 import { livePoints } from "./points.js";
-import { MAX_STARTS, PAUSE_LIFE, runPoints, type Point } from "./run.js";
+import { LiveFailure, MAX_STARTS, PAUSE_LIFE, runPoints, type Point } from "./run.js";
+
+vi.mock("node:child_process", { spy: true });
+vi.mock("node:timers/promises", () => ({
+  setTimeout(ms: number, value: unknown, options?: { signal?: AbortSignal }) {
+    return new Promise((resolve, reject) => {
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal!.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve(value);
+      }, ms);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  },
+}));
 
 const request = (maxLifeMs: number) => ({ idempotencyKey: "test-operation", maxLifeMs, leaseMs: LIFE });
 
@@ -35,6 +61,43 @@ function runner(provider: ReturnType<typeof setup>, signal = new AbortController
   return { open: () => provider, plan: "pro" as const, signal, log: vi.fn() };
 }
 
+function point(name: string) {
+  return livePoints(apiKey, "test-entry", "test-key-file").filter(candidate => candidate.name === name);
+}
+
+it.each([false, true])("runs the real key point with machine lost after NOT_FOUND: %s", async lost => {
+  const provider = setup();
+  const originalRun = provider.state.run;
+  provider.state.run = async (command, options) => {
+    if (command.includes("echo output")) {
+      await options.onStdout?.("output\n");
+      await options.onStderr?.("error\n");
+      return { exitCode: 23 };
+    }
+    if (command === "exec -- 'env' '-0'") {
+      await options.onStdout?.("HOME=/home/test-guest\0");
+      return { exitCode: 0 };
+    }
+    if (command.includes("cp -P --reflink=auto")) {
+      if (lost) for (const box of provider.boxes.values()) box.endAt = Date.now();
+      return { exitCode: 74 };
+    }
+    return originalRun(command, options);
+  };
+  const options = runner(provider);
+  const result = runPoints(point("key"), options);
+  const verdict = "key: No key found in stdout, stderr, the returned error or the guest environment.";
+  if (lost) {
+    await expect(result).rejects.toMatchObject({ code: expect.stringMatching(/^(NOT_FOUND|MACHINE_LOST)$/) });
+    expect(options.log).not.toHaveBeenCalledWith(verdict);
+  } else {
+    await result;
+    expect(options.log).toHaveBeenCalledWith(verdict);
+    expect(provider.calls.some(({ method, args }) => method === "run" && args[0] === "exec -- 'true'")).toBe(true);
+  }
+  expect(provider.boxes.size).toBe(0);
+});
+
 it.each([1_500, Infinity])("gates the second start on read-back after %s ms of list staleness", async staleMs => {
   vi.useFakeTimers();
   try {
@@ -44,15 +107,15 @@ it.each([1_500, Infinity])("gates the second start on read-back after %s ms of l
     provider.snapshots.push(otherSnapshot);
     let firstList: unknown;
     let firstStoppedAt: number | undefined;
-    provider.state.intercept = ({ method }, next) => {
-      if (method === "kill" && firstStoppedAt === undefined) firstStoppedAt = Date.now();
+    provider.state.intercept = ({ method, args }, next) => {
+      if (method === "kill" && firstStoppedAt === undefined) {
+        firstStoppedAt = Date.now();
+        const box = provider.boxes.get(String(args[0]))!;
+        firstList = [{ sandboxId: box.id, metadata: box.metadata }];
+      }
       const value = next();
       if (method !== "list" || provider.count("create") !== 1) return value;
-      if (firstStoppedAt === undefined) {
-        firstList = value;
-        return value;
-      }
-      return Date.now() - firstStoppedAt < staleMs ? firstList : value;
+      return firstStoppedAt !== undefined && Date.now() - firstStoppedAt < staleMs ? firstList : value;
     };
     const result = runPoints([example("first"), example("second")], runner(provider)).catch(error => error);
     await vi.advanceTimersByTimeAsync(1_250);
@@ -83,13 +146,17 @@ it("stops at eight allocations across separate guard instances", async () => {
   expect(provider.boxes.size).toBe(0);
 });
 
-it("never submits a second create after a definite refusal", async () => {
+it("never submits a second create or exposes provider details after a definite refusal", async () => {
   const provider = setup({ intercept({ method }, next) {
-    if (method === "create") throw new E2BResponseError(402);
+    if (method === "create") throw new E2BResponseError(402, 1_000, "test-provider-detail");
     return next();
   } });
-  await expect(runPoints([example("first"), example("second")], runner(provider)))
-    .rejects.toMatchObject({ code: "PROVIDER_BUSY" });
+  const options = runner(provider);
+  const error = await runPoints([example("first"), example("second")], options).catch(error => error);
+  expect(error).toEqual(new RunFnError("PROVIDER_BUSY"));
+  expect(error).not.toHaveProperty("providerCode");
+  expect(error).not.toHaveProperty("retryAfterMs");
+  expect(options.log.mock.calls.flat().join("\n")).not.toContain("test-provider-detail");
   expect(provider.count("create")).toBe(1);
   expect(provider.count("listSnapshots")).toBe(1);
 });
@@ -104,7 +171,7 @@ it("cleans up the child allocation when interrupted before it sends its ID", asy
       async execute({ run, runChild }) {
         await runChild(async () => {
           setTimeout(() => provider.add("base", { [LIVE_LABEL]: run }, MINUTE), 500);
-          controller.abort(new Error("test interruption"));
+          controller.abort(new LiveFailure("Interrupted by SIGINT."));
           controller.signal.throwIfAborted();
         });
         return "done";
@@ -112,7 +179,7 @@ it("cleans up the child allocation when interrupted before it sends its ID", asy
     };
     const result = runPoints([child, example("second")], runner(provider, controller.signal)).catch(error => error);
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(result).resolves.toMatchObject({ message: "test interruption" });
+    await expect(result).resolves.toMatchObject({ message: "Interrupted by SIGINT." });
     expect(provider.boxes.size).toBe(0);
     expect(provider.count("kill")).toBe(1);
     expect(provider.count("create")).toBe(0);
@@ -121,17 +188,145 @@ it("cleans up the child allocation when interrupted before it sends its ID", asy
   }
 });
 
-it.each(["hobby", "pro", "refused"] as const)("cleans up the real pause point on plan outcome %s", async outcome => {
+it("names the unresolved run after an empty nine-second allocation watch", async () => {
+  vi.useFakeTimers();
+  try {
+    const provider = setup({ intercept({ method }, next) {
+      if (method === "create") throw new TypeError("test connection lost before allocation was acknowledged");
+      return next();
+    } });
+    const options = runner(provider);
+    const result = runPoints([example("first"), example("second")], options).catch(error => error);
+    await vi.advanceTimersByTimeAsync(8_750);
+    expect(options.log.mock.calls.flat().join("\n")).not.toContain("cleanup");
+    await vi.advanceTimersByTimeAsync(250);
+    const run = options.log.mock.calls[0][0].split(" ").at(-1);
+    expect(await result).toMatchObject({ message: expect.stringContaining(`cleanup unconfirmed for run ${run}`) });
+    expect(provider.count("create")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["hobby", "pro", "pause-refused", "resume-refused"] as const)("runs the real pause point on outcome %s", async outcome => {
   const provider = setup({ intercept({ method }, next) {
-    if (method === "pause" && outcome === "refused") throw new E2BResponseError(403, undefined, "test-plan-restricted");
+    if (method === "pause" && outcome === "pause-refused") throw new E2BResponseError(403, undefined, "test-plan-restricted");
+    if (method === "connect" && outcome === "resume-refused") throw new E2BResponseError(401);
     return next();
   } });
   const options = { ...runner(provider), plan: outcome === "hobby" ? "hobby" as const : "pro" as const };
-  const pause = livePoints("test-api-key", "test-entry", "test-key-file").filter(point => point.needsPro);
-  await runPoints(pause, options);
+  const result = runPoints(point("pause"), options);
+  if (outcome.endsWith("-refused")) {
+    await expect(result).rejects.toMatchObject({ code: "AUTH_FAILED" });
+    expect(options.log).toHaveBeenCalledWith(expect.stringContaining("Check the E2B plan and key permissions"));
+    expect(options.log).not.toHaveBeenCalledWith(expect.stringContaining("skipped"));
+    const refusal = outcome === "pause-refused" ? "pause" : "connect";
+    const calls = provider.calls.map(call => call.method);
+    expect(calls.indexOf("kill")).toBeGreaterThan(calls.indexOf(refusal));
+    expect(calls.indexOf("kill")).toBeLessThan(calls.lastIndexOf("list"));
+    expect(calls.slice(calls.indexOf(refusal), calls.indexOf("kill"))).not.toContain("list");
+  } else {
+    await result;
+    const line = outcome === "hobby" ? "pause: skipped" : "pause: One machine paused and resumed";
+    expect(options.log).toHaveBeenCalledWith(expect.stringContaining(line));
+  }
   expect(provider.count("create")).toBe(outcome === "hobby" ? 0 : 1);
-  expect(provider.count("connect")).toBe(outcome === "pro" ? 1 : 0);
+  expect(provider.count("connect")).toBe(outcome === "pro" || outcome === "resume-refused" ? 1 : 0);
   expect(provider.count("kill")).toBe(outcome === "hobby" ? 0 : 1);
   expect(provider.boxes.size).toBe(0);
-  if (outcome === "refused") expect(options.log).toHaveBeenCalledWith(expect.stringContaining("account refused"));
+});
+
+it.each([false, true])("runs the real renewals point with early disappearance: %s", async early => {
+  vi.useFakeTimers();
+  try {
+    const provider = setup();
+    const options = runner(provider);
+    if (early) setTimeout(() => provider.boxes.clear(), 2 * MINUTE - 6_000);
+    const result = runPoints(point("renewals"), options).catch(error => error);
+    await vi.advanceTimersByTimeAsync(2 * MINUTE + 10_000);
+    if (early) {
+      expect(await result).toMatchObject({ message: expect.stringContaining("not confirmed running shortly before") });
+      expect(options.log).not.toHaveBeenCalledWith(expect.stringContaining("First confirmed absent"));
+    } else {
+      expect(await result).toBeUndefined();
+      expect(options.log).toHaveBeenCalledWith(expect.stringMatching(
+        /^renewals: \d+ lease extensions confirmed\. First confirmed absent at .* before the hard end\.$/));
+    }
+    expect(provider.count("setTimeout")).toBeGreaterThan(1);
+    expect(provider.count("kill")).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("runs both sides of the real killed-caller point with a fake process boundary", async () => {
+  vi.useFakeTimers();
+  const provider = setup();
+  const options = runner(provider);
+  let finishGuest!: () => void;
+  provider.state.run = async (command, { onStdout }) => {
+    expect(command).toContain("exec sleep 120");
+    const commandEnd = new Promise<void>(resolve => { finishGuest = resolve; });
+    await onStdout?.("runfn-command-running\n");
+    await commandEnd;
+    return { exitCode: 137 };
+  };
+  let childRun: Promise<void> | undefined;
+  const fakeFork = vi.mocked(fork).mockImplementation((_, args) => {
+    const events = new EventEmitter();
+    const kill = vi.fn((signal: NodeJS.Signals) => {
+      expect(signal).toBe("SIGKILL");
+      finishGuest();
+      queueMicrotask(() => events.emit("exit", null, signal));
+      return true;
+    });
+    queueMicrotask(() => {
+      childRun = callerChild(apiKey, (args as string[])[1], {
+        open: () => ({
+          sdk: provider.sdk,
+          adapter: {
+            ...provider.adapter,
+            get secrets() { return provider.adapter.secrets; },
+            // The tested parent owns cleanup. The fake process stops sending
+            // lease updates when it reports the SIGKILL exit.
+            async renew(id) { return provider.boxes.get(id)!.endAt; },
+          },
+        }),
+        send: message => events.emit("message", message),
+      }).catch(error => { events.emit("error", error); });
+    });
+    return Object.assign(events, { kill }) as unknown as ChildProcess;
+  });
+  try {
+    const result = runPoints(point("killed-caller"), options).catch(error => error);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(await result).toBeUndefined();
+    await childRun;
+    expect(options.log).toHaveBeenCalledWith(expect.stringMatching(
+      /^killed-caller: SIGKILL landed during a command\. First confirmed absent at .* before the hard end\.$/));
+    expect(provider.count("create")).toBe(1);
+    expect(provider.count("setTimeout")).toBe(0);
+    expect(provider.count("kill")).toBe(0);
+  } finally {
+    fakeFork.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("runs the real transfer point with binary data carried by the fake SDK", async () => {
+  let archive: ArrayBuffer | undefined;
+  const provider = setup({ async intercept({ method, args }, next) {
+    if (method === "write") {
+      archive = await new Response(args[1] as ReadableStream<Uint8Array>).arrayBuffer();
+      return { path: args[0] };
+    }
+    if (method === "read") return new Response(archive).body;
+    return next();
+  } });
+  const options = runner(provider);
+  await runPoints(point("transfer"), options);
+  expect(archive?.byteLength).toBeGreaterThan(50 * 1024 * 1024);
+  expect(provider.count("write")).toBe(1);
+  expect(provider.count("read")).toBe(1);
+  expect(options.log).toHaveBeenCalledWith("transfer: 50 MiB round trip matched by path, length and SHA-256.");
 });

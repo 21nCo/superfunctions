@@ -46,7 +46,7 @@ export interface PointContext {
   readonly adapter: Pick<RunFnAdapter, "renew" | "pause" | "resume">;
   readonly ownedMachines: () => Promise<Set<string>>;
   start(leaseMs: number): ReturnType<RunFnAdapter["create"]>;
-  runChild(task: (remember: (id: string) => void) => Promise<void>): Promise<void>;
+  runChild<T>(task: (remember: (id: string) => void) => Promise<T>): Promise<T>;
   attach(id: string): Promise<Machine>;
 }
 
@@ -126,14 +126,17 @@ export async function runPoints(points: readonly Point[], { plan, signal, log, o
           },
           async runChild(task) {
             reserve();
-            await task(remember);
+            return task(remember);
           },
           attach: id => client.machines.attach({ id, provider: "e2b" }),
         });
         pointSignal.throwIfAborted();
       } catch (error) {
         const reason = pointSignal.aborted ? pointSignal.reason : error;
-        log(`${point.name}: ${diagnostic(reason)}`);
+        const hint = point.needsPro && reason instanceof RunFnError && reason.code === "AUTH_FAILED"
+          ? ". Check the E2B plan and key permissions."
+          : "";
+        log(`${point.name}: ${diagnostic(reason)}${hint}`);
         throw reason;
       } finally {
         pointEnd.abort();
@@ -143,14 +146,17 @@ export async function runPoints(points: readonly Point[], { plan, signal, log, o
           log(`${point.name}: cleanup confirmed (0 machines, 0 snapshots).`);
         } catch {
           const ids = guard.pendingMachines().filter(id => /^[a-z0-9-]+$/i.test(id));
-          const openIds = ids.length ? ids.join(", ") : "unknown (check the run label above)";
-          throw new LiveFailure(`${point.name}: cleanup unconfirmed. Open machine IDs: ${openIds}.`);
+          const openIds = ids.length ? ids.join(", ") : "unknown";
+          throw new LiveFailure(`${point.name}: cleanup unconfirmed for run ${run}. Open machine IDs: ${openIds}.`);
         }
       }
       log(`${point.name}: ${result}`);
     }
     signal.throwIfAborted();
     log(`Final read-back across ${confirmed} run labels: 0 machines, 0 snapshots.`);
+  } catch (error) {
+    if (error instanceof RunFnError) throw new RunFnError(error.code);
+    throw new LiveFailure(diagnostic(error));
   } finally {
     const minutes = (performance.now() - began) / MINUTE;
     const budget = reservedMs / 1000 * BASE_DOLLARS_PER_SECOND;

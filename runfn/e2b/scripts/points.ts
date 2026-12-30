@@ -29,8 +29,8 @@ export function livePoints(apiKey: string, entry: string, keyFile: string): Poin
       name: "killed-caller",
       maxLifeMs: CALLER_LIFE,
       async execute(context) {
-        await killedCaller(context, entry, keyFile);
-        return "SIGKILL landed during a command. The machine expired on its 30-second lease.";
+        const observation = await killedCaller(context, entry, keyFile);
+        return `SIGKILL landed during a command. ${observation}`;
       },
     },
     {
@@ -51,8 +51,8 @@ export function livePoints(apiKey: string, entry: string, keyFile: string): Poin
         if (extensions < 2 || lease < machine.expiresAt - 10_000) {
           throw new LiveFailure("The lease was not steadily extended to the two-minute hard end.");
         }
-        await expectGone(context, machine.id, machine.expiresAt);
-        return `${extensions} lease extensions confirmed. The machine expired at its two-minute hard end.`;
+        const observation = await expectGone(context, machine.id, lease, machine.expiresAt);
+        return `${extensions} lease extensions confirmed. ${observation}`;
       },
     },
     {
@@ -108,11 +108,15 @@ export function livePoints(apiKey: string, entry: string, keyFile: string): Poin
             await (await machine.files.read(`missing-${context.run}`)).cancel();
           } catch (error) {
             scan(inspect(error, { showHidden: true, customInspect: false, getters: false }));
-            if (!(error instanceof RunFnError) || error.code !== "TRANSFER_FAILED") throw error;
+            if (!(error instanceof RunFnError) || error.code !== "NOT_FOUND") throw error;
             failed = true;
           }
           if (!failed) throw new LiveFailure("The missing-file probe unexpectedly succeeded.");
-          return "No key found in stdout, stderr, the provider error or the guest environment.";
+          const alive = await machine.exec(["true"], options);
+          scan(alive.stdout);
+          scan(alive.stderr);
+          if (alive.exitCode !== 0) throw new LiveFailure("The machine did not answer after the missing-file probe.");
+          return "No key found in stdout, stderr, the returned error or the guest environment.";
         } catch (error) {
           scan(inspect(error, { showHidden: true, customInspect: false, getters: false }));
           throw error;
@@ -126,18 +130,10 @@ export function livePoints(apiKey: string, entry: string, keyFile: string): Poin
       async execute(context) {
         const machine = await context.start(5 * MINUTE);
         context.signal.throwIfAborted();
-        let paused, resumed;
-        try {
-          paused = await context.adapter.pause!(machine.id, machine.expiresAt);
-          context.signal.throwIfAborted();
-          resumed = await context.adapter.resume!(machine.id, machine.expiresAt);
-          context.signal.throwIfAborted();
-        } catch (error) {
-          if (error instanceof RunFnError && error.code === "AUTH_FAILED") {
-            return "Skipped. The account refused pause or resume. This check requires E2B Pro or Enterprise.";
-          }
-          throw error;
-        }
+        const paused = await context.adapter.pause!(machine.id, machine.expiresAt);
+        context.signal.throwIfAborted();
+        const resumed = await context.adapter.resume!(machine.id, machine.expiresAt);
+        context.signal.throwIfAborted();
         if (paused.id !== machine.id || resumed.id !== machine.id || paused.state !== "paused" ||
             resumed.state !== "running" || machine.expiresAt !== paused.expiresAt || machine.expiresAt !== resumed.expiresAt) {
           throw new LiveFailure("Pause and resume did not retain the machine ID and hard deadline.");

@@ -144,6 +144,9 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
       }
       const ids = new Set(createdIds);
       for (const id of ids) pendingMachines.add(id);
+      if (verifyRun) {
+        for (const id of ids) await record(() => stopOnce(id));
+      }
       await record(async () => {
         for (const id of await ownedMachines()) {
           ids.add(id);
@@ -203,6 +206,7 @@ export function guardLiveE2B(real: RunFnAdapter, sdk: E2BSandbox, run: string, m
           clearTimeout(timer);
         });
         if (!empty) throw new RunFnError("STOP_FAILED");
+        if (watchForLateStart && !ids.size) throw new RunFnError("RESULT_UNKNOWN");
       });
       for (const name of names) await record(async () => {
         if ((await snapshotIds(name)).size) throw new RunFnError("RESULT_UNKNOWN");

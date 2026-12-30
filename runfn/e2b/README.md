@@ -91,7 +91,7 @@ The default command runs the checks below in order, with a clear skip for pause 
 | Check for the key in output, errors and the guest environment | `--only key` | One sandbox, usually a few seconds |
 | Pause and resume | `--only pause --plan pro` | One sandbox, five-minute lease, 70-minute hard end. Stopped after verification. |
 
-Expect five starts on Pro or four on Hobby, with one sandbox at a time and roughly 3–6 minutes of wall time. The script refuses more than eight starts, stops on provider failure, and checks each run label for zero machines and zero snapshots before continuing. A refused pause permission skips that last point after cleanup. Ctrl-C and SIGTERM run the same cleanup. The account must already have the necessary plan and a spending-limited key.
+Expect five starts on Pro or four on Hobby, with one sandbox at a time and roughly 3–6 minutes of wall time. The script refuses more than eight starts, stops on provider failure, and checks each run label for zero machines and zero snapshots before continuing. A refused pause or resume fails the run after cleanup. Ctrl-C and SIGTERM run the same cleanup. The account must already have the necessary plan and a spending-limited key.
 
 At the published base template rate of $0.00003025 per second, typical compute is around one cent. Reserving the entire hard lifetime of all five sandboxes gives a conservative estimate of under $0.15, excluding the existing plan subscription. The script reports elapsed time and its estimate for the points actually started. [E2B pricing](https://e2b.dev/pricing)
 
