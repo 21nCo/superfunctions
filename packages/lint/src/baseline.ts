@@ -9,6 +9,7 @@ import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
 import { scanLint, type LintOptions } from './run.js';
 import { contains, createPolicy } from './severity.js';
+import { SUPPLY_RULES } from './supply.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
 
@@ -184,15 +185,19 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const scan = await scanLint(options, registry, changed?.files);
   const { counts, inconclusive } = countFindings(scan);
   const missing = new Map<string, Promise<boolean>>();
-  async function canDecrease({ file, rule, dependency }: BaselineEntry) {
+  async function canDecrease({ file, rule, dependency, fingerprint }: BaselineEntry) {
     const absolute = resolve(cwd, file);
     if (rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE) {
       const unavailable = inconclusive.get(file);
+      const unidentified = scan.unidentifiedDependencies.get(file);
       // Older baselines cannot associate an opaque fingerprint with a dependency.
-      if (rule === VERSION_LAG_RULE && unavailable && (!dependency || unavailable.has(dependency))) return false;
+      const incomplete = dependency ? unavailable?.has(dependency) || unidentified?.has(dependency)
+        : Boolean(unavailable || unidentified);
+      if (rule === VERSION_LAG_RULE && incomplete) return false;
       const settings = policy.versionLagForFile(absolute, dependency ?? '');
       return !settings.ignored && (settings.configured || registry !== undefined);
     }
+    if (rule === SUPPLY_RULES.declaredNotInstalled && scan.partialInstalls.has(fingerprint)) return false;
     if (scan.projectRules.has(rule)) return true;
     if (!scan.sourceRules.has(rule)) return false;
     if (scan.scannedSources.has(file)) return true;

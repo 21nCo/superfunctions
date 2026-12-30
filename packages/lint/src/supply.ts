@@ -4,7 +4,7 @@ import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
 import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
-import { contains, type createPolicy } from './severity.js';
+import { contains, relativePath, type createPolicy } from './severity.js';
 
 const PACKAGE = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;
 const VERSION = /^v?(\d+\.\d+\.\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/;
@@ -181,6 +181,9 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
   const versionCandidates: VersionLagCandidate[] = [];
+  const unidentifiedDependencies = new Map<string, Set<string>>();
+  const pathScopedInstalls: { file: string; fn: string }[] = [];
+  let completeVersionInventory = true;
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -262,9 +265,19 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const installed = await lookup(cwd, name);
       const target = source.kind === 'alias' ? source.packageName : name;
       if (installed) visit(installed, target, cwd);
+      // A missing manifest can hide nested versions even for a non-function package.
+      else completeVersionInventory = false;
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
-      if (!fn) continue;
+      if (!fn) {
+        if (!installed) {
+          const path = relativePath(project.cwd, file);
+          const unidentified = unidentifiedDependencies.get(path) ?? new Set<string>();
+          unidentified.add(target);
+          unidentifiedDependencies.set(path, unidentified);
+        }
+        continue;
+      }
       const declarations = packagesByFunction.get(fn) ?? new Set<ProjectDependency>();
       declarations.add(dependency);
       packagesByFunction.set(fn, declarations);
@@ -277,6 +290,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
 
       const declaredVersion = 'range' in source ? exactVersion(source.range.replace(/^=\s*/, '')) : undefined;
       const installedVersion = exactVersion(installed?.manifest.version);
+      if (!installedVersion) completeVersionInventory = false;
       recordVersion(target, fn, file, 'declared', declaredVersion);
       recordVersion(target, fn, file, 'installed', installedVersion);
       if (source.kind === 'npm' || source.kind === 'alias') {
@@ -310,12 +324,14 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     for (const [name, spec] of Object.entries(edges)) {
       if (typeof spec !== 'string') continue;
       const installed = await lookup(root, name);
-      if (!installed) continue;
+      if (!installed) {
+        completeVersionInventory = false;
+        continue;
+      }
       const source = classifySpec(spec);
       const target = source.kind === 'alias' ? source.packageName : name;
       visit(installed, target, cwd);
       const version = exactVersion(installed.manifest.version);
-      if (!version) continue;
       const key = JSON.stringify([root, name]);
       let identity = transitiveIdentities.get(key);
       if (!identity) {
@@ -325,7 +341,10 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       }
       const fn = await identity;
       const installedName = installed.manifest.name;
-      if (fn) recordVersion(typeof installedName === 'string' ? installedName : target, fn, file, 'installed', version);
+      if (fn) {
+        if (!version) completeVersionInventory = false;
+        recordVersion(typeof installedName === 'string' ? installedName : target, fn, file, 'installed', version);
+      }
     }
   }
 
@@ -400,7 +419,11 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
         findings.push({ rule: SUPPLY_RULES.dependencyAdoption, file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
-      const missingExplicit = sources.includes('lint.adopt') && await missingExplicitInstall(cwd, fn, paths, scopePaths);
+      const explicit = sources.includes('lint.adopt');
+      if (explicit && (paths !== undefined || scopePaths !== undefined)) {
+        pathScopedInstalls.push({ file: configPath ?? file, fn });
+      }
+      const missingExplicit = explicit && await missingExplicitInstall(cwd, fn, paths, scopePaths);
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
         findings.push({ rule: SUPPLY_RULES.declaredNotInstalled, file: configPath ?? file, match: fn, fn,
           severity: pnp ? 'info' : 'error',
@@ -423,5 +446,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return { findings, versionCandidates };
+  return { findings, versionCandidates, unidentifiedDependencies, pathScopedInstalls, completeVersionInventory };
 }

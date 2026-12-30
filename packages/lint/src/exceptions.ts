@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { readProjectSourceFile } from '@superfunctions/project/files';
 import type { BaselineIncrease } from './baseline.js';
 import { resolveProjectPath } from './changed.js';
 
@@ -36,7 +37,12 @@ export function parseAdoptionExceptions(text: string): AdoptionException[] {
 
 /** An explicit text file takes precedence over the CI event. */
 export async function readExceptionText(cwd: string, file?: string, eventPath = process.env.GITHUB_EVENT_PATH): Promise<string> {
-  if (file !== undefined) return readFile(resolveProjectPath(cwd, file, 'exception text'), 'utf8');
+  if (file !== undefined) {
+    const path = resolveProjectPath(cwd, file, 'exception text');
+    const text = await readProjectSourceFile(path, await realpath(cwd));
+    if (text === undefined) throw new Error('The exception text must resolve to a regular file within the project directory.');
+    return text;
+  }
   if (!eventPath) return '';
   const event = JSON.parse(await readFile(resolve(cwd, eventPath), 'utf8')) as { pull_request?: { body?: unknown } } | null;
   const body = event?.pull_request?.body;

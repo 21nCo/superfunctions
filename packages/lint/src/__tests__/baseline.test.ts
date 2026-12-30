@@ -176,18 +176,53 @@ describe('baseline counts', () => {
     await write('package.json', '{"workspaces":["apps/*"]}');
     await rm(join(cwd, 'node_modules'), { recursive: true });
     await installFixture('apps/web');
-    await write(config, JSON.stringify({ lint: { adopt: [{ fn: 'uifn', paths: ['**/*.test.ts'] }] } }));
+    await write(config, JSON.stringify({ lint: { adopt: [{ fn: 'uifn', paths: ['**/*.test.ts'] }, 'authfn'] } }));
     await write(testFile, 'export {};');
     const withTests = async (flags: RatchetOptions) =>
       runLintRatchet({ project: await loadProject({ cwd }), packs: [pack], includeTests: true }, flags);
 
     const missing = { file: config, rule: 'superfunctions/declared-not-installed' };
-    expect(await withTests(allow)).toMatchObject({ didUpdate: true, increases: [missing] });
+    const installRule = missing.rule;
+    expect(await withTests(allow)).toMatchObject({ didUpdate: true, increases: [missing, missing] });
     const saved = await readFile(baselinePath, 'utf8');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: false, shrinkBy: 0 });
+    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [{ fn: 'authfn' }], didUpdate: false, shrinkBy: 0 });
     expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    await write('package.json', '{"workspaces":["apps/*"],"dependencies":{"authfn":"^0.4.0"}}');
+    await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: true, shrinkBy: 1 });
+    const full = await withTests({});
+    expect(full).toMatchObject({ findings: [{ fn: 'uifn' }], increases: [] });
+    const fingerprint = full.findings[0].fingerprint;
+    const debt = JSON.parse(await readFile(baselinePath, 'utf8')).counts[config][installRule];
+    expect(debt).toEqual({ [fingerprint]: JSON.parse(saved).counts[config][installRule][fingerprint] });
     await rm(join(cwd, testFile));
     expect(await withTests({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: true, shrinkBy: 1 });
+  });
+
+  it('keeps mixed-version debt from an incomplete install and removes it after aligned versions are installed', async () => {
+    const manifest = 'package.json';
+    const mixed = 'superfunctions/mixed-versions';
+    const wrapper = 'node_modules/test-wrapper';
+    const nested = `${wrapper}/node_modules/@mcpfn/core/package.json`;
+    const wrapperManifest = '{"name":"test-wrapper","version":"1.0.0","dependencies":{"@mcpfn/core":"^0.0"}}';
+    await write(manifest, '{"dependencies":{"@mcpfn/core":"^0.0","test-wrapper":"^1.0.0","@uifn/core":"0.1.0"}}');
+    await write('superfunctions.config.json', '{"lint":{"adopt":["uifn","mcpfn"]}}');
+    await write('node_modules/@mcpfn/core/package.json', '{"name":"@mcpfn/core","version":"0.0.7"}');
+    await write(`${wrapper}/package.json`, wrapperManifest);
+    await write(nested, '{"name":"@mcpfn/core","version":"0.0.5"}');
+    await write(source, 'legacy();');
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ rule: mixed }, { rule }] });
+    const previous = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+
+    await rm(join(cwd, wrapper), { recursive: true });
+    await write(source, 'modern();');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: true, shrinkBy: 1 });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: previous[manifest] });
+
+    await write(`${wrapper}/package.json`, wrapperManifest);
+    await write(nested, '{"name":"@mcpfn/core","version":"0.0.7"}');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({});
   });
 
   it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
@@ -325,6 +360,31 @@ describe('version lag in the ratchet', () => {
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before['package.json'],
     });
+  });
+
+  it.each(['^1.0.0', 'npm:@example/custom@^1.0.0'])('keeps lag debt when %s loses its installed function identity', async spec => {
+    const manifest = 'package.json';
+    const name = spec.startsWith('npm:') ? 'custom-alias' : '@example/custom';
+    const uifn = { '@uifn/core': '0.1.0' };
+    const dependencies = { ...uifn, [name]: spec, authfn: '0.4.0' };
+    await write(manifest, JSON.stringify({ dependencies }));
+    await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['uifn'],
+      versionLag: { ignore: ['@uifn/*'] }, rules: { 'superfunctions/adopted-by-dependency-only': 'off' },
+    } }));
+    await write(`node_modules/${name}/package.json`, '{"name":"@example/custom","version":"1.0.0","superfunctions":{"fn":"custom"}}');
+    const latest = { fetch: async () => Response.json({ latest: '2.0.0' }) };
+    expect(await lint(allow, [pack], cwd, latest)).toMatchObject({ didUpdate: true, increases: [{ rule: lagRule }, { rule: lagRule }] });
+    const previous: Record<string, { dependency: string }> = JSON.parse(await readFile(baselinePath, 'utf8')).counts[manifest][lagRule];
+    const saved = Object.fromEntries(Object.entries(previous).filter(([, value]) => value.dependency === '@example/custom'));
+    expect(Object.keys(saved)).toHaveLength(1);
+
+    await rm(join(cwd, 'node_modules', name), { recursive: true });
+    await write(manifest, JSON.stringify({ dependencies: { ...uifn, [name]: spec } }));
+    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: { [lagRule]: saved } });
+
+    await write(manifest, JSON.stringify({ dependencies: uifn }));
+    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
   });
 });
 
@@ -492,6 +552,11 @@ describe('changed files and exception evidence', () => {
       }
       await expect(lint({ changedSince: base, exceptionText: '../exception.txt' }))
         .rejects.toThrow('The exception text must be a file within the project directory.');
+      await symlink(event, join(cwd, 'external-exception.txt'));
+      await expect(lint({ changedSince: base, exceptionText: 'external-exception.txt' }))
+        .rejects.toThrow('The exception text must resolve to a regular file within the project directory.');
+      await expect(lint({ changedSince: base, exceptionText: 'src' }))
+        .rejects.toThrow('The exception text must resolve to a regular file within the project directory.');
     } finally {
       await rm(ci, { recursive: true, force: true });
     }

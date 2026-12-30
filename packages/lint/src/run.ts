@@ -113,13 +113,13 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
   const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
-  // Path-scoped installations can be required by test files outside the default source walk.
-  if (!includeTests && project.scopes.some(({ adoption }) =>
-    Object.values(adoption).some(({ sources, paths, scopePaths }) =>
-      sources.includes('lint.adopt') && (paths !== undefined || scopePaths !== undefined)))) {
-    projectRules.delete(SUPPLY_RULES.declaredNotInstalled);
-  }
   const supply = await checkSupply(project, notes, policy, root, sourcePaths);
+  if (!supply.completeVersionInventory) projectRules.delete(SUPPLY_RULES.mixedVersions);
+  // Only the affected path-scoped installations can depend on files outside the default walk.
+  const partialInstalls = new Set<string>();
+  if (!includeTests) for (const { file, fn } of supply.pathScopedInstalls) {
+    partialInstalls.add(fingerprint(SUPPLY_RULES.declaredNotInstalled, relativePath(project.cwd, file), fn));
+  }
   const versionLag = await checkVersionLag(supply.versionCandidates, policy, registryOptions);
   const diagnostics: (SupplyFinding & Partial<LagEvidence>)[] = [...supply.findings, ...versionLag.findings];
   for (const diagnostic of diagnostics) {
@@ -206,5 +206,6 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
-  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence };
+  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, partialInstalls,
+    unidentifiedDependencies: supply.unidentifiedDependencies };
 }
