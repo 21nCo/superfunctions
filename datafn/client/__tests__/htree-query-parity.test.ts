@@ -173,8 +173,8 @@ describe("public htree query parity", () => {
     ]);
     // `children.**` still shows a stored archived row on both sides, as before.
     await expectBoth("root", "children.**", "archived");
-    await expectBoth("archived", "children.*", "");
-    await expectBoth("archived", "children.**", "below deeper", { includeAncestorInactive: true });
+    await expectBoth("archived", "children.*", "", { includeArchived: true });
+    await expectBoth("archived", "children.**", "below deeper", { includeArchived: true, includeAncestorInactive: true });
   });
 
   it("leaves out linked rows that inherit inactivity through another relation", async () => {
