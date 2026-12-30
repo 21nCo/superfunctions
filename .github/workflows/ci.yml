@@ -275,13 +275,8 @@ jobs:
     name: ${{ matrix.part.name }}
     needs: plan
     if: github.repository == '21nCo/superfunctions' && (needs.plan.outputs.run_js == 'true' && needs.plan.outputs.mcpfn_only != 'true' && !(vars.CI_PR_CHECKS_ON_GITHUB != 'true' && vars.CI_PR_CHECKS_ON_DEPOT == 'true' && (github.event_name == 'merge_group' || (github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository))))
-    # Pull requests on Depot use 8 vCPUs; the nightly run, dev pushes and GitHub-hosted runs use 4.
-    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-medium' || vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && (github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || 'depot-ubuntu-24.04-4') || 'ubuntu-24.04' }}
-    # Bash by its full path, with GitHub's default options: Latchkey re-runs a failed step it started as plain `bash`, and
-    # a failed nightly check must stay failed. The Depot workflows leave this out.
-    defaults:
-      run:
-        shell: /usr/bin/bash -e {0}
+    # Pull requests and the nightly run use 8 vCPUs; dev pushes and GitHub-hosted runs use 4.
+    runs-on: ${{ github.event_name == 'schedule' && 'latchkey-large' || vars.CI_USE_GITHUB_HOSTED_RUNNERS != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && (github.event_name == 'pull_request' && 'depot-ubuntu-24.04-8' || 'depot-ubuntu-24.04-4') || 'ubuntu-24.04' }}
     # Leave headroom for a full run on one GitHub-hosted machine, which took 51 to 80 minutes in December 2026.
     timeout-minutes: 120
     strategy:
