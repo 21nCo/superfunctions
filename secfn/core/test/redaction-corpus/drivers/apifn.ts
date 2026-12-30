@@ -99,6 +99,10 @@ interface ApiFnOptions {
   reportShape?: ReportShapeSpec | ReportShapeSpec[];
   /** Check LogFn reporter lifecycle outcome per row (`details.lifecycleCheck`). */
   lifecycleCheck?: LifecycleCheckSpec[];
+  /** Carry withheld `error` / `expected` fields on attempt/assertion records, as frozen `report-redaction.ts` emits them. */
+  withholdListFields?: boolean;
+  /** Run a direct entry through its internal emitter (`redactBodyIn`, `urlIn`, etc.) instead of the public wrapper. */
+  internalEmitter?: boolean;
 }
 
 interface TargetCheckSpec {
@@ -979,7 +983,7 @@ function runLogfnLifecycle(
  */
 function collectThenScrub(
   exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false,
-  options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete"> = {},
+  options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete" | "withholdListFields"> = {},
 ): Record<string, unknown> {
   if (exchange.events) {
     return runLogfnLifecycle(exchange.events, names, report, options);
@@ -1061,11 +1065,11 @@ function collectThenScrub(
     const echo = complete && exchange.echo !== undefined ? registry.scrub(exchange.echo) : undefined;
     return { complete, verified, emitted: walkJson(selected, ctx), echo };
   }
-  const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots);
+  const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots, options.withholdListFields);
   if (resultSlots !== undefined) {
     const unreadable = { withheld: WITHHELD };
     base.results = resultSlots.map((slot) => slot
-      ? emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots)
+      ? emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots, options.withholdListFields)
       : unreadable);
   }
   // In report mode, verify runs after full report emission (matching frozen block 552 and 873).
@@ -1075,7 +1079,7 @@ function collectThenScrub(
 
 function emitExchange(
   rawExchange: Exchange, registry: CredentialRegistry, ctx: Context, withheld: boolean, bodyLimit: number | undefined,
-  snapshots?: ExchangeSnapshots,
+  snapshots?: ExchangeSnapshots, withholdListFields = false,
 ): Record<string, unknown> {
   const exchange = snapshots?.prepared ?? rawExchange;
   const { url, request, response, diagnostics = [], reportMeta, siblingError, echo, secondEcho } = exchange;
@@ -1196,8 +1200,18 @@ function emitExchange(
     const list = lists[field];
     out[field] = Array.isArray(list) ? Array.from(list, (item: unknown) => {
       if (withheld && isPlainRecord(item)) {
-        if (field === "attempts" && typeof item.attempt === "number") return { attempt: item.attempt };
-        if (field === "assertions" && typeof item.passed === "boolean") return { passed: item.passed };
+        if (field === "attempts" && typeof item.attempt === "number") {
+          return {
+            attempt: item.attempt,
+            ...(withholdListFields && Object.hasOwn(item, "error") && item.error !== undefined ? { error: WITHHELD } : {}),
+          };
+        }
+        if (field === "assertions" && typeof item.passed === "boolean") {
+          return {
+            passed: item.passed,
+            ...(withholdListFields && Object.hasOwn(item, "expected") && item.expected !== undefined ? { expected: WITHHELD } : {}),
+          };
+        }
       }
       return diagnostic(item);
     }) : diagnostic(list);
@@ -1608,8 +1622,9 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     if (options.levels) details.levels = levelsOk;
     return { output: flatten(allOutputs), value: allOutputs, details };
   }
-  // The capture suite calls the internal emitters with a recording context. Other direct entries use the public API.
+  // The capture suite (and cases opting into internalEmitter) call the internal emitters directly; other direct entries use the public API.
   const captureOnly = testCase.origin.file === "apifn/core/__tests__/redact-capture.test.ts";
+  const useInternal = captureOnly || options.internalEmitter === true;
   const emit = emitter(testCase.entry, options);
   const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
@@ -1620,7 +1635,7 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   );
   const rowOptions = (index: number) => options.bases ? { ...options, base: options.bases[index] } : options;
   const rowEmitter = (index: number) => options.bases ? emitter(testCase.entry, rowOptions(index)) : emit;
-  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => captureOnly
+  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => useInternal
     ? rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }))
     : redactDirect(testCase.entry, one, rowOptions(index), registry);
   const redact = (one: unknown, index: number): unknown => redactWith(one, index, rowRegistry(index));

@@ -1,7 +1,7 @@
 /**
  * The frozen ApiFn report-boundary and LogFn sink cases on `split-reference/api-60` (SEC-88):
- * - 33 blocks of `apifn/core/__tests__/redact-families.test.ts` with their own entries. The 56 equivalent blocks and
- *   the partial benchmark at line 1207 use SEC-31 entries and are named in README.md.
+ * - 34 blocks of `apifn/core/__tests__/redact-families.test.ts` with their own entries. The 56 equivalent blocks
+ *   use SEC-31 entries and are named in README.md.
  * - All 14 blocks of `apifn/core/__tests__/logfn-boundary.test.ts`.
  */
 import { WITHHELD } from "../../../../../apifn/core/src/redact.js";
@@ -349,6 +349,27 @@ function splitReportCases(): RedactionCase[] {
     [`/a/${encHex("test secret")}/value`, `/a/${MARK}/${MARK}`, `/a/${MARK}`],
   ];
 
+  const cappedLengths: readonly unknown[] = [Number.POSITIVE_INFINITY, 2 ** 32];
+  const buildCappedListRows = (field: "attempts" | "assertions"): Exchange[] => cappedLengths.map((len) =>
+    resultList(r8V, field, sized(
+      field === "attempts"
+        ? [{ attempt: 1 }, { attempt: 2, error: echoOf(r8V) }]
+        : [{ passed: true }, { passed: false, expected: { [ACCESS]: r8V } }],
+      len,
+    )),
+  );
+  const cappedListShapes = (field: "attempts" | "assertions") => cappedLengths.map(() => ({
+    resultsLength: 2,
+    fields: {
+      [`results.0.${field}.length`]: READ_CAP,
+      [`results.0.${field}.0`]: field === "attempts" ? { attempt: 1 } : { passed: true },
+      [`results.0.${field}.1`]: field === "attempts" ? { attempt: 2, error: WITHHELD } : { passed: false, expected: WITHHELD },
+      "results.1.error": WITHHELD,
+    },
+  }));
+  const schemeRun1207 = (n: number) =>
+    urlOf(`/x${Array.from({ length: n }, (_, i) => `;a=s${i}:`).join("")}/u:p@other.example.test/t`);
+
   const nestedDuplicates1243 = (n: number): string =>
     `{"name":"${ACCESS}","value":${'{"a":'.repeat(n)}{${Array.from({ length: n }, () => '"k":"s"').join(",")}}${"}".repeat(n)}}`;
 
@@ -517,6 +538,12 @@ function splitReportCases(): RedactionCase[] {
       { build: buildUntrustedLengths }, [r7V], { options: { report: true, complete: false, absent: [r7V], reportShape: rejectedListShapes([2 ** 32, undefined], false) } }),
     reportRow(1135, "non-integer-lengths-no-throw", "a list with non-integer or out-of-range length returns a report with nothing echoed", "apifn.collectThenScrub",
       { build: buildInvalidRangeLengths }, [r8V], { options: { report: true, complete: false, absent: [r8V], reportShape: rejectedListShapes(badLengths, true) } }),
+    reportRow(1135, "non-integer-lengths-capped-attempts", "attempts with length Infinity or 2**32 returns a report with withheld error and nothing echoed", "apifn.collectThenScrub",
+      { build: () => buildCappedListRows("attempts") }, [r8V],
+      { options: { report: true, complete: false, absent: [r8V], withholdListFields: true, reportShape: cappedListShapes("attempts") } }),
+    reportRow(1135, "non-integer-lengths-capped-assertions", "assertions with length Infinity or 2**32 returns a report with withheld expected and nothing echoed", "apifn.collectThenScrub",
+      { build: () => buildCappedListRows("assertions") }, [r8V],
+      { options: { report: true, complete: false, absent: [r8V], withholdListFields: true, reportShape: cappedListShapes("assertions") } }),
     reportRow(1140, "integer-length-guard", "guard: an integer length in range is complete and every slot is read", "apifn.collectThenScrub",
       { build: buildValidRangeGuard }, [r8V],
       { safe: ["a"], options: { report: true, complete: true, reportShape: { resultsLength: 2, fields: { "results.0.name": "a", "results.1.error": echoOf(MARK) } } } }),
@@ -536,6 +563,8 @@ function splitReportCases(): RedactionCase[] {
         },
         expectOverrides: { frozenExpected: false },
       }),
+    reportRow(1207, "scheme-values-work-public", "stays linear over a run of distinct scheme values before userinfo (public redactUrl)", "apifn.redactUrl",
+      schemeRun1207, [], { safe: ["h.example.test"], work: [2000, 16_000], workPublic: true }),
     reportRow(1243, "nested-duplicates-pair-linear-frozen", "D nested objects with D duplicates under a pair value: linear (frozen 4k/1k < 10x contract)", "apifn.collectThenScrub",
       (n: number) => post(nestedDuplicates1243(n), GET), [],
       { safe: [GET], work: [1_000, 4_000], times: "request", workMaxRatio: 10 }),

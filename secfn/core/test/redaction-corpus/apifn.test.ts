@@ -709,6 +709,97 @@ describe("ApiFn corpus cases", () => {
     expect(run.details).toEqual({ member: true, withheld: false });
   });
 
+  it.each([
+    ["report/1207-scheme-values-work-public", "redactUrl"],
+  ] as const)("times the large work input of %s through public %s", async (id, entry) => {
+    const testCase = replayCase(id);
+    const work = workInputs.get(testCase.id)!;
+    expect(work.publicRedactor).toBe(true);
+    expect(work.sizes).toEqual([2000, 16_000]);
+    const largeInput = work.at(work.sizes[1]);
+    const spy = vi.spyOn(redactors, entry);
+    try {
+      const run = await apifnDriver.run(testCase, buildInput(testCase));
+      expect(spy.mock.calls.some(([input]) => input === largeInput)).toBe(true);
+      expect(run.details?.linear).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["report/1135-non-integer-lengths-capped-attempts", "attempts", { attempt: 1 }, { attempt: 2, error: WITHHELD }],
+    ["report/1135-non-integer-lengths-capped-assertions", "assertions", { passed: true }, { passed: false, expected: WITHHELD }],
+  ] as const)("keeps withheld %s fields on block 1135 Infinity and 2**32 rows", async (id, field, slot0, slot1) => {
+    const testCase = replayCase(id);
+    const inputs = buildInput(testCase) as Array<{ results: Array<Record<string, { length: unknown }>> }>;
+    expect(inputs.map((row) => row.results[0]![field]!.length)).toEqual([Number.POSITIVE_INFINITY, 2 ** 32]);
+    const run = await apifnDriver.run(testCase, inputs);
+    expect(run.details).toEqual({ absent: true, complete: true, reportShape: true });
+    for (const report of run.value as Array<{ results: Array<Record<string, unknown>> }>) {
+      const list = report.results[0]![field] as unknown[];
+      expect(list).toHaveLength(READ_CAP);
+      expect(list[0]).toEqual(slot0);
+      expect(list[1]).toEqual(slot1);
+      expect(report.results[1]!.error).toBe(WITHHELD);
+    }
+    // Reverting withholdListFields drops the withheld error/expected field and fails reportShape.
+    const withoutFields = await apifnDriver.run(
+      { ...testCase, context: { ...testCase.context, options: { ...testCase.context?.options, withholdListFields: false } } },
+      buildInput(testCase),
+    );
+    expect(withoutFields.details?.reportShape).toBe(false);
+  }, 20_000);
+
+  it.each([
+    "2007-ledger-triggers-form-internal",
+    "2030-dot-segment-form-internal",
+    "2176-count-spellings-masked-internal",
+    "2176-count-spellings-kept-internal",
+    "2339-url-token-json-internal",
+    "2339-url-token-form-internal",
+  ] as const)("replays %s through redactBodyIn instead of public redactBody", async (id) => {
+    const testCase = replayCase(`families/${id}`);
+    const input = buildInput(testCase) as unknown[];
+    const bodyInSpy = vi.spyOn(redactors, "redactBodyIn");
+    const bodySpy = vi.spyOn(redactors, "redactBody");
+    try {
+      const run = await apifnDriver.run(testCase, input);
+      expect(bodyInSpy.mock.calls.length).toBeGreaterThanOrEqual(input.length);
+      expect(bodySpy).not.toHaveBeenCalled();
+      if (testCase.expect) expect(expectedDetails(run.details, testCase.expect)).toEqual(testCase.expect);
+    } finally {
+      bodyInSpy.mockRestore();
+      bodySpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["2140-candidate-masks-url", 1, 17, /;x=c:/g],
+    ["2320-candidate-over-bound-url", 1, 80, /;x=c\d+:/g],
+    ["2430-candidate-kinds-sibling-url", 12, 200, /;(?:access_token|token|x)=/g],
+  ] as const)("replays %s through public redactUrl on a fresh reference apart from collection", async (id, rowCount, candidateCount, candidateRe) => {
+    const testCase = replayCase(`families/${id}`);
+    const inputs = buildInput(testCase) as string[];
+    expect(inputs).toHaveLength(rowCount);
+    for (const url of inputs) expect(url.match(candidateRe) ?? []).toHaveLength(candidateCount);
+    const urlSpy = vi.spyOn(redactors, "redactUrl");
+    const regSpy = vi.spyOn(redactors, "createCredentialRegistry");
+    try {
+      const run = await apifnDriver.run(testCase, inputs);
+      expect(urlSpy).toHaveBeenCalledTimes(rowCount);
+      expect(regSpy).not.toHaveBeenCalled();
+      for (let i = 0; i < rowCount; i += 1) {
+        expect(urlSpy.mock.calls[i]?.[0]).toBe(inputs[i]);
+        expect(urlSpy.mock.calls[i]?.[1]?.registry).toBeUndefined();
+      }
+      expect(run.details).toEqual({ absent: true });
+    } finally {
+      urlSpy.mockRestore();
+      regSpy.mockRestore();
+    }
+  });
+
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {
     const floor = readFloor("apifn")!.cases;
     for (const testCase of apifnCases.filter((entry) => entry.status !== "shipped")) {
