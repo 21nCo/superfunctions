@@ -60,7 +60,7 @@ Use `canWriteFile` for a forced run. Without it a trigger for a stored file is r
 ### `@filefn/client` 0.6.0
 
 - **New, opt-in: `createDownloadDescriptorCache`.** An in-memory cache for download descriptors. Its entries belong to one signed-in scope (authority, principal, tenant and session generation) and are dropped, with any loads still running, when that scope changes. A request without a `versionId` or `variant` is loaded every time, and a descriptor with no expiry or TTL is not reused. Nothing changes unless you create the cache: `downloadDescriptor` and `downloadUrl` behave as before.
-- A replayed `upload/init` that reports a completed session with `versionConfirmed: false` (the file was deleted) is no longer settled by reading the version back. The upload fails with `FILEFN_UPLOAD_RECONCILE_FAILED`, and an offline generation stays provisional under its key. The built-in `@filefn/server` HTTP route answers `409 FILEFN_UPLOAD_ALREADY_COMPLETED` to this client instead, so only a custom server path sends this answer. An answer without the flag is still read back.
+- A replayed `upload/init` that reports a completed session with `versionConfirmed: false` (the file was deleted) is no longer settled by reading the version back. The upload fails with `FILEFN_UPLOAD_RECONCILE_FAILED`, and an offline generation stays provisional under its key. The built-in `@filefn/server` HTTP route answers `409 FILEFN_UPLOAD_ALREADY_COMPLETED` to this client instead, so only a custom server path sends this answer. If yours sends `false` when it could not check the version, leave the flag out instead: client 0.5.1 read the version back on `false`, and 0.6.0 does not. An answer without the flag is still read back.
 
 ## 0.8.4
 
