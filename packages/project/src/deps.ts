@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { satisfies, validRange } from 'semver';
 import { findMetadataRoot, readRootDeclaration } from './files/metadata.js';
 import { resolveCatalogSpec, type Catalogs } from './workspaces.js';
 
@@ -9,6 +10,11 @@ export type DependencySpec = { spec: string } & (
   | { kind: 'alias'; packageName: string; range: string }
   | { kind: 'local' | 'git' | 'unknown' }
 );
+
+/** A tag or other non-range spec has no version constraint to verify. */
+export function satisfiesNpmRange(version: string | undefined, range: string): boolean | undefined {
+  return validRange(range) === null ? undefined : satisfies(version ?? '', range);
+}
 
 function isHttpGitRepository(spec: string): boolean {
   if (!URL.canParse(spec)) return false;

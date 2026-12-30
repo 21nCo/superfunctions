@@ -226,7 +226,6 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   }
   const approvedIssue = flags.allowIncrease && isIssueKey(flags.issue) ? flags.issue : undefined;
   const refused: BaselineIncrease[] = [];
-  let wroteIncrease = false;
   for (const [id, entry] of counts) {
     const { file, rule, fingerprint, count: after, fn, dependency } = entry;
     const atMergeBase = previous.get(id)?.count ?? 0;
@@ -245,14 +244,13 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     updated.set(id, { file, rule, fingerprint, count: after, issue: approvedIssue, at,
       ...(dependency && { dependency }),
     });
-    wroteIncrease = true;
   }
   const exceptions = parseAdoptionExceptions(`${changed?.messages ?? ''}\n${exceptionText}`);
   const coverage = coverIncreases(increases, exceptions);
   for (const { increases: covered } of coverage) {
     for (const increase of covered) blocking.delete(increase);
   }
-  const didUpdate = Boolean(flags.updateBaseline && (shrinkBy > 0 || wroteIncrease));
+  const didUpdate = Boolean(flags.updateBaseline && (shrinkBy > 0 || increases.length > refused.length));
   if (didUpdate) await writeBaseline(file, updated.values(), at);
   const missingPackages = [...scan.missingPackages].sort();
   const updateNotice = flags.updateBaseline && missingPackages.length

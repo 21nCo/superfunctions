@@ -1,8 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
+import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, satisfiesNpmRange, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
-import { satisfies as satisfiesNpm, validRange } from 'semver';
 import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
@@ -102,16 +101,36 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
   return result;
 }
 
+function npmComparator(comparator: string): string {
+  const [, operator, spec] = /^(\^|~|[<>]=?|=)?(.*)$/.exec(comparator)!;
+  if (VERSION.test(spec) && versionCore(spec)) return (operator ?? '') + spec;
+  if ((spec === '' && !operator) || /^[x*]$/i.test(spec)) return comparator;
+  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.[xX*])?$/.exec(spec);
+  if (!partial) throw new Error('Unsupported npm comparator');
+
+  // Expand partial lower bounds before comparing a prerelease to the stable boundary.
+  if (operator !== '>' && operator !== '>=') return comparator;
+  const major = Number(partial[1]);
+  const hasMinor = /^\d+$/.test(partial[2] ?? '');
+  const minor = hasMinor ? Number(partial[2]) : 0;
+  const lower = operator === '>=' ? [major, minor, 0] : hasMinor ? [major, minor + 1, 0] : [major + 1, 0, 0];
+  if (!lower.every(Number.isSafeInteger)) throw new Error('Unsupported npm comparator');
+  return '>=' + lower.join('.');
+}
+
 /** An unsupported range provides no evidence about the installed version. */
-function matchesRange(version: string, range: string): boolean | undefined {
-  const exact = exactVersion(range.replace(/^=\s*/, ''));
+function matchesRange(version: string, range: string, verifyNpm = false): boolean | undefined {
+  const pin = range.replace(/^=\s*/, '');
+  const exact = !verifyNpm || versionCore(pin) ? exactVersion(pin) : undefined;
   if (exact) return version === exact;
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
-    const branches = range.split('||').map(branch =>
+    const branches = range.split('||').map(branch => {
       // Start hyphen ranges at a token boundary so a failed match cannot rescan a token's suffixes.
-      branch.trim().replace(/(^|\s)(\S+)\s+-\s+(\S+)/g, '$1>=$2 <=$3')
-        .replace(/([<>=~^])\s+/g, '$1').split(/\s+/));
+      const comparators = branch.trim().replace(/(^|\s)(\S+)\s+-\s+(\S+)/g, '$1>=$2 <=$3')
+        .replace(/([<>=~^])\s+/g, '$1').split(/\s+/);
+      return verifyNpm ? comparators.map(npmComparator) : comparators;
+    });
     return branches.some(comparators => {
       let allowsPrerelease = !prerelease;
       const matches = comparators.map(comparator => {
@@ -191,8 +210,8 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   async function resolveDependency(cwd: string, name: string, source: ProjectDependency['source'],
     required: boolean, checkRange: boolean) {
     const installed = await lookup(cwd, name);
-    const range = checkRange && 'range' in source && validRange(source.range);
-    if (required && (!installed || (range && !satisfiesNpm(installed.manifest.version ?? '', range)))) {
+    const incompatible = checkRange && 'range' in source && satisfiesNpmRange(installed?.manifest.version, source.range) === false;
+    if (required && (!installed || incompatible)) {
       missingPackages.add(name);
     }
     return installed;
@@ -278,7 +297,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
         const pin = source.range.replace(/^=\s*/, '');
         const version = versionCore(pin) ? declaredVersion
           : installedVersion && versionCore(installed?.manifest.version) && installed?.manifest.name === target &&
-            satisfiesNpm(installedVersion, source.range) ? installedVersion : undefined;
+            matchesRange(installedVersion, source.range, true) === true ? installedVersion : undefined;
         versionCandidates.push({ name: target, fn, file, version });
       } else if (source.kind === 'catalog') {
         versionCandidates.push({ name: target, fn, file });
