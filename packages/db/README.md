@@ -195,23 +195,25 @@ determines whether a collating alias matches.
 On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
 backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only
 when the text contains one of these three characters.
+Drizzle always adds `ESCAPE '!'`. The notes below describe Kysely.
 
-- On a PostgreSQL `bytea` column, a search that needs `ESCAPE` fails with error
-  42883. Plain `LIKE` works when the driver sends the pattern as a string, as
-  node-postgres does. PGlite needs a serializer for type 17 that returns the
+- On a PostgreSQL `bytea` column, `ESCAPE` fails with error 42883 under default
+  parameter inference. Plain `LIKE` works when the pattern resolves to `bytea`,
+  as it does with node-postgres. PGlite needs a type-17 serializer that returns the
   string.
 - On SQLite, plain `LIKE` calls a replaced two-argument `like` function. A
   search with `ESCAPE` uses SQLite's built-in three-argument `like` unless
   the connection also replaces that form.
-- A search with `ESCAPE` on a SQLite full-text table with the trigram tokenizer
-  finds matching rows without using its trigram index. Plain `LIKE` can use it.
+- `ESCAPE` prevents SQLite from using the trigram index of a full-text table
+  for `LIKE`. Plain `LIKE` can use it.
 - SQLite's built-in `LIKE` limits the pattern to 50,000 bytes by default, and a
   longer pattern makes the query fail. When Kysely adds `ESCAPE`, each
   `%`, `_`, `!` and `\` in the search text takes one more byte.
 
-SQLite's built-in `LIKE` reads the search pattern and stored text only up to a NUL
+SQLite's built-in `LIKE` compares the pattern and stored text only up to a NUL
 character. A replacement `like` function handles NUL characters according to its
 own implementation.
+The built-in length limit counts the whole pattern, including bytes after a NUL.
 
 ### Case-insensitive substring filters
 

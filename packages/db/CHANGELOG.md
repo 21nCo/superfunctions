@@ -10,8 +10,8 @@ Before, such a search could miss rows or match other rows.
 Kysely uses `LIKE … ESCAPE '!'` when the search text contains `%`, `_` or a
 backslash and plain `LIKE` for other text.
 
-- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the driver can
-  send the pattern as a string. A search on `bytea` that needs `ESCAPE` fails
+- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the pattern
+  resolves to `bytea`. With default parameter inference, adding `ESCAPE` fails
   with error 42883, including a search for a byte escape such as `\000`.
 - On SQLite, plain `LIKE` still calls a replaced two-argument `like` function.
   Searches that need `ESCAPE` use SQLite's built-in three-argument `like` unless
