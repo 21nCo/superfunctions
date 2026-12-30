@@ -193,6 +193,18 @@ describe("cache.staleTimeMs", () => {
     expect((await comeBack(recreated)).requests).toBe(1);
   });
 
+  it.each([
+    // The return's read and the refresh the write scheduled.
+    ["keeps both reads with no stale time", undefined, 2],
+    ["needs one read with a stale time", fresh, 1],
+  ])("a return right after a write %s", async (_name, options, requests) => {
+    const client = createClient();
+    const list = client.table("note").signal({ sort: ["label"] }, options);
+    await visit(list);
+    await client.table("note").mutate(insert());
+    expect((await comeBack(list)).requests).toBe(requests);
+  });
+
   it("reuses one relation read when a write already scheduled a refresh", async () => {
     const client = createClient();
     const list = client.table("note").relation("tags").signal("note:a", {}, fresh);
