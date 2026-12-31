@@ -14,13 +14,14 @@ export function resolveProjectPath(cwd: string, path: string, label: string): st
   return file;
 }
 
-export async function missingFile(file: string): Promise<boolean> {
+export const BASELINE_FILE_ERROR = 'The lint baseline must resolve to a regular file within the project directory.';
+
+export async function fileStat(file: string) {
   try {
-    await lstat(file);
-    return false;
+    return await lstat(file);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
     throw error;
   }
 }
@@ -45,7 +46,7 @@ export async function includeDeletedAliases(cwd: string, files: Set<string>, bas
     const alias = changed.get(normalized);
     const absolute = resolve(cwd, file);
     if (alias !== undefined && contains(cwd, absolute) &&
-        await missingFile(join(cwd, alias)) && await missingFile(absolute)) files.add(file);
+        !await fileStat(join(cwd, alias)) && !await fileStat(absolute)) files.add(file);
   }
 }
 
@@ -70,6 +71,7 @@ export async function changedSince(cwd: string, ref: string) {
     return async () => {
       const entry = await git('ls-tree', '--full-tree', '-z', mergeBase, '--', `:(top,literal)${path}`);
       if (!entry) return undefined;
+      if (!/^100(?:644|755) blob /.test(entry)) throw new Error(BASELINE_FILE_ERROR);
       return git('cat-file', 'blob', `${mergeBase}:${path}`);
     };
   }

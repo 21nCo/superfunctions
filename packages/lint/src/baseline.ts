@@ -3,7 +3,7 @@ import { mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { RegistryOptions } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
-import { changedSince, includeDeletedAliases, missingFile, resolveProjectPath } from './changed.js';
+import { BASELINE_FILE_ERROR, changedSince, fileStat, includeDeletedAliases, resolveProjectPath } from './changed.js';
 import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText } from './exceptions.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
@@ -97,13 +97,10 @@ async function readBaseline(cwd: string, file: string, atBase?: () => Promise<st
   try {
     const read = atBase ?? (async () => readProjectSourceFile(file, await realpath(cwd)));
     let source = await read();
-    if (source === undefined && !atBase && !await missingFile(file)) {
-      // Another update may have just published the first baseline.
-      source = await read();
-      if (source === undefined) throw new Error('The lint baseline must resolve to a regular file within the project directory.');
-    }
-    const entries = source === undefined ? [] : parseBaseline(source);
-    return new Map(entries.map(entry => [key(entry), entry]));
+    const stat = atBase ? undefined : await fileStat(file);
+    // Another update may have just published the first baseline.
+    if (stat && (!stat.isFile() || (source ??= await read()) === undefined)) throw new Error(BASELINE_FILE_ERROR);
+    return new Map((source === undefined ? [] : parseBaseline(source)).map(entry => [key(entry), entry]));
   } catch (cause) {
     if (cause instanceof SyntaxError) throw new Error(`Could not read lint baseline ${file}. Invalid JSON.`);
     throw new Error(`Could not read lint baseline ${file}. ${(cause as Error).message}`, { cause });
@@ -205,7 +202,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (!scan.sourceRules.has(rule)) return false;
     if (scan.scannedSources.has(file)) return true;
     if (!contains(cwd, absolute)) return false;
-    const absent = missing.get(file) ?? missingFile(absolute);
+    const absent = missing.get(file) ?? fileStat(absolute).then(stat => !stat);
     missing.set(file, absent);
     return absent;
   }

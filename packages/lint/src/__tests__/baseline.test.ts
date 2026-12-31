@@ -672,6 +672,21 @@ describe('install-dependent source counts', () => {
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
 
+  it.each(['checkout', 'merge base'])('refuses an in-tree baseline symlink in the %s', async location => {
+    await write(source, 'legacy();');
+    await lint(allow);
+    const target = join(cwd, 'saved.json');
+    await rename(baselinePath, target);
+    await symlink('../saved.json', baselinePath);
+    const base = commit('Save a baseline link');
+    if (location === 'merge base') {
+      await rm(baselinePath);
+      await rename(target, baselinePath);
+    }
+    await expect(lint(location === 'checkout' ? { updateBaseline: true } : { changedSince: base }))
+      .rejects.toThrow('The lint baseline must resolve to a regular file within the project directory.');
+  });
+
   it('omits cleanup notices for unchanged files and rules that did not run', async () => {
     const manifest = 'package.json';
     await write(manifest, '{"dependencies":{"test-custom":"1.0.0"}}');
