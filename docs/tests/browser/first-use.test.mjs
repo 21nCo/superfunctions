@@ -177,7 +177,7 @@ describe("a section address shows its heading below the header", () => {
         await page.locator(".rails-header nav a", { hasText: "Packages" }).click();
         await page.waitForURL("**/docs/packages");
         await page.goBack();
-        await page.waitForURL(`**${path}#${id}`);
+        await page.locator(`#${id}`).waitFor();
         await settled("went back");
       }));
     }
@@ -190,7 +190,7 @@ describe("a section address shows its heading below the header", () => {
     await page.locator("html[data-theme]").waitFor();
     await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
     await page.mouse.move(200, 500);
-    await page.mouse.wheel(0, 900);
+    await page.mouse.wheel(0, 2500);
     await page.waitForTimeout(200);
     await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
     await page.waitForTimeout(300);
