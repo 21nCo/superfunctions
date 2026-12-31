@@ -7,7 +7,7 @@ import type {
   BillingProviderName
 } from '@billfn/core';
 import { err, ok, type Envelope } from '@superfunctions/envelope';
-import { createModelState, invalidResponse } from './state.js';
+import { createModelState, invalidResponse, isOneTimePurchase, toSubjectKey, toUsableCatalog } from './state.js';
 import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
 
 /**
@@ -108,7 +108,7 @@ function toAccountKey({ subject, signedOut }: BillFnPlanSelectionRefreshInput, r
   if (!query.actorId && !query.principalId && !query.organizationId && !query.tenantId) {
     return `refresh:${refreshId}`;
   }
-  return JSON.stringify(Object.keys(query).sort().map((key) => [key, query[key]]));
+  return toSubjectKey(query);
 }
 
 /** Plan-selection state and actions over a client's catalog and entitlements, for any UI framework. */
@@ -136,7 +136,7 @@ export function createBillFnPlanSelection(
         client.getCatalog(),
         signedOut ? null : client.getEntitlements(subject && toBillFnSubjectQuery(subject))
       ]);
-      const catalog = catalogReply.ok && !hasPlans(catalogReply.data) ? invalidResponse('catalog') : catalogReply;
+      const catalog = toUsableCatalog(catalogReply);
       const entitlements = entitlementsReply?.ok && !entitlementsReply.data ? invalidResponse('entitlements') : entitlementsReply;
       const catalogPlans = catalog.ok ? catalog.data.plans : [];
       const changeProvider = findChangeProvider(catalogPlans, entitlements);
@@ -197,31 +197,16 @@ export function createBillFnPlanSelection(
   };
 }
 
-/** A success reply can still lack its data; it must become an error envelope, not leave a refresh unsettled. */
-function hasPlans(data: BillFnCatalog | null | undefined): boolean {
-  return Array.isArray(data?.plans) && data.plans.every((plan) => Array.isArray(plan?.prices));
-}
-
 /**
  * The provider a plan change must stay with: a recurring subscription changes only to a price of its own provider.
- * A one-time purchase is never changed in place, so its holder can buy from any provider. As in BillFn core, the kind
- * recorded on the purchase wins over the catalog's. An older purchase whose price left the catalog has neither: it is
- * a one-time purchase if it does not renew and has no period end.
+ * A one-time purchase is never changed in place, so its holder can buy from any provider.
  */
 function findChangeProvider(
   plans: BillFnPlanDefinition[],
   entitlements: BillFnPlanSelectionState['entitlements']
 ): BillingProviderName | undefined {
   const subscription = entitlements?.ok ? entitlements.data.subscription : null;
-  if (!subscription) return undefined;
-  const recordedKind = subscription.metadata?.billfnPriceKind;
-  const kind = recordedKind === 'one_time' || recordedKind === 'subscription'
-    ? recordedKind
-    : plans
-      .find((plan) => plan.planKey === subscription.planKey)
-      ?.prices.find((price) => price.priceId === subscription.priceId && price.provider === subscription.provider)?.kind;
-  const oneTime = kind ? kind === 'one_time' : subscription.autoRenew === false && !subscription.currentPeriodEnd;
-  return oneTime ? undefined : subscription.provider;
+  return subscription && !isOneTimePurchase(plans, subscription) ? subscription.provider : undefined;
 }
 
 function toPlanOption(

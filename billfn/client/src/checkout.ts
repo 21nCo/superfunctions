@@ -1,6 +1,6 @@
 import type { BillFnCreateCheckoutResponseData, BillFnVerifyCheckoutResponseData } from '@billfn/core';
 import { err, type Envelope } from '@superfunctions/envelope';
-import { createModelState, invalidResponse } from './state.js';
+import { createModelState, invalidResponse, settle } from './state.js';
 import type { BillFnClient, BillFnClientErrorEnvelope } from './types.js';
 
 const ADDRESS_FIELDS = ['country', 'state', 'city', 'street', 'zipcode'] as const;
@@ -217,20 +217,6 @@ function toCustomer(contact: BillFnBillingContact): Parameters<BillFnClient['cre
   const billing = pick(ADDRESS_FIELDS);
   const customer = { ...pick(['email', 'name']), ...(Object.keys(billing).length > 0 ? { billing } : {}) };
   return Object.keys(customer).length > 0 ? customer : undefined;
-}
-
-/** A client that throws must not leave a launch or a return unsettled. */
-async function settle<T>(request: () => Promise<Envelope<T>>): Promise<Envelope<T>> {
-  try {
-    return await request();
-  } catch (error) {
-    return err({
-      code: 'BILLFN_NETWORK_ERROR',
-      message: error instanceof Error ? error.message : 'BillFn request failed before a response was received',
-      status: 503,
-      retryable: true
-    });
-  }
 }
 
 function toUsableCheckout(reply: Envelope<BillFnCreateCheckoutResponseData>): Envelope<BillFnCreateCheckoutResponseData> {
