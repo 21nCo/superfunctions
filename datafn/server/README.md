@@ -100,8 +100,11 @@ const server = await createDatafnServer({
 
 const app = new Hono();
 app.route("/", toHono(server.router));
-serve({ fetch: app.fetch, port: 3000 });
+const httpServer = serve({ fetch: app.fetch, port: 3000 });
 ```
+
+One stop signal, such as Ctrl+C, closes DataFn but does not end this process. Add
+the code from [Stopping the server](#stopping-the-server).
 
 ---
 
@@ -219,11 +222,15 @@ as a client reaches 80% of a limit, rounded up, before the first
 `datafn.rate_limited`:
 
 ```typescript
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Your own code keeps the user of each running request here.
+const currentUser = new AsyncLocalStorage<string>();
+
 const server = await createDatafnServer({
   schema,
   database,
-  // Your own code reads the user from the session or token.
-  context: async (request) => ({ userId: await readUserId(request) }),
+  context: () => ({ userId: currentUser.getStore()! }),
   rateLimit: {
     enabled: true,
     maxRequests: 100,
@@ -233,13 +240,27 @@ const server = await createDatafnServer({
   observability: {
     events: (event) => {
       if (event.type === "datafn.rate_limit_near") {
-        console.warn(event.requestId, event.metadata);
-        // { action: "query", limit: 100, count: 80, windowMs: 60000 }
+        console.warn("Close to a limit:", currentUser.getStore(), event.metadata);
+        // Close to a limit: user-1 { action: "query", limit: 100, count: 80, windowMs: 60000 }
       }
     },
   },
 });
+
+const app = new Hono();
+app.use(async (c, next) => {
+  // Your own code reads the user from the session or token.
+  const userId = await readUserId(c.req.raw);
+  if (!userId) return c.text("Sign in first", 401);
+  return currentUser.run(userId, next);
+});
+app.route("/", toHono(server.router));
 ```
+
+The event itself never names the user. The receiver runs inside the request that
+reached the mark, so it can read the user from your own `currentUser`. This needs
+no `x-request-id` header. Do not put the user into that header: the request id is
+part of the event.
 
 `keyExtractor` says which client a request counts for. Without it the server
 counts per namespace from `namespaceProvider`. Without either, all users share one
@@ -249,10 +270,9 @@ the others.
 There is one event per client, action and window. In `best-effort` mode, servers
 that share the cache can each send one. The event holds the `x-request-id` header
 as `requestId`, if the request has one, and never the client key, the path or a
-network address. To find the user, look up that id in your own request log. The
-request waits for the receiver, as with the other events, and a receiver that
-fails does not change the answer. Plugin routes send neither this event nor
-`datafn.rate_limited`.
+network address. The request waits for the receiver, as with the other events,
+and a receiver that fails does not change the answer. Plugin routes send neither
+this event nor `datafn.rate_limited`.
 
 Set `rateLimit.nearLimit` to `{ ratio: 0.5 }` for another mark, or to `false` to
 turn the event off. `ratio` must be above 0 and at most 1. With a limit below 5,
@@ -846,6 +866,9 @@ interface DatafnServer<TContext = any> {
     removeClient(client: WebSocketClient): void;
     handleMessage(client: WebSocketClient, data: string): void;
   };
+
+  /** Refuse new requests with 503 and wait for those in progress */
+  close(): Promise<void>;
 }
 ```
 
@@ -860,6 +883,39 @@ app.route("/", toHono(server.router));
 import { toExpress } from "@superfunctions/http-express";
 app.use("/", toExpress(server.router));
 ```
+
+### Stopping the server
+
+On the first `SIGINT` (Ctrl+C) or `SIGTERM`, DataFn closes itself: it answers new
+requests with 503, closes its WebSocket clients and waits up to
+`shutdownTimeoutMs` (10 seconds by default) for requests in progress. It does not
+end the process. Your HTTP server is still open and keeps the process running, so
+close it on the same signal:
+
+```typescript
+const httpServer = serve({ fetch: app.fetch, port: 3000 });
+
+const stop = () => {
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  // Takes no new connections. Calls back once every open request is answered.
+  httpServer.close(async () => {
+    await closeDatabase(); // Your own code, for example `await pool.end()`.
+  });
+  // Ends the process if something stays open for too long.
+  setTimeout(() => process.exit(1), 20_000).unref();
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+```
+
+The process then ends by itself when nothing is open any more. After the last
+answer, a kept-alive connection can hold it for a few seconds longer, so keep the
+deadline at least 10 seconds above `shutdownTimeoutMs`. Do not call
+`process.exit()` in the signal handler itself, because that cuts off requests in
+progress. Waiting for `server.close()` there does not help either: DataFn is
+already closing, so the call returns at once. A second signal ends the process
+immediately.
 
 ### Erasing a namespace
 
