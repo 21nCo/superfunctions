@@ -1022,13 +1022,18 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
         } else {
           // The running drain queues the events it still holds.
           requeue(items.filter((item) => !item.done && !active.includes(item)));
-          wake();
-        }
-        if (deferredForUnload && handed.size === 0) {
-          deferredForUnload = false;
-          if (!closed && !parked() && queue.length > 0) void drain();
         }
         progressed();
+        const resume = deferredForUnload && handed.size === 0;
+        if (resume) deferredForUnload = false;
+        if (resume || result.kind !== "sent") {
+          // Let a waiting flush observe the completed handover before a new
+          // ordinary request can pick up the events that were left queued.
+          queueMicrotask(() => {
+            if (resume && !closed && !parked() && queue.length > 0) void drain();
+            else if (result.kind !== "sent") wake();
+          });
+        }
       });
     }
   }
