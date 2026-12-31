@@ -57,6 +57,11 @@ export interface RateLimitConfig<TContext = any> {
   >>;
   /** Key extractor for identifying clients. Default: uses authContext userId or "anonymous". */
   keyExtractor?: (ctx: TContext) => string | Promise<string>;
+  /**
+   * Send `datafn.rate_limit_near` when a client's count reaches `ratio` of its
+   * limit, rounded up. On at 0.8 by default; `false` turns it off.
+   */
+  nearLimit?: false | { ratio?: number };
 }
 
 export type ObservabilityConfig = ObservabilityInput<DataFnEvent> | (ObservabilityConfigInput<DataFnEvent> & {

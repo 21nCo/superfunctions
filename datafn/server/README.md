@@ -146,6 +146,12 @@ interface DatafnServerConfig<TContext = any> {
     maxPayloadBytes?: number;
   };
 
+  /** Rate limits per client. Off unless `enabled` is true. See "Near-limit event". */
+  rateLimit?: RateLimitConfig<TContext>;
+
+  /** Receivers for DataFn events, metrics, logs and timings */
+  observability?: ObservabilityConfig;
+
   /** Custom server time provider (for testing) */
   getServerTime?: () => number;
 
@@ -205,6 +211,38 @@ A list of one still returns a list by default. An empty list is authorized
 once by the plugins and host and returns an empty list without query hooks.
 Rate limiting and route response hooks still run once for the request.
 Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`.
+
+### Near-limit event
+
+When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
+as a client reaches 80% of a limit, rounded up, before the first
+`datafn.rate_limited`:
+
+```typescript
+const server = await createDatafnServer({
+  schema,
+  database,
+  rateLimit: { enabled: true, maxRequests: 100, windowSeconds: 60 },
+  observability: {
+    events: (event) => {
+      if (event.type === "datafn.rate_limit_near") {
+        console.warn(event.requestId, event.metadata);
+        // { action: "query", limit: 100, count: 80, windowMs: 60000 }
+      }
+    },
+  },
+});
+```
+
+There is one event per client, action and window. In `best-effort` mode, servers
+that share the cache can each send one. The event holds the `x-request-id` header
+as `requestId`, and never the client key, the path or a network address. The
+request waits for the receiver, as with the other events, and a receiver that
+fails does not change the answer. Plugin routes send neither this event nor
+`datafn.rate_limited`.
+
+Set `rateLimit.nearLimit` to `{ ratio: 0.5 }` for another mark, or to `false` to
+turn the event off.
 
 ### DbMapping
 

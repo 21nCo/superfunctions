@@ -5,6 +5,7 @@ export type DataFnEventType =
   | 'datafn.authorization.denied'
   | 'datafn.payload.rejected'
   | 'datafn.rate_limited'
+  | 'datafn.rate_limit_near'
   | 'datafn.request.failed'
   | 'datafn.retention.pruned'
   | 'datafn.retention.prune_failed'
@@ -29,6 +30,15 @@ export interface DataFnPayloadRejectedMetadata extends DataFnRequestEventMetadat
 
 export interface DataFnRateLimitedMetadata extends DataFnRequestEventMetadata {
   reason: 'rate-limit';
+}
+
+/** Holds no client key, path or address. */
+export interface DataFnRateLimitNearMetadata extends Record<string, unknown> {
+  action: DataFnAction;
+  limit: number;
+  /** Requests counted in the window, with this one. */
+  count: number;
+  windowMs: number;
 }
 
 export interface DataFnRequestFailedMetadata extends DataFnRequestEventMetadata {
@@ -77,6 +87,12 @@ export type DataFnRateLimitedEvent = ObservationEvent<
   DataFnRateLimitedMetadata
 >;
 
+export type DataFnRateLimitNearEvent = ObservationEvent<
+  'datafn',
+  'datafn.rate_limit_near',
+  DataFnRateLimitNearMetadata
+>;
+
 export type DataFnRequestFailedEvent = ObservationEvent<
   'datafn',
   'datafn.request.failed',
@@ -105,6 +121,7 @@ export interface DataFnEventMap {
   'datafn.authorization.denied': DataFnAuthorizationDeniedEvent;
   'datafn.payload.rejected': DataFnPayloadRejectedEvent;
   'datafn.rate_limited': DataFnRateLimitedEvent;
+  'datafn.rate_limit_near': DataFnRateLimitNearEvent;
   'datafn.request.failed': DataFnRequestFailedEvent;
   'datafn.retention.pruned': DataFnRetentionPrunedEvent;
   'datafn.retention.prune_failed': DataFnRetentionPruneFailedEvent;
