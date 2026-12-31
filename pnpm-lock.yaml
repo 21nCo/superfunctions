@@ -5792,6 +5792,9 @@ importers:
         specifier: 0.2.0
         version: 0.2.0
     devDependencies:
+      kysely:
+        specifier: 0.28.17
+        version: 0.28.17
       tsup:
         specifier: ^8.0.0
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.35)(supports-color@10.2.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.8.3)
