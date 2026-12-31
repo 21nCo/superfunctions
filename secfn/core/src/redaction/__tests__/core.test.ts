@@ -683,6 +683,22 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(`Authorization: ${marker} ${scheme} test-cred=part`, "test-cred=part", `Authorization: ${marker}`);
   });
 
+  const repr = (header: string) => `{'raw': '${header}', 'status': 401}`;
+  it.each([
+    ["an equals sign after a marker, inside single quotes", repr(`Authorization: Basic ${marker} test-cred=part`), "test-cred=part"],
+    ["a fold inside single quotes", repr(`Authorization: Bearer\n ${credential}`), credential],
+    ["a second scheme on a fold inside single quotes", repr(`Authorization: Bearer\n Custom ${credential}`), credential],
+    ["a second scheme on a fold after a marker", `Authorization: ${marker}\n Custom ${credential}`, credential],
+    ["quotes and a comma on a typed fold after a marker", `Authorization: string\n ${marker} Custom "testcred,tail"`, "testcred,tail"],
+    ["a third line after a type and a scheme", `Authorization: string\n Basic\n Token '${credential}'`, credential],
+    ["single quotes around a comma", "Authorization: Token 'testcred,tail' rejected", "testcred,tail"],
+    ["prose after a two-word placeholder", `Authorization: [not shown] ${credential} rejected`, credential],
+  ])("remembers a credential with %s", (_name, line, value) => {
+    const context = createRedactionContext();
+    context.clean(line);
+    expect(context.clean(`echo ${value} request finished`)).toBe(`echo ${marker} request finished`);
+  });
+
   it("keeps stack frames readable after an indented stack trace", () => {
     const context = createRedactionContext();
     context.clean("Authorization: Bearer\n    at Module._compile (node:internal/modules/cjs/loader:123:45)");

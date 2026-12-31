@@ -952,8 +952,9 @@ export type Mode = "hide" | "learn";
 /**
  * The value of every credential-named assignment and every bearer token in the view, as input spans. `marker` is the
  * text the context writes in place of a hidden part, so a header it already cleaned is recognized. An authorization
- * header is read twice, the second time only to remember more (see `secondReading`); `twice` is false in the test that
- * compares both readings with the first alone.
+ * header is read twice, the second time only to remember more (see `secondReading`). `twice` is there for one test,
+ * `authorization-readings.test.ts`, which passes `false` to compare both readings with the first alone; the engine
+ * never passes it.
  */
 export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide", marker = "", twice = true): Finding[] {
   const learning = mode === "learn";
@@ -1274,26 +1275,27 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   };
   /** Where the marker written at `index` ends in the view, also one holding a written escape, or -1. */
   const markerEnd = (index: number, to: number): number => {
-    const from = view.origin?.[index] ?? index;
-    if (marker === "" || view.source[from] !== marker[0]) return -1;
+    const source = (at: number): number => view.origin?.[at] ?? at;
+    const close = source(index) + marker.length;
+    if (marker === "" || view.source[source(index)] !== marker[0]) return -1;
     work.step(marker.length);
-    if (!view.source.startsWith(marker, from)) return -1;
-    let end = view.origin ? index + 1 : from + marker.length;
-    while (view.origin && end < to && view.origin[end] < from + marker.length) end += 1;
-    return end <= to && (view.origin?.[end] ?? end) === from + marker.length && (end === to || headerBlank(input[end])) ? end : -1;
+    if (!view.source.startsWith(marker, source(index))) return -1;
+    let end = index;
+    while (end < to && source(end) < close) end += 1;
+    return source(end) === close && (end === to || headerBlank(input[end])) ? end : -1;
   };
-  /** Where a placeholder another tool wrote, also one of several words, ends at `index` when another word follows it, or -1. */
+  /** Where a placeholder another tool wrote, also one of several words, ends when it starts at `index`, or -1. */
   const placeholderEnd = (index: number, to: number): number => {
     const closer = PLACEHOLDER_END.get(input[index]);
     if (closer === undefined) return -1;
     let end = index + 1;
     while (end < to && input[end] !== closer) end += 1;
     work.step(end - index);
-    return end + 1 < to && headerBlank(input[end + 1]) && wordAt(end + 1, to)[1] < to ? end + 1 : -1;
+    return end + 1 < to && headerBlank(input[end + 1]) ? end + 1 : -1;
   };
   /** Whether what starts at `from` is quoted or looks generated, so prose after a word is not read as its credential. */
   const credentialLike = (from: number, to: number, quotes: Quotes): boolean => {
-    if (from >= to || opensQuote(input, from, work)) return from < to;
+    if (opensQuote(input, from, work)) return true;
     let end = from;
     while (end < to && !CREDENTIAL_END.test(input[end]) && !(quotes.single !== null && input[end] === "'")) end += 1;
     work.step(end - from + 1);
@@ -1311,7 +1313,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     while (end < to && input[end] !== "'" && !CREDENTIAL_END.test(input[end])) end += 1;
     work.step(end - at + 1);
     if (end === start || end === to || input[end] !== "'") return -1;
-    asHeader(() => learnToken(start, end, quotes, whole));
+    learnToken(start, end, quotes, whole);
     return end;
   };
   /**
@@ -1327,10 +1329,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // After a marker, a scheme that carries one credential has no parameters (`[REDACTED] Basic a=b`).
     if (replaced && TOKEN_SCHEMES.has(scheme) && AUTH_PARAMS.test(token)) {
       add(start, end, true);
-      if (quote >= 0) add(start, quote, true, false, false, true);
+      if (quote >= 0) add(start, quote, true);
     }
-    // The quote the header is in closes after the padding, whatever quote comes next (`"… Basic YQ="" status=401"`).
-    if (scheme === "basic" && end === to && input[end] === '"' && input[end + 1] === '"' && quotes.double.includes(quoteLevel(end))) add(start, end, true);
     // Double quotes are part of a value only on a line folded after a type, which is read whole.
     if (replaced && end < to && opensQuote(input, start, work) && input[start] !== "'") learnContinuation(start, quotes, start);
     if (token[0] !== "'") return;
@@ -1353,18 +1353,13 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let replaced = false;
     const skip = (end: number): boolean => {
       if (end < 0) return false;
-      // A marker written with an escape may itself spell a credential.
-      if (!input.startsWith(marker, start) && markerEnd(start, to) === end) {
-        learnToken(start, end, quotes, true);
-        learnBeforeQuote(start, end, quotes, true);
-      }
       replaced = true;
       start = wordAt(end, to)[1];
       return true;
     };
     while (skip(markerEnd(start, to)) || skip(placeholderEnd(start, to)));
     if (start >= to) {
-      if (folds) secondFold(from, to, wordAlone(from, to), isSchemeName(marker.trim()), quotes);
+      if (folds) secondFold(from, to, wordAlone(from, to), false, quotes);
       return;
     }
     const [end, next] = wordAt(start, to);
@@ -1372,16 +1367,15 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const named = isSchemeName(first);
     const outer = inHeader;
     inHeader = outer && closed === to;
-    // Without a scheme's name the first word may be the credential itself, before prose or the quote that closes it.
-    const closes = next < to && quotes.single !== null && input[next] === "'";
-    if (!named && (replaced || closes || (next < to && TOKEN68.test(first) && !SCHEME_TOKEN.test(first)))) learnToken(start, closes ? end : to, quotes, true);
+    // A first word that names no scheme may be the credential itself, before prose.
+    if (replaced || (next < to && TOKEN68.test(first) && !SCHEME_TOKEN.test(first))) learnToken(start, to, quotes, true);
     if (replaced || closed === to) learnAgain(start, to, quotes, "", replaced);
     if (next < to && (!replaced || named || (SCHEME_TOKEN.test(first) && credentialLike(next, to, quotes)))) {
       start = next;
       while (skip(markerEnd(start, to)));
       // The first reading has this word already unless a marker or placeholder came before it.
-      if (replaced && start < to) learnToken(start, to, quotes, false);
-      if (start < to) learnAgain(start, to, quotes, first.toLowerCase(), replaced);
+      if (replaced) learnToken(start, to, quotes, false);
+      learnAgain(start, to, quotes, first.toLowerCase(), replaced);
     }
     inHeader = outer;
     if (folds) secondFold(from, to, next === to && !replaced, next === to && replaced && named, quotes);
@@ -1393,7 +1387,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const secondFold = (from: number, at: number, alone: boolean, labels: boolean, quotes: Quotes): void => {
     const content = continuation(at);
     if (content < 0) return;
-    if (!labels && typeAlone(from, at)) {
+    if (typeAlone(from, at)) {
       if (declares(content)) return;
       secondTypedFold(content, quotes);
       // The first word after a type may be the credential itself (`string | null\n <credential> rejected`).
@@ -1413,7 +1407,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     work.step(next - content + 1);
     const scheme = written.slice(content, word);
     STACK_FRAME.lastIndex = next;
-    if (next === word || next === input.length || isBreak(next) || !SCHEME_TOKEN.test(scheme) || (scheme === "at" && STACK_FRAME.test(input))) return;
+    if (!SCHEME_TOKEN.test(scheme) || (scheme === "at" && STACK_FRAME.test(input))) return;
     if (!credentialLike(next, input.length, quotes)) return;
     learnContinuation(at, quotes, next);
     learnBeforeQuote(next, input.length, quotes);
@@ -1423,7 +1417,6 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let end = content;
     while (end < input.length && !isBreak(end)) end += 1;
     work.step(end - content + 1);
-    learnBeforeQuote(content, end, quotes);
     // Only a scheme alone on that line labels a credential on the next one.
     secondReading(content, end, isSchemeName(written.slice(content, end).trim()), quotes, end);
   };
