@@ -248,8 +248,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   const workspaceDirectories = new Set(project.workspaces?.directories);
   const packageScopes = scopes.filter(({ cwd, dependencies }) =>
     manifestFiles.has(cwd) || workspaceDirectories.has(cwd) || dependencies.length > 0);
-  for (const scope of project.scopes) {
-    const { cwd, dependencies } = scope;
+  for (const { cwd, dependencies } of project.scopes) {
     const file = manifestAt(cwd);
     const functions = new Set<string>();
     installedByScope.set(cwd, functions);

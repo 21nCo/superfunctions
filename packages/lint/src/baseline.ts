@@ -96,9 +96,7 @@ async function readBaseline(cwd: string, file: string, atBase?: () => Promise<st
     if (source === undefined && !atBase && !await missingFile(file)) {
       // Another update may have just published the first baseline.
       source = await read();
-      if (source === undefined) {
-        throw new Error('The lint baseline must resolve to a regular file within the project directory.');
-      }
+      if (source === undefined) throw new Error('The lint baseline must resolve to a regular file within the project directory.');
     }
     const entries = source === undefined ? [] : parseBaseline(source);
     return new Map(entries.map(entry => [key(entry), entry]));
@@ -211,12 +209,14 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const blocking = new Set<BaselineIncrease>();
   const updated = new Map(previous);
   const lowerCounts: string[] = [];
+  const executableConfigs = project.scopes.filter(({ configPath }) => configPath && !configPath.endsWith('.json'));
   let shrinkBy = 0;
   for (const [id, entry] of previous) {
     if (changed && !changed.files.has(entry.file)) continue;
     const count = counts.get(id)?.count ?? 0;
     if (count >= entry.count || !await wasChecked(entry)) continue;
-    if (PACKAGE_RULES.has(entry.rule) || scan.installDependentRules.has(entry.rule)) {
+    if (PACKAGE_RULES.has(entry.rule) || scan.installDependentRules.has(entry.rule) ||
+        executableConfigs.some(scope => contains(scope.cwd, resolve(cwd, entry.file)))) {
       if (flags.updateBaseline && policy.forFile(resolve(cwd, entry.file))(entry.rule) !== 'off') lowerCounts.push(
         `  ${JSON.stringify(entry.file)}  ${entry.rule}  ${entry.fingerprint}  saved ${entry.count}, found ${count}`);
       continue;

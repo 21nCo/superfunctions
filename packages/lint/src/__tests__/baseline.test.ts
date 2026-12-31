@@ -573,15 +573,27 @@ describe('saved package entries', () => {
 });
 
 describe('install-dependent source counts', () => {
-  it('writes a stale-exception decrease when the expired configuration is removed', async () => {
-    const file = 'superfunctions.config.json';
+  it.each(['json', 'mjs'])('updates stale exceptions according to whether %s config can inspect installed packages',
+    async kind => {
+    const file = `superfunctions.config.${kind}`;
     const stale = 'superfunctions/stale-exception';
-    await write(file, JSON.stringify({ lint: { exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } }));
+    const config = { lint: { exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } };
+    if (kind === 'json') await write(file, JSON.stringify(config));
+    else await write(file, `
+      import { existsSync } from 'node:fs';
+      export default () => existsSync(new URL('./node_modules/test-custom/package.json', import.meta.url))
+        ? {} : ${JSON.stringify(config)};
+    `);
     expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ file, rule: stale }] });
-    await write(file, '{}');
-    expect(await lint({ updateBaseline: true })).toMatchObject({
-      didUpdate: true, shrinkBy: 1, updateNotice: undefined,
+    const saved = await readFile(baselinePath, 'utf8');
+    if (kind === 'json') await write(file, '{}');
+    else await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0"}');
+    const update = await lint({ updateBaseline: true });
+    expect(update).toMatchObject({
+      didUpdate: kind === 'json', shrinkBy: kind === 'json' ? 1 : 0,
+      updateNotice: kind === 'json' ? undefined : expect.stringContaining(stale),
     });
+    if (kind === 'mjs') expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 
   it('keeps and lists a lexer finding absent once TypeScript parses the same file', async () => {
