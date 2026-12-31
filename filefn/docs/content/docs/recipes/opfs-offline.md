@@ -9,7 +9,7 @@ Goal: a flaky-network-friendly upload that persists across tab reloads and resum
 
 ## Enable
 
-Upgrade the server first: built-in replay needs a server that confirms the replay scope (on npm, `@filefn/server` 0.8.1 or later) and its [schema version 2 upgrade](../reference/schema). See the [client 0.5 migration](../reference/changelog).
+Upgrade the server first: built-in replay needs a server that confirms the replay scope (on npm, `@filefn/server` 0.8.1 or later) and its [schema version 2 upgrade](https://filefn.com/docs/reference/schema). See the [client 0.5 migration](https://filefn.com/docs/reference/changelog).
 
 Start one client and its sync when your app initializes a signed-in session, including after a reload. `readSession` reads your current local session without a network request, including any account changes from other tabs.
 
@@ -56,7 +56,7 @@ export function startOfflineUploads(session: Session, readSession: () => Session
 }
 ```
 
-Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](../frameworks/sveltekit#client-wiring) for a framework example.
+Keep the returned client for that user and tenant. Call `client.dispose()` on sign-out, before creating a client for a different account, and when your app tears down the session. Disposal stops the sync and keeps its queued uploads for the next time that account signs in. See the [SvelteKit root layout](https://filefn.com/docs/frameworks/sveltekit#client-wiring) for a framework example.
 
 Where `capabilities().durable` is false, an upload started offline is refused with `FILEFN_QUEUE_REFUSED`. Otherwise, every `uploadFile(...)` call made offline:
 
@@ -92,7 +92,7 @@ for (const entry of await queue.list()) {
 for an "uploads in progress" UI that survives reloads. Do not read the
 pre-0.5 unscoped `OPFSStore` for this: it cannot see the partitioned journals,
 and its records belong to no verified principal (see
-[Features › Offline](../features/offline) for `listLegacyUploads` and
+[Features › Offline](https://filefn.com/docs/features/offline) for `listLegacyUploads` and
 `migrateLegacyUpload`).
 
 ## Cancelling
@@ -102,7 +102,7 @@ const handle = client.uploadFile({ policy: "user-image", file });
 handle.abort();
 ```
 
-For an upload staged offline, aborting before the first upload request is admitted removes the staged generation without sending a request. Once a request has been admitted, `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation stays in the queue. Use `client.getOfflineQueue().cancel(...)` to request cancellation of that generation. See [Features › Offline](../features/offline) for how cancellation interacts with publication.
+For an upload staged offline, aborting before the first upload request is admitted removes the staged generation without sending a request. Once a request has been admitted, `done()` rejects with `FILEFN_QUEUE_UPLOAD_STARTED` and the generation stays in the queue. Use `client.getOfflineQueue().cancel(...)` to request cancellation of that generation. See [Features › Offline](https://filefn.com/docs/features/offline) for how cancellation interacts with publication.
 
 For a direct online upload, `abort()` cancels in-flight upload requests. There is no staged generation to cancel or resume.
 
@@ -142,5 +142,5 @@ client.dispose();                           // at session teardown, stops the sy
 
 ## See also
 
-- [Features › Offline](../features/offline) — full reference.
-- [Core Concepts › Offline](../core-concepts/offline) — design rationale.
+- [Features › Offline](https://filefn.com/docs/features/offline) — full reference.
+- [Core Concepts › Offline](https://filefn.com/docs/core-concepts/offline) — design rationale.

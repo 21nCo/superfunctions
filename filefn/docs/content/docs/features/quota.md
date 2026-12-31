@@ -77,9 +77,9 @@ Your client UI can show "you're at 99.5 GiB of 100 GiB; this upload would exceed
 
 ## Quota and dedup
 
-Every upload counts against quota with its full size, also when an equal file is already stored. See [Dedup](./dedup).
+Every upload counts against quota with its full size, also when an equal file is already stored. See [Dedup](https://filefn.com/docs/features/dedup).
 
 ## See also
 
-- [Core Concepts › Security](../core-concepts/security) — quota as a DoS mitigation.
-- [Recipes › Tenant isolation](../recipes/tenant-isolation).
+- [Core Concepts › Security](https://filefn.com/docs/core-concepts/security) — quota as a DoS mitigation.
+- [Recipes › Tenant isolation](https://filefn.com/docs/recipes/tenant-isolation).

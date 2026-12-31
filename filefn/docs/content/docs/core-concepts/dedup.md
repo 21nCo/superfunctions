@@ -20,7 +20,7 @@ const fileFn = createFileFn({
 
 ## Copies shared by an earlier version
 
-Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](../reference/schema#upgrade-to-schema-version-3) before the server starts.
+Files that already share a stored copy stay as they are and stay readable. FileFn looks for other users of a stored object before it deletes the object, so the shared copy stays until the last file that uses it is deleted. The shared copies themselves need no migration. The update to 0.10.0 does need the [upgrade to schema version 3](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/reference/schema.md#upgrade-to-schema-version-3) before the server starts.
 
 To find shared copies, look for `fileVersions` rows with the same `storageKey` in the same store; this is only for looking, not for deciding what to delete. The store is the row's `storageTarget`; for an older row without one, it is the storage target of the file's policy. The same key in two stores is two separate objects. If your storage adapter has only one store, comparing the keys is enough.
 

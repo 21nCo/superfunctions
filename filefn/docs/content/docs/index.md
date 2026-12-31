@@ -7,7 +7,9 @@ description: Self-hosted, framework-agnostic file uploads, storage, and processi
 
 **FileFn** is a self-hosted file kernel you mount on the stack you already have. Configure storage and a database adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile, and Python backends. It runs anywhere Node, Bun, or Python runs.
 
-**Status:** beta, pre-1.0. `@filefn/server` is 0.7.5 and `@filefn/client` 0.4.3 on npm, and every FileFn package is 0.x, so minor releases can change the API. You need both: the client talks to a FileFn server you run. The Python package is alpha, and PyPI has `filefn` 0.2.1, behind the 0.3 source these docs describe. The Swift packages have no tagged release yet: you install them from the repository's `dev` branch.
+**Status:** the server and JavaScript client are in beta. The client talks to a
+FileFn server you run. The Python package is in alpha, and Swift packages are
+available from the repository's `dev` branch.
 
 It is intentionally _unopinionated_ where it matters and _opinionated_ where it pays off:
 
@@ -20,9 +22,9 @@ It is intentionally _unopinionated_ where it matters and _opinionated_ where it 
 
 ## Pick where to start
 
-If you have **15 minutes**, follow the [Getting Started](./getting-started) tutorial — it runs through `createFileFn`, mounting on Hono, configuring policies, and uploading your first file end to end.
+If you have **15 minutes**, follow the [Getting Started](https://filefn.com/docs/getting-started) tutorial to set up FileFn on Hono, configure policies, and upload your first file.
 
-If you want a **per-stack quickstart**, jump to [Quickstart](./quickstart) for setup recipes scoped to your framework: Node + Hono, Bun, Express, SvelteKit, Next.js App Router, FastAPI, Flask, or Swift on iOS.
+If you want a **per-stack quickstart**, jump to [Quickstart](https://filefn.com/docs/quickstart) for setup recipes scoped to your framework: Node + Hono, Bun, Express, SvelteKit, Next.js App Router, FastAPI, Flask, or Swift on iOS.
 
 If you're **comparing tools**, the highlights below are a cheatsheet against UploadThing, Uppy server, S3-direct uploads, and rolling your own.
 
@@ -42,20 +44,20 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 | Render intents | Single `getRenderable` API that picks the right artifact (thumbnail/preview/full/download) and falls back to placeholders | bundled |
 | Checksums | SHA-256 checksum of each completed upload. Every upload keeps its own stored copy in this version | opt-in via `dedup.enabled` |
 | Native handoff | WKWebView bridge with asset-handle uploads, native preview URLs, and a stable handshake protocol | `@filefn/swift-bridge` + `FileFnWebViewBridgeHost` |
-| OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](./api) |
+| OpenAPI | One OpenAPI 3.1 client contract shared by the Node, Python and Swift SDKs | [API reference](https://filefn.com/docs/api) |
 
 ## SDK matrix
 
 | SDK | Package | Server / Client | Status |
 | --- | --- | --- | --- |
-| Server kernel (Node) | `@filefn/server` | Server | 0.7, beta |
-| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | 0.4, beta |
-| Python kernel | `filefn` (PyPI) | FastAPI, Flask, Starlette | Alpha; PyPI 0.2.1 is behind these docs |
+| Server kernel (Node) | `@filefn/server` | Server | Beta |
+| Browser client | `@filefn/client` | Browser, Node, Bun, Deno | Beta |
+| Python kernel | `filefn` (PyPI) | FastAPI, Flask, Starlette | Alpha |
 | Swift client | `FileFnClient` (SwiftPM) | iOS, macOS — bearer + native handoff | No tagged release; install from `dev` |
 | SwiftUI helpers | `FileFnSwiftUI` (SwiftPM) | iOS, macOS | No tagged release; install from `dev` |
-| WKWebView bridge | `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` | iOS, macOS, JS | `@filefn/swift-bridge` 0.0.2; Swift side from `dev` |
-| Processing | `@filefn/processing` | Server | 0.4, beta |
-| Viewer | `@filefn/viewer` | Browser, Node | 0.1, beta |
+| WKWebView bridge | `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` | iOS, macOS, JS | Swift side from `dev` |
+| Processing | `@filefn/processing` | Server | Beta |
+| Viewer | `@filefn/viewer` | Browser, Node | Beta |
 
 ## How is this different from…
 
@@ -66,14 +68,14 @@ If you're **comparing tools**, the highlights below are a cheatsheet against Upl
 
 ## Where to go next
 
-- [Getting Started](./getting-started) — install, configure, and upload your first file.
-- [Quickstart](./quickstart) — per-framework setup walkthroughs.
-- [Core Concepts](./core-concepts) — upload sessions, policies, render intents, the canonical envelope/error model, and the offline pipeline.
-- [Features](./features) — every bundled feature documented end to end.
-- [SDKs](./sdk) — `@filefn/server`, `@filefn/client`, the Python package, Swift, the WKWebView bridge, and the viewer.
-- [Adapters](./adapters) — storage, database, and processing adapters.
-- [Frameworks](./frameworks) — Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask.
-- [Recipes](./recipes) — copy-pasteable solutions for common flows.
-- [API Reference](./api) — OpenAPI-backed endpoint documentation, derived from the canonical client contract.
-- [Administration](./admin) — scoped FileFn operations for your own admin console.
-- [AI resources](./ai-resources) — `llms.txt`, MCP, and Skills for coding assistants.
+- [Getting Started](https://filefn.com/docs/getting-started) — install, configure, and upload your first file.
+- [Quickstart](https://filefn.com/docs/quickstart) — per-framework setup walkthroughs.
+- [Core Concepts](https://filefn.com/docs/core-concepts) — upload sessions, policies, render intents, the canonical envelope/error model, and the offline pipeline.
+- [Features](https://filefn.com/docs/features) — every bundled feature documented end to end.
+- [SDKs](https://filefn.com/docs/sdk) — `@filefn/server`, `@filefn/client`, the Python package, Swift, the WKWebView bridge, and the viewer.
+- [Adapters](https://filefn.com/docs/adapters) — storage, database, and processing adapters.
+- [Frameworks](https://filefn.com/docs/frameworks) — Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask.
+- [Recipes](https://filefn.com/docs/recipes) — copy-pasteable solutions for common flows.
+- [API Reference](https://filefn.com/docs/api) — OpenAPI-backed endpoint documentation, derived from the canonical client contract.
+- [Administration](https://filefn.com/docs/admin) — scoped FileFn operations for your own admin console.
+- [AI resources](https://filefn.com/docs/ai-resources) — `llms.txt`, MCP, and Skills for coding assistants.
