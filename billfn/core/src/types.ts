@@ -119,6 +119,8 @@ export interface BillFnBillingAccount {
   currency?: string;
   region?: string;
   metadata?: Record<string, unknown>;
+  /** Internal reservation value used for atomic checkout admission. */
+  checkoutReservation?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -184,6 +186,7 @@ export interface BillFnCheckoutSession {
   providerChargeId?: string;
   status: CheckoutSessionStatus;
   checkoutUrl?: string;
+  expiresAt?: string | null;
   clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
   /** As on `BillFnSubscription`. Internal. */
@@ -533,6 +536,10 @@ export interface BillFnProviderCapabilities {
   createCheckout: boolean;
   /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
   checkoutTrialOverride?: boolean;
+  /** Accepted checkout lifetimes, in milliseconds, counted from when the provider creates the session. */
+  checkoutExpiry?: { minMs: number; maxMs: number; stepMs: number };
+  /** A declined payment leaves its checkout link usable for another attempt. */
+  checkoutRetriesPayment?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -696,6 +703,8 @@ export interface BillFnCreateCheckoutInput {
   price: BillFnPriceDefinition;
   /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
   applyTrial?: boolean;
+  /** Supplied when the host has enabled single-open checkout and this adapter supports expiry. */
+  expiry?: { ttlMs: number };
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -1013,6 +1022,11 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
+    /**
+     * Allow one open Dodo checkout per billing account across all prices for this duration, in milliseconds. Apple
+     * takes no part, and any other configured provider is refused at start-up.
+     */
+    singleOpenCheckout?: { ttlMs: number };
     /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
     allowedReturnOrigins?: string[];
     /** Permits any valid checkout return origin when `allowedReturnOrigins` is omitted. */
