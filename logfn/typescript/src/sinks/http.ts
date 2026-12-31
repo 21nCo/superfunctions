@@ -149,8 +149,8 @@ export interface HttpSinkStats {
 export interface HttpSink extends Sink {
   /**
    * Send or drop every event accepted before the call; never rejects. On a hidden
-   * browser page the memory queue sends only what fits in keepalive requests, and
-   * this resolves with the rest still queued. With
+   * browser page or during a pending beforeunload hook, the memory queue flushes
+   * only what fits in keepalive requests and resolves with the rest still queued. With
    * offlineBuffer "indexeddb" it rejects when events could not be stored, sent
    * or removed after sending; stored events stay stored.
    */
@@ -363,9 +363,9 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   const counters = { sent: 0, dropped: 0, failedBatches: 0 };
   const droppedByReason: Record<HttpSinkDropReason, number> = { queue_full: 0, delivery_failed: 0, closed: 0, redaction_failed: 0 };
   let accepted = 0;
-  // The batch of the running drain, and the kind of its request while one is open
+  // The running batch and the events actually carried by its current request
   let active: MemoryEvent[] = [];
-  let activeRequest: "keepalive" | "ordinary" | null = null;
+  let activeRequest: { items: MemoryEvent[]; keepalive: boolean } | null = null;
   // Events in the open requests of handOver(), some of them also in `active`
   const handed = new Set<MemoryEvent>();
   // `accepted` at the last handOver()
@@ -377,6 +377,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   let draining: Promise<void> | null = null;
   let retryPaused = false;
   let endBackoff: (() => void) | undefined;
+  let deferredForUnload = false;
   // Background timers never keep a Node process alive, but while a caller
   // awaits flush() or close() the retry backoff and request timeout must.
   const deliveryTimers = new Set<Timer>();
@@ -484,9 +485,27 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     return page !== undefined && !closed && typeof document !== "undefined" && document.visibilityState === "hidden";
   }
 
+  function pendingUnload(): boolean {
+    return !closed && page !== undefined && hasBeforeUnloadFlush(page);
+  }
+
+  function deferForUnload(limit: number): boolean {
+    // A pending hook can contain arbitrary caller code. Defer the ordinary
+    // drain only while this sink's own keepalive handover still holds events.
+    if (!pendingUnload() || !handoverPending(limit)) return false;
+    deferredForUnload = true;
+    return true;
+  }
+
+  function retryBlocked(items: MemoryEvent[]): boolean {
+    if (retryPaused || parked()) return true;
+    return pendingUnload() && items.some(({ keep }) => keep);
+  }
+
   // `handover` is the size of a body for which handOver() took the room.
   async function attempt(items: MemoryEvent[], handover = 0): Promise<AttemptResult> {
-    const body = JSON.stringify({ events: unsentOf(items) });
+    const requested = items.filter(({ done }) => !done);
+    const body = JSON.stringify({ events: requested.map(({ event }) => event) });
     const fetchImpl: HttpSinkFetch =
       options.fetch ??
       ((target, init) => (globalThis.fetch as unknown as HttpSinkFetch)(target, init));
@@ -511,7 +530,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     const reserved = keepalive ? size : 0;
     if (!handover) {
       keepaliveBytes += reserved;
-      activeRequest = keepalive ? "keepalive" : "ordinary";
+      activeRequest = { items: requested, keepalive };
     }
 
     // Every response is released, also one that arrives after the timeout (a
@@ -562,7 +581,10 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     } catch (error) {
       return { kind: "retry", error: toError(error) };
     } finally {
-      if (!handover) activeRequest = null;
+      if (!handover) {
+        activeRequest = null;
+        progressed();
+      }
       stopTimer(timer);
       // Ends whatever the attempt still holds (a timed-out request, a body
       // stream) on every outcome; a settled request is not affected.
@@ -574,10 +596,10 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     let failure: DeliveryFailure = { error: new Error("not sent") };
     for (let index = 0; index < attempts; index++) {
       if (index > 0) {
-        if (retryPaused || parked()) break;
+        if (retryBlocked(items)) break;
         // Exponential backoff with jitter
         await delay(backoffMs * Math.pow(2, index - 1) + Math.random() * 100);
-        if (retryPaused || parked()) break;
+        if (retryBlocked(items)) break;
       }
       // A handover may have sent the events meanwhile.
       if (items.every(({ done }) => done)) return null;
@@ -872,6 +894,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       handOver();
       return Promise.resolve();
     }
+    if (deferForUnload(limit)) return Promise.resolve();
     let settle!: () => void;
     const current = new Promise<void>((resolve) => {
       settle = resolve;
@@ -881,7 +904,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       try {
         if (stored && !storedClosed && !retryTimer) await drainStored(stored, limit, only);
         let sentThrough = 0;
-        while (queue.length > 0 && !parked()) {
+        while (queue.length > 0 && !parked() && !deferForUnload(limit)) {
           // A handover can remove an entry or put an earlier one back.
           const start = queue.findIndex(({ position }) => position > sentThrough);
           if (start === -1 || queue[start].position > limit) break;
@@ -932,14 +955,13 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     progressed();
   }
 
-  function unsentOf(items: MemoryEvent[]): LogEvent[] {
-    return items.filter(({ done }) => !done).map(({ event }) => event);
-  }
-
   // Two requests can hold an event; it counts once.
   function confirm(items: MemoryEvent[]): void {
-    counters.sent += unsentOf(items).length;
-    for (const item of items) item.done = true;
+    for (const item of items) {
+      if (item.done) continue;
+      counters.sent += 1;
+      item.done = true;
+    }
   }
 
   function lose(lost: MemoryEvent[], reason: HttpSinkDropReason, error?: Error): void {
@@ -968,7 +990,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     for (const item of active) item.keep = true;
     let room = KEEPALIVE_MAX_BYTES - keepaliveBytes;
     const groups: Array<{ items: MemoryEvent[]; bytes: number }> = [];
-    for (const item of activeRequest === "keepalive" ? queue : [...active, ...queue]) {
+    for (const item of activeRequest?.keepalive ? queue : [...active, ...queue]) {
       if (room <= EMPTY_BODY_BYTES) break;
       if (item.done || handed.has(item)) continue;
       item.bytes ??= encoder.encode(JSON.stringify(item.event)).length;
@@ -1001,6 +1023,10 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           // The running drain queues the events it still holds.
           requeue(items.filter((item) => !item.done && !active.includes(item)));
           wake();
+        }
+        if (deferredForUnload && handed.size === 0) {
+          deferredForUnload = false;
+          if (!closed && !parked() && queue.length > 0) void drain();
         }
         progressed();
       });
@@ -1073,11 +1099,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   } as HttpSink;
 
-  // Whether a flush of the first `target` accepted events has to go on: an open request
-  // holds one, also one that another request already delivered, or one is still to be sent.
-  function unsettled(target: number, handoverOnly: boolean): boolean {
-    if (!handoverOnly && (queue[0]?.position ?? Infinity) <= target) return true;
-    if (active.some(({ done, position }) => position <= target && (!done || activeRequest !== null))) return true;
+  function handoverPending(target: number): boolean {
     for (const { position } of handed) if (position <= target) return true;
     return false;
   }
@@ -1095,9 +1117,17 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
       if (!stored && !unloading) clearFlushTimer();
       const failure = stored && !storedClosed ? await flushStored(stored) : null;
       if (parked() || (unloading && accepted > offered)) handOver();
-      while (unsettled(target, unloading || parked())) {
+      let first = true;
+      for (;;) {
+        const queued = !unloading && !parked() && (queue[0]?.position ?? Infinity) <= target;
+        const inHandover = handoverPending(target);
+        const inDrain = active.some(({ done, position }) => !done && position <= target);
+        const inRequest = activeRequest?.items.some(({ position }) => position <= target);
+        if (!queued && !inHandover && !inDrain && !inRequest) break;
         const seen = progress;
-        if (!unloading && !parked() && !draining && (queue[0]?.position ?? Infinity) <= target) void drain(target);
+        // After the initial pass, let a failed handover rejoin its batch before retrying.
+        if (queued && !draining && (first || !inHandover)) void drain(target);
+        first = false;
         if (progress === seen) await new Promise<void>((resolve) => progressWaiters.push(resolve));
       }
       if (failure) throw failure;
@@ -1108,7 +1138,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
 
   // onError was already told of a failure, so a caller may ignore the result.
   sink.flush = (): Promise<void> => {
-    const flushed = flush(!closed && page !== undefined && hasBeforeUnloadFlush(page));
+    const flushed = flush(pendingUnload());
     ignoreRejection(flushed);
     return flushed;
   };

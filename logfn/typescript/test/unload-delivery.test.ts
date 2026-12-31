@@ -672,6 +672,25 @@ describe("memory queue of a hidden or closing page", () => {
     expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
   });
 
+  it("defers an elapsed interval while a visible beforeunload flush waits for keepalive", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch);
+    const { wrapper, flushed } = wrappedHook(sink);
+    wrapper([event("a"), eventOf("b", LIMIT + 1)]);
+    unload();
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    expect(seen()).toEqual([["a", true]]);
+    expect(flushed).not.toHaveBeenCalled();
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 1, sent: 0, dropped: 0 });
+    replies[0].resolve(ok);
+    await settle();
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(seen()).toEqual([["a", true], ["b", false]]);
+    replies[1].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 0 });
+  });
+
   it.each([false, true])("requeues a retry on hide without waiting for backoff (already waiting: %s)", async (alreadyWaiting) => {
     const { fetch, replies, seen } = openFetch();
     const sink = http(fetch, { batch: 1, retry: { attempts: 3, backoffMs: 5_000 } });
@@ -718,6 +737,32 @@ describe("memory queue of a hidden or closing page", () => {
     replies[2].resolve(ok);
     await settle();
     expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 3, dropped: 0 });
+  });
+
+  it("stops waiting for a confirmed event when its own request fails and only a later event will retry", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch, { batch: 2, retry: { attempts: 2, backoffMs: 5_000 } });
+    sink([event("x"), event("y")]);
+    sink([event("a")]);
+    const flushed = vi.fn();
+    void sink.flush().then(flushed);
+    sink([eventOf("b", LIMIT + 1)]);
+    replies[0].resolve(ok);
+    await settle();
+    unload();
+    expect(seen()).toEqual([["xy", true], ["ab", false], ["a", true]]);
+    replies[2].resolve(ok);
+    await settle();
+    expect(flushed).not.toHaveBeenCalled();
+    replies[1].resolve(unavailable);
+    await settle();
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(seen()).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(seen()[3]).toEqual(["b", false]);
+    replies[3].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 4, dropped: 0 });
   });
 
   it.each([
