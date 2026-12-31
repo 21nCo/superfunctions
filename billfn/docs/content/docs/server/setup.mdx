@@ -183,6 +183,10 @@ payment notice confirms settlement after expiry, BillFn writes one
 `checkout.paid_after_expiry` billing event for that checkout. Any refund is a
 separate host decision.
 
+Until a later version, restoring an older payment or completing a payment
+after a decline can miss the late-payment event. A database error just before
+the call to Dodo can leave the reservation in place until it expires.
+
 ## Refunds Through the Router
 
 `POST /billfn/subscriptions/refund` is off by default. Refunds move money, so
