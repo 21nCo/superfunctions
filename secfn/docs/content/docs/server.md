@@ -5,6 +5,8 @@ description: Configure persistence, encryption, host context, and route mounting
 
 Create the server with an adapter-backed database, encryption key source, trusted request context, and host authorization. The returned object contains `router`, `vault`, `access`, `rateLimit`, `audit`, `scanner`, and `getSchema()`.
 
+See [Declare and start separately](/docs/getting-started#declare-and-start-separately) for the setup available in the current source.
+
 ```ts
 import type { Adapter } from "@superfunctions/db";
 import { createSecFnServer, type SecFnAdminAction, type SecFnRequestContext } from "@secfn/server";

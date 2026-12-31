@@ -5,6 +5,7 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
+import { hashAuthFnOAuthCodePlacement } from 'authfn/core/credential-placement';
 import {
   AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED,
   AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT,
@@ -408,21 +409,30 @@ export async function createGrantWithCode(
   }
 ): Promise<{ grantId: string; code: string }> {
   const { redirectUri, codeChallenge, now, ...shared } = input;
-  const grant = await createGrant(store, { ...shared, now });
-
+  const placement = placementOf(store); // A misconfigured placement fails before any write.
   const code = createSecret('oac');
+  const codeHash = hashSecret(code);
+  const expiresAt = addSeconds(now, OAUTH_AUTHORIZATION_CODE_TTL_SECONDS);
+  const retire = placement && await indexAuthFnCredentialPlacements(placement, [
+    { credentialHash: hashAuthFnOAuthCodePlacement(codeHash), userId: shared.userId, expiresAt }
+  ]);
+  const onWriteFailure = (error: unknown): never => {
+    void retire?.().catch(() => undefined);
+    throw error;
+  };
+  const grant = await createGrant(store, { ...shared, now }).catch(onWriteFailure);
   const record: OAuthAuthorizationCodeRecord = {
     ...shared,
     id: createIdentifier(CODE_ID_PREFIX),
-    codeHash: hashSecret(code),
+    codeHash,
     grantId: grant.id,
     redirectUri,
     codeChallenge,
-    expiresAt: addSeconds(now, OAUTH_AUTHORIZATION_CODE_TTL_SECONDS),
+    expiresAt,
     consumedAt: null,
     createdAt: now
   };
-  await insertForUser(store, MODELS.codes, record);
+  await insertForUser(store, MODELS.codes, record).catch(onWriteFailure);
   return { grantId: grant.id, code };
 }
 
@@ -981,7 +991,7 @@ async function isCommittedToken(store: OAuthStore, record: OAuthTokenRecord): Pr
  */
 export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnCredentialPlacementSource {
   return {
-    async *scan({ now, pageSize }) {
+    async *scan({ now, pageSize, includeExpiredRotations }) {
       let after: string | undefined;
       for (;;) {
         const page = await store.database.findMany<OAuthTokenRecord>({
@@ -994,9 +1004,11 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
         // Read once per page, and only for a row that needs it; each read is awaited where it starts.
         const grants = new Map<string, Promise<OAuthGrantRecord | null>>();
         const owners = new Map<string, Promise<boolean>>();
+        const liveTokens = new Map<string, Promise<boolean>>();
         const lookups = {
           grant: (grantId: string) => cached(grants, grantId, () => findGrant(store, grantId)),
-          ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId))
+          ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId)),
+          hasLiveToken: includeExpiredRotations ? (id: string) => cached(liveTokens, id, () => grantHasLiveToken(store, id, now)) : undefined
         };
         for (const record of page) {
           const status = await scannedTokenStatus(store, record, now, lookups); // NOSONAR S9382: paged scan
@@ -1042,9 +1054,8 @@ function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Prom
 }
 
 /**
- * Expiry first; an expired token reads only its owner (so a deleted user's
- * kept row is removed), and never fails on that read; then the owner, then
- * the grant, so an expired token never waits on a grant lookup.
+ * An expired rotation still ends its grant on replay while another token is
+ * live. Other expired rows only read the owner for orphan cleanup.
  */
 async function scannedTokenStatus(
   store: OAuthStore,
@@ -1053,18 +1064,36 @@ async function scannedTokenStatus(
   lookups: {
     grant: (grantId: string) => Promise<OAuthGrantRecord | null>;
     ownerExists: (userId: string) => Promise<boolean>;
+    hasLiveToken?: (grantId: string) => Promise<boolean>;
   }
 ): Promise<AuthFnStoredCredentialStatus> {
-  if (record.expiresAt.getTime() <= now.getTime()) {
+  const expired = record.expiresAt.getTime() <= now.getTime();
+  const rotated = record.kind === 'refresh' && !!record.rotatedAt;
+  if (expired && (!rotated || !lookups.hasLiveToken)) {
     // A deleted user's row that account deletion kept is still removed once it
     // expires; a failed owner read leaves it expired, so the scan goes on.
     return (await lookups.ownerExists(record.userId).catch(() => true)) ? 'expired' : 'orphaned';
   }
   if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
   const grant = await lookups.grant(record.grantId);
-  if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
-  if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
+  if (record.revokedAt || !grant || grant.revokedAt) return expired ? 'expired' : 'revoked';
+  if (rotated) return !expired || await lookups.hasLiveToken?.(record.grantId) ? 'rotated' : 'expired';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
+}
+
+async function grantHasLiveToken(store: OAuthStore, grantId: string, now: Date): Promise<boolean> {
+  const tokens = await store.database.findMany<OAuthTokenRecord>({
+    model: MODELS.tokens,
+    where: [
+      { field: 'grantId', operator: 'eq', value: grantId },
+      { field: 'expiresAt', operator: 'gt', value: now }
+    ],
+    namespace: namespace(store)
+  });
+  for (const token of tokens) {
+    if (!token.revokedAt && !token.rotatedAt && await isCommittedToken(store, token)) return true; // NOSONAR S9382: stop at the first live token
+  }
+  return false;
 }
 
 /** The user still exists (disabled or not). */

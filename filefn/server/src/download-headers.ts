@@ -291,6 +291,7 @@ export interface DownloadMountFiles<Ctx> {
     ctx: Ctx,
     options?: { disposition: 'inline' | 'attachment' },
   ): Promise<DownloadMountDescriptor>;
+  /** Opens the bytes for the authorized file and version and returns their IDs. */
   getDownloadStream(fileId: string, versionId: string | undefined, ctx: Ctx): Promise<DownloadHeadersInput & {
     fileId: string;
     versionId: string;
@@ -373,10 +374,10 @@ export function createFileDownloads(config: Pick<
 
 /** What a mount reports to the host. Only controlled fields and messages are emitted; credentials are never included. */
 export interface DownloadMountDiagnostic {
-  operation: 'describe';
-  /** `signed`: a storage URL; `proxy`: the host's proxy; `error`: the request failed. */
+  operation: 'describe' | 'proxy';
+  /** `signed`: a storage URL; `proxy`: the host's proxy; `error`: the request or stream failed. */
   outcome: 'signed' | 'proxy' | 'error';
-  /** Why a proxy URL was given instead of signing, or why the request failed. */
+  /** Why a proxy URL was given instead of signing, or why the request or stream failed. */
   reason?: string;
   /**
    * The requested file and version IDs. They are redacted until authorization
@@ -397,8 +398,8 @@ export interface DownloadMountOptions<Ctx> {
    * The host's proxy route for a file or version, e.g.
    * `/files/proxy/files/:fileId/download?disposition=inline`; the host's proxy
    * applies the disposition. An omitted version lets the route resolve the
-   * current version at fetch time. The proxy must authorize the request and
-   * check that the version it resolves can stream.
+   * current version at fetch time. Pass the host-authenticated request and
+   * its disposition to `proxy` when the URL is fetched.
    */
   proxyUrl(fileId: string, versionId: string | undefined, disposition: 'inline' | 'attachment'): string;
   /**
@@ -423,7 +424,7 @@ export interface DownloadMountOptions<Ctx> {
    * no effect while `signerGuaranteesSafeHeaders` is `false`. Default false.
    */
   signerEnforcesAttachment?: boolean;
-  /** Receives diagnostics per request, with no credentials. */
+  /** Receives diagnostics per request (and on mid-stream proxy failure), with no credentials. */
   onDiagnostic?: (diagnostic: DownloadMountDiagnostic) => void;
 }
 
@@ -498,7 +499,12 @@ function asFileFnError(error: unknown): { code: string; status: number } | null 
  * credentials cannot leak through them.
  */
 function failureOf(error: unknown): FailureShape {
-  const fileFnError = asFileFnError(error);
+  let fileFnError: ReturnType<typeof asFileFnError> = null;
+  try {
+    fileFnError = asFileFnError(error);
+  } catch {
+    // Upstream error properties may throw when read. Use the generic failure.
+  }
   if (fileFnError && KNOWN_ERROR_CODES.has(fileFnError.code)) {
     const status =
       Number.isInteger(fileFnError.status) && fileFnError.status >= 400 && fileFnError.status <= 599
@@ -515,8 +521,8 @@ function failureOf(error: unknown): FailureShape {
 
 /**
  * Authorises the caller and verifies that the requested version (the file's
- * current one when `versionId` is omitted) exists, before anything is signed.
- * Returns the verified version ID and its streaming capability as values.
+ * current one when `versionId` is omitted) exists, before anything is signed
+ * or streamed. Returns the verified version ID and its streaming capability as values.
  */
 async function authorizeDownloadTarget<Ctx>(
   files: DownloadMountFiles<Ctx>,
@@ -538,33 +544,101 @@ async function authorizeDownloadTarget<Ctx>(
   return { versionId: targetVersionId, canStream: version.canStream };
 }
 
-/** The describe handler of a download mount, for callers the host authenticated as `Ctx`. */
+const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)!.get!;
+
+function guardDownloadStream(
+  reader: ReadableStreamDefaultReader<unknown>,
+  onStreamError: (error: unknown) => FileFnError,
+): ReadableStream<Uint8Array> {
+  let active: ReadableStreamDefaultReader<unknown> | null = reader;
+  let cancelled = false;
+  let reported = false;
+
+  const release = (target: ReadableStreamDefaultReader<unknown> | null) => {
+    if (!target) return;
+    try {
+      target.releaseLock();
+    } catch {
+      // Reader may already be released or awaiting cancellation.
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const current = active;
+      if (!current || cancelled) return;
+      try {
+        const { done, value } = await current.read();
+        if (cancelled) return;
+        if (done) {
+          active = null;
+          release(current);
+          controller.close();
+          return;
+        }
+        // The intrinsic checks the typed array's brand, including across realms.
+        if (typedArrayTag.call(value) !== 'Uint8Array') {
+          void current.cancel().catch(() => {});
+          throw new TypeError('Download stream must yield Uint8Array chunks');
+        }
+        controller.enqueue(value as Uint8Array);
+      } catch (error) {
+        active = null;
+        release(current);
+        if (cancelled) return;
+        const sanitized = reported
+          ? new FileFnError('FILEFN_DOWNLOAD_UNAVAILABLE', 'The download is unavailable', 500)
+          : ((reported = true), onStreamError(error));
+        // Response headers are already committed: terminate the body with a
+        // controlled error instead of exposing the raw storage error or
+        // silently truncating the response.
+        controller.error(sanitized);
+      }
+    },
+    async cancel(reason) {
+      cancelled = true;
+      const current = active;
+      active = null;
+      if (!current) return;
+      try {
+        await current.cancel(reason);
+      } catch {
+        // Ignore upstream cancel failures when the consumer aborts.
+      } finally {
+        release(current);
+      }
+    },
+  });
+}
+
+/** The two handlers of a download mount, for callers the host authenticated as `Ctx`. */
 export interface DownloadMount<Ctx> {
   describe(request: DownloadMountRequest<Ctx>): Promise<Response>;
+  proxy(request: DownloadMountRequest<Ctx>): Promise<Response>;
 }
 
 /**
- * The handler a host mounts on its own download address route. `describe`
+ * Request handlers a host mounts on its own download routes. `describe`
  * answers with FileFn's descriptor envelope (`{ ok, data: { url, headers? },
- * requestId }`).
+ * requestId }`); `proxy` streams the bytes with `buildDownloadHeaders`.
  *
  * - Unless `signerGuaranteesSafeHeaders` is set, every descriptor points at
  *   the host's hardened proxy (both default `attachment` and `inline`).
  * - Default and explicit `attachment` descriptors also point at the host's
  *   proxy unless `signerEnforcesAttachment` is set alongside
  *   `signerGuaranteesSafeHeaders`.
- * - Nothing is signed until the caller is authorised and the requested version
- *   (the current one by default) is found. A signed descriptor must identify
- *   that file and version.
+ * - Nothing is signed or streamed until the caller is authorised and the
+ *   requested version (the current one by default) is found. The signed
+ *   descriptor and stream result must identify that file and version.
  * - A proxy descriptor is issued only if the version checked at describe time
  *   can stream; otherwise the request fails as unavailable. See `proxyUrl` for
  *   how the host handles an omitted version when the URL is fetched.
  * - Every `describe` response is sent with `no-store`: a signed URL is a
  *   credential, and so may be the URL the host's `proxyUrl` returns.
  * - Failures answer with the stable FileFn status and code, or a generic 500,
- *   and emit only controlled messages in responses and diagnostics so storage
- *   or signer credentials never leak. Identifiers taken from the request are
- *   validated before they reach a diagnostic.
+ *   and emit only controlled messages in responses, stream errors and
+ *   diagnostics so storage or signer credentials never leak. Identifiers
+ *   taken from the request are validated before they reach a diagnostic.
  */
 export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): DownloadMount<Ctx> {
   const {
@@ -665,6 +739,59 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
         );
       } catch (error) {
         return failed('describe', metadata, error, { verified });
+      }
+    },
+
+    async proxy(request: DownloadMountRequest<Ctx>): Promise<Response> {
+      const { fileId, versionId, ctx, requestId, correlationId, disposition } = request;
+      const metadata = { fileId, versionId, requestId, correlationId };
+      let verified = false;
+      let openedStream: ReadableStream | undefined;
+      let openedReader: ReadableStreamDefaultReader<unknown> | undefined;
+      try {
+        const { versionId: targetVersionId, canStream } = await authorizeDownloadTarget(files, fileId, versionId, ctx);
+        verified = true;
+        if (canStream !== true) {
+          return failed('proxy', metadata, undefined, { reason: 'storage-cannot-stream', verified });
+        }
+        const result = await files.getDownloadStream(fileId, targetVersionId, ctx);
+        openedStream = result.stream;
+        if (result.fileId !== fileId || result.versionId !== targetVersionId) {
+          return failed('proxy', metadata, undefined, { reason: 'stream-target-mismatch', verified });
+        }
+        const { contentType, size, fileName } = result;
+        const headers = buildDownloadHeaders({ contentType, size, fileName });
+        // Inline only when asked for and the type is safe; a download by default.
+        if (disposition !== 'inline') {
+          headers['Content-Disposition'] = contentDisposition('attachment', fileName);
+        }
+        openedReader = openedStream.getReader();
+        const stream = guardDownloadStream(openedReader, (error) => {
+          const failure = failureOf(error);
+          report(metadata, verified, { operation: 'proxy', outcome: 'error', reason: 'stream-error', ...failure });
+          return new FileFnError(failure.code, failure.message, failure.status);
+        });
+        const response = new Response(stream, {
+          status: 200,
+          headers: { ...headers, 'Cache-Control': 'private, no-cache' },
+        });
+        openedStream = undefined;
+        openedReader = undefined;
+        report(metadata, verified, { operation: 'proxy', outcome: 'proxy' });
+        return response;
+      } catch (error) {
+        return failed('proxy', metadata, error, { verified });
+      } finally {
+        try {
+          if (openedReader) {
+            void openedReader.cancel().catch(() => {});
+            openedReader.releaseLock();
+          } else if (openedStream && typeof openedStream.cancel === 'function') {
+            void openedStream.cancel().catch(() => {});
+          }
+        } catch {
+          // Best-effort cleanup of an unreturned stream.
+        }
       }
     },
   };
