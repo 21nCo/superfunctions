@@ -11,6 +11,7 @@ export type { SendFnSchemaDefinition, SendfnSchemaOptions } from './schema';
 
 // Types
 export * from './types';
+export * from './server-types';
 
 // Errors
 export * from 'sendfn/errors';

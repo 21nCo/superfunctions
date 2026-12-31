@@ -120,6 +120,7 @@ export type {
 } from 'authfn/core/gateway-routing';
 export {
   createAuthFnBearerIdentityResolver,
+  createAuthFnOAuthRequestIdentityResolver,
   createInMemoryAuthFnCredentialPlacementIndex,
   createStoreBackedAuthFnCredentialPlacementIndex,
   hashAuthFnCredential
@@ -131,7 +132,8 @@ export type {
   AuthFnCredentialPlacementIndexOptions,
   AuthFnCredentialPlacementRetireResult,
   AuthFnCredentialPlacementWrite,
-  AuthFnCredentialPlacementWriteResult
+  AuthFnCredentialPlacementWriteResult,
+  AuthFnOAuthRequestIdentityResolverOptions
 } from 'authfn/core/credential-placement';
 export {
   AUTHFN_NON_EXPIRING_CREDENTIAL_PLACEMENT_EXPIRY,

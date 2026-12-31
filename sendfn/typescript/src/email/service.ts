@@ -1,12 +1,5 @@
-import {
-  Attachment,
-  CommunicationEvent,
-  EmailConfig,
-  EmailTransaction,
-  EmailTransactionSchema,
-  SendEmailParams,
-  SendfnOptions
-} from '../types';
+import { EmailTransactionSchema, type CommunicationEvent, type EmailTransaction } from '../server-types';
+import type { Attachment, EmailConfig, SendEmailParams, SendfnOptions } from '../types';
 import {
   EmailProviderError,
   SuppressionError,

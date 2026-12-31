@@ -1,8 +1,5 @@
-import {
-  SendfnOptions,
-  SendWhatsAppParams,
-  WhatsAppTransaction,
-} from '../types';
+import type { WhatsAppTransaction } from '../server-types';
+import type { SendfnOptions, SendWhatsAppParams } from '../types';
 import { SendfnDb } from '../database/sendfn-db';
 import { WhatsAppProvider } from './provider';
 

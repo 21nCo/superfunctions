@@ -3,7 +3,7 @@ import { ForbiddenError } from '@superfunctions/http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmailProvider } from '../src/email/provider';
 import { sendfn } from '../src/sendfn';
-import type { SendfnConfig } from '../src/types';
+import type { SendfnConfig } from '../src/server-types';
 import { StrongMockAdapter } from './mock-adapter';
 
 const MIB = 1024 * 1024;
