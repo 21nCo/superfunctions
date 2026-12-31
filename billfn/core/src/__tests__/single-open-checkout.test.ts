@@ -390,9 +390,8 @@ describe('one open checkout per billing account', () => {
   });
 
   it('records a late paid checkout once, grants access, and keeps the newer reservation', async () => {
-    const s = setup({ supportsExpiry: false });
+    const s = setup();
     const expired = await opened(s.checkout(lifetime.priceId));
-    expect(s.createCheckout.mock.calls[0]?.[0].expiry).toBeUndefined();
     s.advance(ttlMs);
     const next = await opened(s.checkout(other.priceId));
     expect(await s.rows('checkoutSessions')).toContainEqual(expect.objectContaining({
@@ -803,6 +802,12 @@ describe('one open checkout per billing account', () => {
     expect(() => setup({ otherProvider: true, enabled: false })).not.toThrow();
   });
 
+  it('refuses Dodo without checkout expiry support at startup', () => {
+    expect(() => setup({ supportsExpiry: false })).toThrow(expect.objectContaining({
+      code: 'BILLFN_VALIDATION_ERROR', message: expect.stringMatching(/Dodo.*checkoutExpiry/)
+    }));
+  });
+
   it('allows other accounts and plan changes while an account has an open checkout', async () => {
     const s = setup();
     const first = await opened(s.checkout());
@@ -817,10 +822,13 @@ describe('one open checkout per billing account', () => {
     });
   });
 
-  it('does not reserve or send expiry without the setting', async () => {
-    const s = setup({ enabled: false });
-    await Promise.all([opened(s.checkout()), opened(s.checkout())]);
-    expect(s.createCheckout).toHaveBeenCalledTimes(2);
-    expect(s.createCheckout.mock.calls.every(([input]) => input.expiry === undefined)).toBe(true);
-  });
+  it.each([true, false])(
+    'does not reserve or send expiry without the setting (adapter supports expiry: %s)',
+    async (supportsExpiry) => {
+      const s = setup({ enabled: false, supportsExpiry });
+      await Promise.all([opened(s.checkout()), opened(s.checkout())]);
+      expect(s.createCheckout).toHaveBeenCalledTimes(2);
+      expect(s.createCheckout.mock.calls.every(([input]) => input.expiry === undefined)).toBe(true);
+    }
+  );
 });
