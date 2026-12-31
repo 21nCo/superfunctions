@@ -361,19 +361,27 @@ const tasks = await adapter.findMany({
   most 256 clauses. An empty group counts as one clause. Beyond either limit the
   adapter throws `WhereGroupLimitError` before any read or write. Flat lists
   have no limit.
-- On Cloudflare D1, Drizzle reports `whereGroups: false` and throws
-  `OperationNotSupportedError` for any filter containing a group before sending
-  a query. Flat filters work as before.
+- Cloudflare D1 allows less in one statement: 100 bound values, 100,000 bytes of
+  SQL, 50 bytes in a LIKE pattern, and expressions nested 100 levels deep. For a
+  filter with a group, Drizzle throws `SchemaValidationError` before sending a
+  statement beyond one of them. Everything the statement binds counts, including
+  the namespace, `limit`, `offset`, and the values an `updateMany` sets. For the
+  depth, a clause counts as 5 levels, and in the top-level list each run of
+  neighbours with the same connector adds one, so only a list that keeps changing
+  between AND and OR gets near it. Grouped statements require bound values in
+  comparisons and assignments. A raw SQL expression from a caller, column
+  encoder or update default raises `SchemaValidationError`. Flat filters keep
+  D1's own errors.
 - `update` and `delete` refuse a tree without clauses that selects every row, such
   as an empty `and` group, before any read or write. The error is
   `OperationNotSupportedError` from an adapter that refuses groups there, or the
   plain "requires a non-empty where clause" `Error` that an empty list gets, from
   an adapter that accepts them or from the row-level namespace wrapper.
 - Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
-  PostgreSQL, SQLite and MySQL. A grouped single-row `update` throws
-  `OperationNotSupportedError` before running any SQL on all three.
+  PostgreSQL, SQLite, D1 and MySQL. A grouped single-row `update` throws
+  `OperationNotSupportedError` before running any SQL on all of them.
 - With Drizzle on MySQL, a grouped single-row `delete` removes at most one row
-  in a single statement. On PostgreSQL and SQLite it throws
+  in a single statement. On PostgreSQL, SQLite and D1 it throws
   `OperationNotSupportedError` before running any SQL.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
@@ -389,8 +397,8 @@ const tasks = await adapter.findMany({
   A group that filters on the namespace column is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.whereGroups === true` before using
-groups. The memory adapter and Drizzle on PostgreSQL, SQLite and MySQL support
-them. Kysely, Prisma and Drizzle on D1 throw `OperationNotSupportedError`.
+groups. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+them. Kysely and Prisma throw `OperationNotSupportedError`.
 With Drizzle, `upsert` and `deleteManyReturning`
 still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
