@@ -72,6 +72,18 @@ const address = (page) => {
 const headingGap = (page, id) => page.evaluate((heading) =>
   Math.round(document.getElementById(heading).getBoundingClientRect().top - document.querySelector(".rails-header").getBoundingClientRect().bottom), id);
 
+/** Scrolls on as a reader does, and fails if the page did not move. */
+async function scrollOn(page, id, distance) {
+  const moved = async () => await headingGap(page, id) < -100;
+  await page.mouse.move(200, 500);
+  await page.mouse.wheel(0, distance);
+  await page.waitForTimeout(500);
+  // Playwright's WebKit does not scroll these pages by wheel, also without the scroll repair.
+  if (!await moved()) await page.keyboard.press("PageDown");
+  await page.waitForTimeout(500);
+  assert.ok(await moved(), "the page did not scroll");
+}
+
 async function assertHeadingInPlace(page, id, label) {
   // Two equal readings: the page has stopped moving.
   let gap;
@@ -157,7 +169,7 @@ const sections = [
 async function delayDiagrams(page) {
   await page.route("**/_app/immutable/**/*.js", async (route) => {
     const response = await route.fetch();
-    if ((await response.text()).includes("mermaidAPI")) await new Promise((resolve) => setTimeout(resolve, 1500));
+    if ((await response.text()).includes("mermaidAPI")) await new Promise((resolve) => setTimeout(resolve, 3000));
     await route.fulfill({ response }).catch(() => {});
   });
 }
@@ -191,11 +203,7 @@ describe("a section address shows its heading below the header", () => {
       const [path, id] = ["/docs/functions/searchfn", "install"];
       await page.goto(`${origin}${path}#${id}`, { waitUntil: "networkidle" });
       await assertHeadingInPlace(page, id, "opened");
-      // At the page's edge: WebKit gives the wheel to a code block below the pointer.
-      await page.mouse.move(3, 500);
-      await page.mouse.wheel(0, 500);
-      await page.waitForFunction((heading) => document.getElementById(heading).getBoundingClientRect().top < -100, id);
-      await page.waitForTimeout(500);
+      await scrollOn(page, id, 500);
       const place = await headingGap(page, id);
       const assertReaderPlace = async (label) => {
         await page.waitForTimeout(500);
@@ -214,15 +222,32 @@ describe("a section address shows its heading below the header", () => {
     }));
   }
 
+  test("a reader who scrolls before the page's scripts start keeps their place", () => withPage(390, async (page) => {
+    let start;
+    const started = new Promise((resolve) => { start = resolve; });
+    await page.route("**/_app/immutable/**/*.js", async (route) => {
+      await started;
+      await route.continue().catch(() => {});
+    });
+    await page.goto(`${origin}/docs/functions/searchfn#install`, { waitUntil: "commit" });
+    await page.locator("#install").waitFor();
+    await page.waitForTimeout(500);
+    await scrollOn(page, "install", 500);
+    const place = await page.evaluate(() => scrollY);
+    start();
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
+    await page.waitForTimeout(700);
+    const after = await page.evaluate(() => scrollY);
+    assert.ok(Math.abs(after - place) <= 40, `scrolled to ${place}, then moved to ${after}`);
+  }));
+
   test("a late diagram does not pull back a reader who has scrolled on", () => withPage(390, async (page) => {
     const [path, id, diagrams] = sections[1];
     await delayDiagrams(page);
     await page.goto(`${origin}${path}#${id}`);
     await page.locator("html[data-theme]").waitFor();
     await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
-    await page.mouse.move(200, 500);
-    await page.mouse.wheel(0, 2500);
-    await page.waitForTimeout(500);
+    await scrollOn(page, id, 2500);
     const before = await page.evaluate(() => scrollY);
     await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
     await page.waitForTimeout(300);

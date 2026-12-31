@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { afterNavigate } from "$app/navigation";
-  import { holdHashTarget } from "./hash-place";
+  import { earlyReaderScript, holdHashTarget, keepEarlyReader } from "./hash-place";
 
   /** Runs first, for content the fragment must reveal before it can be scrolled to. */
   const { reveal }: { reveal?: (hash: string) => void } = $props();
@@ -14,10 +14,14 @@
     reveal?.(location.hash);
     release = holdHashTarget(location.hash);
   }
-  afterNavigate(arrive);
+  afterNavigate(({ type }) => {
+    if (type === "enter") keepEarlyReader();
+    arrive();
+  });
   onDestroy(() => release());
 </script>
 
+<svelte:head>{@html earlyReaderScript}</svelte:head>
 <!-- Back from another site can show the kept page again without loading it. -->
 <svelte:window onhashchange={arrive} onpageshow={(event) => { if (event.persisted) arrive(); }} />
 

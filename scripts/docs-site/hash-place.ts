@@ -7,6 +7,21 @@
 const READER_INPUT = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 const READER_PLACE = "docs-site:reader-place";
 
+const EARLY_READER = "docsSiteReaderScrolled";
+
+/** Runs in the page's head: notes a reader who scrolls before the page's own scripts have started. */
+export const earlyReaderScript = `<script>(() => {
+  const input = () => addEventListener("scroll", () => { window.${EARLY_READER} = true; }, { once: true, passive: true });
+  for (const type of ${JSON.stringify(READER_INPUT)}) addEventListener(type, input, { once: true, capture: true, passive: true });
+})()</${"script"}>`;
+
+const keepReaderPlace = () => history.replaceState({ ...history.state, [READER_PLACE]: true }, "");
+
+/** On the first load, leaves a reader who has already scrolled where they are. */
+export function keepEarlyReader(): void {
+  if (location.hash && (window as unknown as Record<string, unknown>)[EARLY_READER]) keepReaderPlace();
+}
+
 function hashTarget(hash: string): HTMLElement | null {
   try {
     return document.getElementById(decodeURIComponent(hash.slice(1)));
@@ -51,7 +66,7 @@ export function holdHashTarget(hash: string): () => void {
     if (Math.abs(target.getBoundingClientRect().top - top) <= 2) return;
     stop();
     // SvelteKit carries other keys of an entry's state along; its own replaceState loses page.state on reload.
-    history.replaceState({ ...history.state, [READER_PLACE]: true }, "");
+    keepReaderPlace();
   };
 
   place();

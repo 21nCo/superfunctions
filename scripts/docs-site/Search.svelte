@@ -105,7 +105,8 @@
 
   function searchKey(event: KeyboardEvent) {
     // Enter and the arrows also confirm and move through an input method's suggestions.
-    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Safari ends the input before that key arrives, and marks it only with key code 229.
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === "Escape") {
       // Browsers spend the first Escape on emptying a search field.
       dialog.close();
