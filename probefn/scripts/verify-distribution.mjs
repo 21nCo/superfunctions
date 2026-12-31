@@ -5,22 +5,19 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { readPnpmLock, workspaceLinks } from '../../scripts/workspace-lock.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const [major, minor] = process.versions.node.split('.').map(Number);
 assert(major > 22 || (major === 22 && minor >= 13), 'ProbeFn requires Node >=22.13');
-const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
+const lock = readPnpmLock(root);
 const directories = new Set();
-async function visit(name) {
-  const entry = lock.packages[`node_modules/${name}`];
-  if (!entry?.link) return;
-  const directory = entry.resolved;
+function visit(directory) {
   if (directories.has(directory)) return;
   directories.add(directory);
-  const manifest = JSON.parse(await readFile(join(root, directory, 'package.json'), 'utf8'));
-  for (const dependency of Object.keys(manifest.dependencies ?? {})) await visit(dependency);
+  for (const dependency of workspaceLinks(lock, directory, ['dependencies']).values()) visit(dependency);
 }
-await visit('@probefn/cli-app');
+visit('probefn/apps/cli');
 const directory = await mkdtemp(join(tmpdir(), 'probefn-distribution-'));
 const run = (command, args, cwd = directory) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 180000, env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
 const npm = (args, cwd) => process.env.PROBEFN_NPM_CLI ? run(process.execPath, [process.env.PROBEFN_NPM_CLI, ...args], cwd) : run('npm', args, cwd);

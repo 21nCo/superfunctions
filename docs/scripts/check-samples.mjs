@@ -5,13 +5,14 @@ import { fileURLToPath } from "node:url";
 import matter from "gray-matter";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import ts from "typescript";
+import { readPnpmLock } from "../../scripts/workspace-lock.mjs";
 import { assertYamlFrontMatter } from "../../scripts/docs-site/front-matter.mjs";
 import { readDocsContent } from "./content.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const defaultContent = join(repoRoot, "docs/content");
 
-// Run directly with npm run check:samples. Turbo runs this checker through the docs test task.
+// Run directly with pnpm run check:samples. Turbo runs this checker through the docs test task.
 // Put `skip-check: <reason>` after ts or tsx on a fence for a deliberately incomplete sample.
 function* samplesIn(node) {
   if (node.type === "code" && (node.lang === "ts" || node.lang === "tsx")) yield node;
@@ -40,13 +41,18 @@ function packageName(specifier) {
 }
 
 export async function workspaceImports(samples) {
-  const { packages } = JSON.parse(await readFile(join(repoRoot, "package-lock.json"), "utf8"));
+  const { importers } = readPnpmLock(repoRoot);
+  const workspaceNames = new Map(await Promise.all(
+    Object.keys(importers).filter((directory) => directory !== ".").map(async (directory) => {
+      const manifest = JSON.parse(await readFile(join(repoRoot, directory, "package.json"), "utf8"));
+      return [manifest.name, directory];
+    }),
+  ));
   const workspaces = new Map();
   for (const { code } of samples) {
     for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
       const name = packageName(fileName);
-      const entry = packages[`node_modules/${name}`];
-      if (entry?.link) workspaces.set(name, entry.resolved);
+      if (workspaceNames.has(name)) workspaces.set(name, workspaceNames.get(name));
     }
   }
   return workspaces;

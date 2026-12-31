@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'authfn-svelte-packed-'));
 
 function npm(args, cwd, capture = false) {
-  const cli = process.env.npm_execpath;
+  // Under pnpm, npm_execpath names pnpm's CLI, which does not take these npm arguments. Windows cannot
+  // start npm.cmd without a shell, so there npm's CLI script next to node.exe runs through Node.
+  const execPath = process.env.npm_execpath;
+  let cli = execPath && basename(execPath) === 'npm-cli.js' ? execPath : undefined;
+  if (!cli && process.platform === 'win32') cli = join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
   return execFileSync(cli ? process.execPath : 'npm', cli ? [cli, ...args] : args, {
     cwd,
     encoding: 'utf8',

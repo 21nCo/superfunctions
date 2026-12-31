@@ -9,15 +9,17 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/cli/src/utils/expected-cli.ts",
-        "$TURBO_ROOT$/scripts/resolve-npm-lock-entry.d.mts"
+        "$TURBO_ROOT$/scripts/resolve-lock-entry.d.mts",
+        "$TURBO_ROOT$/scripts/workspace-lock.d.mts"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/cli/src/utils/expected-cli.ts",
-        "$TURBO_ROOT$/scripts/resolve-npm-lock-entry.mjs",
-        "$TURBO_ROOT$/package-lock.json",
+        "$TURBO_ROOT$/scripts/resolve-lock-entry.mjs",
+        "$TURBO_ROOT$/scripts/workspace-lock.mjs",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
         "$TURBO_ROOT$/secfn/core/package.json",
         "$TURBO_ROOT$/secfn/bare/package.json",
         "$TURBO_ROOT$/secfn/bare/index.js",

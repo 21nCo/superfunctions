@@ -1,5 +1,5 @@
 // The three first-use repairs of SFNS-653, in a real browser against the built site.
-// Run `npm run test:browser --workspace @superfunctions/docs` after a build. BROWSER selects
+// Run `pnpm --filter @superfunctions/docs run test:browser` after a build. BROWSER selects
 // chromium (default), webkit or firefox; the browser itself comes from `playwright install`.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

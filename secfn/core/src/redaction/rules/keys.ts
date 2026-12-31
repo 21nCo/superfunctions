@@ -657,6 +657,20 @@ const SIGNATURE_SCHEMES = new Set([
 export const isSchemeName = (word: string): boolean => /^[\w-]+$/.test(word) && (SCHEME_NAMES.has(word.toLowerCase()) || SIGNATURE_SCHEMES.has(word.toLowerCase()));
 // Text another tool wrote in place of a credential (`[gone]`, `<hidden>`). No scheme has this form.
 const PLACEHOLDER = /^(?:\[[^\]]*\]|<[^>]*>|\([^)]*\)|\{[^}]*\})$/;
+// The second reading's words (see `secondReading`): a scheme's characters, a credential of base64 or token characters, and
+// the schemes that carry one credential, which may then hold an equals sign.
+const SCHEME_TOKEN = /^[\w!#$%&'*+.^`|~-]+$/;
+const TOKEN68 = /^[\w.~+/-]+=*$/;
+const TOKEN_SCHEMES = new Set(["apikey", "basic", "bearer", "bot", "dpop", "negotiate", "ntlm", "token"]);
+// How a placeholder of several words (`[not shown]`) ends, by how it starts.
+const PLACEHOLDER_END = new Map([["[", "]"], ["<", ">"], ["(", ")"], ["{", "}"]]);
+// A word and a plain credential in single quotes after it, which the first reading has whole when the word is a scheme.
+const QUOTED_CREDENTIAL = /([\w-]+)[ \t]+'[\w.~+/=-]+'/y;
+// What the second reading takes for no scheme at the start of a line: the first word of a stack frame, of a request or of
+// a statement, and what does not start with a letter.
+const PLAIN_START = /^(?:[^A-Za-z]|(?:at|await|by|case|del|delete|file|from|get|head|import|in|patch|post|put|request|return|see|throw|to|user|version)$)/i;
+// And for no credential after such a word: a URL, a path, a place in a file, a file's name, a date, a version or a number.
+const PLAIN_WORD = /^(?:[a-z][a-z+.-]*:\/\/|(?:\.{0,2}|~)\/[\w.@-]+[/.]|\d{4}-\d\d-\d\d|v?\d+(?:\.\d+)+(?:-|$)|\d+$|0x|http\/\d)|:\d+(?::\d+)?(?::in)?$|\.[a-z]{1,4}\d?$/i;
 /** Whether a character ends a word on an authorization header's line. */
 const headerBlank = (char: string): boolean => VALUE_STOP.has(char) || char === ESCAPED_SPACE;
 // What makes a quote before it an apostrophe of a word, or the opening quote of a parameter's value.
@@ -943,8 +957,11 @@ export type Mode = "hide" | "learn";
 /**
  * The value of every credential-named assignment and every bearer token in the view, as input spans. `marker` is the
  * text the context writes in place of a hidden part, so a header it already cleaned is recognized.
+ * An authorization header is read twice, the second time only to remember more (see `secondReading`). `twice` is there
+ * for one test, `authorization-readings.test.ts`, which passes `false` to compare both readings with the first alone;
+ * the engine never passes it.
  */
-export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide", marker = ""): Finding[] {
+export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide", marker = "", twice = true): Finding[] {
   const learning = mode === "learn";
   const input = view.text;
   // The same text with look-alike letters as written: folding them is for key names, not for schemes and credentials.
@@ -1252,6 +1269,195 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     else if (opensQuote(input, word, work)) learnContinuation(at, quotes, word);
     else learnCredential(content, from, to, quotes);
   };
+  /** Where the word at `at` ends, and where the next one starts (`to` when there is none). */
+  const wordAt = (at: number, to: number): [end: number, next: number] => {
+    let end = at;
+    while (end < to && !headerBlank(input[end])) end += 1;
+    let next = end;
+    while (next < to && headerBlank(input[next])) next += 1;
+    work.step(next - at + 1);
+    return [end, next];
+  };
+  /** Where the marker written at `index` ends in the view, also one holding a written escape, or -1. */
+  const markerEnd = (index: number, to: number): number => {
+    const source = (at: number): number => view.origin?.[at] ?? at;
+    const close = source(index) + marker.length;
+    if (marker === "" || view.source[source(index)] !== marker[0]) return -1;
+    work.step(marker.length);
+    if (!view.source.startsWith(marker, source(index))) return -1;
+    let end = index;
+    while (end < to && source(end) < close) end += 1;
+    return source(end) === close && (end === to || headerBlank(input[end])) ? end : -1;
+  };
+  /** Where a placeholder another tool wrote, also one of several words, ends when it starts at `index`, or -1. */
+  const placeholderEnd = (index: number, to: number): number => {
+    const closer = PLACEHOLDER_END.get(input[index]);
+    if (closer === undefined) return -1;
+    let end = index + 1;
+    while (end < to && input[end] !== closer) end += 1;
+    work.step(end - index);
+    if (end + 1 >= to || !headerBlank(input[end + 1])) return -1;
+    // A date or a time in brackets starts a line of a log.
+    work.step(end - index);
+    return /\d[:-]\d/.test(input.slice(index, end)) ? -1 : end + 1;
+  };
+  /**
+   * Whether what starts at `from` is quoted or looks generated, so prose after a word is not read as its credential.
+   * After a word that names no scheme (`named`), a phrase in quotes is prose too, and without a marker before it
+   * (`folded`) so is a quoted word of letters alone.
+   */
+  const credentialLike = (from: number, to: number, quotes: Quotes, named = false, folded = false): boolean => {
+    const quoted = opensQuote(input, from, work);
+    if (quoted && named) return true;
+    let start = from;
+    while (quoted && start < to && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
+    let end = start;
+    while (end < to && !CREDENTIAL_END.test(input[end]) && !((quoted || quotes.single !== null) && input[end] === "'")) end += 1;
+    work.step(2 * (end - from) + 1);
+    const word = written.slice(start, end);
+    if (!named && PLAIN_WORD.test(word)) return false;
+    if (!quoted) return isOpaque(word);
+    return !(end < to && headerBlank(input[end])) && !(folded && /^[A-Za-z]*$/.test(word));
+  };
+  /**
+   * Remembers the credential at `at`, without the quotes before it, up to an apostrophe in it, which may close the
+   * string the header is in. Returns where that part ends, or -1.
+   */
+  const learnBeforeQuote = (at: number, to: number, quotes: Quotes, whole = false): number => {
+    if (quotes.single === null) return -1;
+    let start = at;
+    while (start < to && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
+    let end = start;
+    while (end < to && input[end] !== "'" && !CREDENTIAL_END.test(input[end])) end += 1;
+    work.step(end - at + 1);
+    if (end === start || end === to || input[end] !== "'") return -1;
+    learnToken(start, end, quotes, whole);
+    return end;
+  };
+  /**
+   * Remembers what the first reading leaves out of the credential at `start`, in the value at `from`: one it takes for a parameter, one inside
+   * single quotes, and its part before an apostrophe.
+   */
+  const learnAgain = (from: number, start: number, to: number, quotes: Quotes, scheme: string, replaced: boolean): void => {
+    let end = start;
+    while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
+    work.step(end - start + 1);
+    const token = written.slice(start, end);
+    if (!replaced && token !== "" && !token.includes("'")) return;
+    const quote = learnBeforeQuote(start, to, quotes, scheme === "");
+    // After a marker, a scheme that carries one credential has no parameters (`[REDACTED] Basic a=b`).
+    if (replaced && TOKEN_SCHEMES.has(scheme) && AUTH_PARAMS.test(token)) {
+      add(start, end, true);
+      if (quote >= 0) add(start, quote, true);
+    }
+    // Double quotes are part of a value only on a line folded after a type, which is read whole; any other value ends
+    // before them. The first reading has the ones after that line's first word.
+    let mark = start;
+    while (replaced && mark < to && input[mark] === "\\") mark += 1;
+    work.step(mark - start);
+    if (replaced && mark < to && input[mark] === '"' && wordAt(from, to)[1] !== start) learnContinuation(start, quotes, start);
+    if (token[0] !== "'") return;
+    let open = start;
+    while (open < end && input[open] === "'") open += 1;
+    let close = open;
+    // After a word that names no scheme, a phrase in quotes is prose (`user 'first name' not found`).
+    const phrase = scheme === "" || isSchemeName(scheme);
+    while (close < to && input[close] !== "'" && (phrase || !headerBlank(input[close]))) close += 1;
+    work.step(close - start + 1);
+    if (open < end && close < to && input[close] === "'") add(open, close, true);
+  };
+  /**
+   * Reads the authorization value in [from, to) a second time, for the credentials the first reading passes over: after
+   * a marker or placeholder and a scheme, before prose, and after a second scheme on the line folded below when
+   * `folds`. It reads the original text and only adds to what is remembered: nothing the first reading finds depends on
+   * it. `closed` is where a single quote may have closed the value, up to which the first reading has read it as well.
+   */
+  const secondReading = (from: number, to: number, folds: boolean, quotes: Quotes, closed: number): void => {
+    let start = from;
+    while (start < to && headerBlank(input[start])) start += 1;
+    let replaced = false;
+    const skip = (end: number): boolean => {
+      if (end < 0) return false;
+      replaced = true;
+      start = wordAt(end, to)[1];
+      return true;
+    };
+    while (skip(markerEnd(start, to)) || skip(placeholderEnd(start, to)));
+    if (start >= to) {
+      if (folds) secondFold(from, to, wordAlone(from, to), false, quotes);
+      return;
+    }
+    const [end, next] = wordAt(start, to);
+    const first = written.slice(start, end);
+    const named = isSchemeName(first);
+    const outer = inHeader;
+    inHeader = outer && closed === to;
+    // A first word that names no scheme may be the credential itself, before prose.
+    if (replaced || (next < to && TOKEN68.test(first) && !SCHEME_TOKEN.test(first) && !PLAIN_WORD.test(first))) learnToken(start, to, quotes, true);
+    if (replaced || (closed === to && first.includes("'"))) learnAgain(from, start, to, quotes, "", replaced);
+    if (next < to && (!replaced || named || (SCHEME_TOKEN.test(first) && !PLAIN_START.test(first) && credentialLike(next, to, quotes)))) {
+      start = next;
+      while (skip(markerEnd(start, to)));
+      // The first reading has this word already unless a marker or placeholder came before it.
+      if (replaced) learnToken(start, to, quotes, false);
+      learnAgain(from, start, to, quotes, first.toLowerCase(), replaced);
+    }
+    inHeader = outer;
+    if (folds) secondFold(from, to, next === to && !replaced, next === to && replaced && named, quotes);
+  };
+  /** Whether the line at `content` starts with a scheme and a credential the first reading has whole, and no marker. */
+  const readWhole = (content: number): boolean => {
+    QUOTED_CREDENTIAL.lastIndex = content;
+    const [text, scheme] = QUOTED_CREDENTIAL.exec(input) ?? [""];
+    work.step(text.length + 1);
+    return text !== "" && isSchemeName(scheme) && markerEnd(content, input.length) < 0
+      && markerEnd(content + text.indexOf("'"), input.length) < 0;
+  };
+  /**
+   * The second reading of the line folded after the break at `at`, where the value from `from` ends: `alone` when that
+   * is one word, `labels` when it ends in a scheme after a marker, which labels the credential on that line.
+   */
+  const secondFold = (from: number, at: number, alone: boolean, labels: boolean, quotes: Quotes): void => {
+    const content = continuation(at);
+    if (content < 0) return;
+    if (typeAlone(from, at)) {
+      if ((alone && readWhole(content)) || !secondTypedFold(content, quotes)) return;
+      // The first word after a type may be the credential itself (`string | null\n <credential> rejected`).
+      if (!alone) learnContinuation(at, quotes, content);
+      return;
+    }
+    if (!alone && !labels) return;
+    if (labels) learnContinuation(at, quotes, content);
+    // The first reading has a credential in single quotes without them.
+    if (input[content] !== "'") learnBeforeQuote(content, input.length, quotes);
+    // That line may start with a scheme of its own, which a quoted word, a parameter or a stack frame's `at` is not. A
+    // line of source code holds none.
+    if (opensQuote(input, content, work)) return;
+    let word = content;
+    while (word < input.length && !headerBlank(input[word])) word += 1;
+    let next = word;
+    while (next < input.length && isBlank(next)) next += 1;
+    work.step(next - content + 1);
+    const scheme = written.slice(content, word);
+    if (!SCHEME_TOKEN.test(scheme) || PLAIN_START.test(scheme)) return;
+    if (!credentialLike(next, input.length, quotes, isSchemeName(scheme), !labels) || declares(content)) return;
+    learnContinuation(at, quotes, next);
+    learnBeforeQuote(next, input.length, quotes);
+  };
+  /**
+   * The second reading of the line at `content`, folded after a type: it is read as a value of its own. Returns false,
+   * having read nothing, when the line is source code (as `declares` tells, in the same pass).
+   */
+  const secondTypedFold = (content: number, quotes: Quotes): boolean => {
+    let end = content;
+    while (end < input.length && !isBreak(end)) end += 1;
+    work.step(end - content + 1);
+    DECLARATION_LINE.lastIndex = 0;
+    if (DECLARATION_LINE.test(`${input.slice(content, end)}\n`)) return false;
+    // Only a scheme alone on that line labels a credential on the next one.
+    secondReading(content, end, isSchemeName(written.slice(content, end).trim()), quotes, end);
+    return true;
+  };
   const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean, record: "cookies" | "later" = "cookies") => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
     // (a header in a JSON string, `"Authorization: x\nHost: y"`), and for an authorization header at a double quote,
@@ -1305,6 +1511,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // also end at the next single quote, which may close that string; but an apostrophe can as well be part of the
     // credential (`saw 'Authorization: x'y`), so the part up to it is remembered as well as the whole.
     if (singleQuoted && quote < to) learnCredential(valueStart, from, quote, quotes);
+    if (twice) secondReading(valueStart, to, to < lineTo ? isBreak(to) : foldTo > lineTo, quotes, singleQuoted ? quote : to);
   };
   /**
    * Whether the quote at `index` opens a parameter's value (`username="…"`, `realm=""`) rather than closing the string
@@ -1425,6 +1632,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       return;
     }
     asHeader(() => learnTypedFold(at, content, quotesBefore(index)));
+    if (twice) asHeader(() => secondTypedFold(content, quotesBefore(index)));
   };
   // The last unquoted value hidden: a key inside it whose unquoted value ends with it adds nothing, so reading the
   // keys inside a hidden run stays linear.
