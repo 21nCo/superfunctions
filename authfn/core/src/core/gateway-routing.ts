@@ -351,6 +351,7 @@ interface ResourceFailure {
 function cellRefusalError(marker: string): AuthFnError {
   if (marker === 'absent') return new AuthFnRegionNotFoundError('Identity placement is not active');
   if (marker === 'moving') return new AuthFnPlacementMovingError(undefined, { executionStarted: false });
+  if (marker === 'identity-mismatch') return new PlacementIdentityMismatchError();
   if (marker === 'unavailable') return new AuthFnPlacementDirectoryUnavailableError();
   return new AuthFnRoutingCellUnavailableError();
 }
@@ -717,7 +718,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       cache.delete(identityKey);
       return resourceError(ingress, error);
     }
-    if (readErrorCode(error) === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE') return resourceError(ingress, error);
+    if (error instanceof PlacementIdentityMismatchError) return resourceError(ingress, error);
     const read = await boundedPlacementRead(
       (abandoned) => loadPlacement(identityKey, 'bypass', abandoned).catch((failure: unknown) =>
         failure instanceof PlacementIdentityMismatchError ? failure : undefined),
@@ -827,7 +828,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           : fail(cellRefusalError(inactive));
       }
       // The directory decides whether a placement refused as absent has since become active.
-      if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable'].includes(inactive)) {
+      if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable', 'identity-mismatch'].includes(inactive)) {
         cancelBody(response.body);
         if (inactive === 'absent') {
           const current = await readOAuthRouting(ingress, (signal) => loadPlacement(identity.identityKey, 'bypass', signal, true));
@@ -1334,7 +1335,8 @@ export function createAuthFnCellPlacementMiddleware(
       // Marks a refusal of a verified request, made before any handler ran, so the gateway
       // settles it against the directory, or an unclaimed nonce, which the gateway never
       // reports as unexecuted. The gateway strips the marker.
-      const inactive = unclaimed ? 'unclaimed' : code === 'AUTHFN_REGION_NOT_FOUND'
+      const inactive = unclaimed ? 'unclaimed' : error instanceof PlacementIdentityMismatchError ? 'identity-mismatch'
+        : code === 'AUTHFN_REGION_NOT_FOUND'
         ? 'absent'
         : code === 'AUTHFN_PLACEMENT_MOVING'
           ? 'moving'

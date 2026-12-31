@@ -420,8 +420,12 @@ describe('placement identity checks', () => {
     const wrongDirectory = createInMemoryAuthFnPlacementDirectory();
     vi.spyOn(wrongDirectory, 'get').mockResolvedValue(otherIdentity);
     for (const atCell of [false, true]) {
-      const { handled, dispatched, send } = createHarness(placement('eu-west-1', 1),
-        atCell ? {} : { placementDirectory: wrongDirectory }, atCell ? wrongDirectory : undefined);
+      const current = placement('eu-west-1', 1);
+      // If the cell returns another identity, even a subsequent absence at the gateway cannot make it safe.
+      const gatewayDirectory = createInMemoryAuthFnPlacementDirectory();
+      vi.spyOn(gatewayDirectory, 'get').mockResolvedValueOnce(current).mockResolvedValue(null);
+      const { handled, dispatched, send } = createHarness(current,
+        { placementDirectory: atCell ? gatewayDirectory : wrongDirectory }, atCell ? wrongDirectory : undefined);
       const response = await send(path, CLIENT_HEADERS);
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ error: { code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' } });
