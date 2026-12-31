@@ -29,6 +29,7 @@ const source = 'src/debt.ts';
 const rule = 'uifn/legacy';
 const issue = 'UIF-62';
 const allow = { updateBaseline: true, allowIncrease: true, issue };
+const confirm = { updateBaseline: true, confirmDecrease: true } as const;
 const pack: Pack = {
   id: 'uifn',
   fn: 'uifn',
@@ -84,6 +85,73 @@ afterEach(async () => {
 });
 
 describe('baseline counts', () => {
+  it.each(['preview', 'all', 'file', 'rule'] as const)('reports the lower counts for %s', async limit => {
+    const other = 'src/other.ts';
+    const alternative = 'uifn/alternative';
+    const packs = [{ ...pack, rules: [...pack.rules, {
+      ...pack.rules[0], id: alternative, match: { fileMentions: 'alternative' },
+    }] }];
+    await write(source, 'legacy(); legacy(); alternative();');
+    await write(other, 'legacy();');
+    const { increases } = await lint(allow, packs);
+    const saved = await readFile(baselinePath, 'utf8');
+    await write(source, 'legacy(); modern();');
+    await write(other, 'modern();');
+
+    const rows = increases.map(({ file, rule, fingerprint, after }) =>
+      `  "${file}"  ${rule}  ${fingerprint}  saved ${after}, found ${after - 1}`).sort();
+    if (limit === 'preview') {
+      const preview = await lint({ updateBaseline: true }, packs);
+      expect(preview).toMatchObject({ didUpdate: false, shrinkBy: 0 });
+      expect(preview.updateNotice?.split('\n').slice(1)).toEqual(rows);
+      expect(preview.updateNotice).toContain('Install all dependencies and use a complete checkout');
+      expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+      return;
+    }
+
+    const confirmDecrease = limit === 'file' ? { file: source } : limit === 'rule' ? { rule } : true;
+    const selected = increases.filter(entry => limit === 'file' ? entry.file === source : limit === 'rule' ? entry.rule === rule : true);
+    const result = await lint({ ...confirm, confirmDecrease }, packs);
+    expect(result).toMatchObject({ didUpdate: true, shrinkBy: selected.length });
+    expect(result.updateNotice?.split('\n').slice(1)).toEqual(rows.filter(row =>
+      selected.some(({ fingerprint }) => row.includes(fingerprint))));
+    const before = JSON.parse(saved).counts;
+    const after = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
+    for (const entry of increases) {
+      const { file, rule, fingerprint, after: count } = entry;
+      const prior = before[file][rule][fingerprint];
+      expect(after[file]?.[rule]?.[fingerprint]).toEqual(selected.includes(entry)
+        ? count === 1 ? undefined : { ...prior, count: count - 1 } : prior);
+    }
+    await write(other, 'legacy();');
+    expect((await lint({}, packs)).exitCode).toBe(limit === 'file' ? 0 : 1);
+  });
+
+  it('preserves the approval for a tracked source linked into node_modules until confirmation', async () => {
+    const target = 'node_modules/test-custom/template.ts';
+    await write(target, 'legacy();');
+    await mkdir(join(cwd, 'src'));
+    await symlink(`../${target}`, join(cwd, source));
+    git('init', '-q', '-b', 'main');
+    await lint(allow);
+    commit('Save linked source debt');
+    const saved = await readFile(baselinePath, 'utf8');
+    await write(target, 'modern();');
+    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: false, updateNotice: expect.stringContaining(source) });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
+  it('omits an appliesWhen rule whose prerequisite is absent even when confirming', async () => {
+    const guarded = [{ ...pack, rules: [{ ...pack.rules[0], appliesWhen: { package: '@uifn/core', range: '^0.1.0' } }] }];
+    await write(source, 'legacy();');
+    await lint(allow, guarded);
+    const saved = await readFile(baselinePath, 'utf8');
+    await write('package.json', '{"dependencies":{"@uifn/core":"0.2.0"}}');
+    await write('node_modules/@uifn/core/package.json', '{"name":"@uifn/core","version":"0.2.0"}');
+    expect(await lint(confirm, guarded)).toMatchObject({ findings: [], didUpdate: false, updateNotice: undefined });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
   it('fails for a new occurrence and keeps its fingerprint after an inserted line', async () => {
     await write(source, 'legacy();');
     const initial = await lint(allow);
@@ -101,7 +169,7 @@ describe('baseline counts', () => {
     expect(await lint()).toMatchObject({ exitCode: 1, uncovered: [{ fingerprint, before: 1, after: 2 }] });
   });
 
-  it('writes decreases and refuses to raise counts without a valid issue and explicit approval', async () => {
+  it('writes confirmed decreases and refuses to raise counts without a valid issue and explicit approval', async () => {
     const other = 'src/other.ts';
     await write(source, 'legacy(); legacy();');
     await write(other, 'legacy();');
@@ -109,7 +177,7 @@ describe('baseline counts', () => {
     const initial = JSON.parse(await readFile(baselinePath, 'utf8'));
     await write(source, 'legacy();');
     await write(other, 'legacy(); legacy();');
-    expect(await lint({ updateBaseline: true, allowIncrease: true })).toMatchObject({
+    expect(await lint({ ...confirm, allowIncrease: true })).toMatchObject({
       didUpdate: true, exitCode: 1, shrinkBy: 1, refused: [{ file: other, before: 1, after: 2 }],
     });
     const shrunk = JSON.parse(await readFile(baselinePath, 'utf8'));
@@ -124,6 +192,11 @@ describe('baseline counts', () => {
     const updated = JSON.parse(await readFile(baselinePath, 'utf8'));
     expect(Object.values(updated.counts[other][rule])).toEqual([{ count: 2, issue: 'SFNS-361', at: updated.generatedAt }]);
     expect(await lint()).toMatchObject({ shrinkBy: 0, increases: [], exitCode: 0 });
+
+    await write(source, 'modern();');
+    await write(other, 'legacy(); legacy(); legacy();');
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, shrinkBy: 0, updateNotice: expect.stringContaining(source) });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts[source]).toEqual(updated.counts[source]);
   });
 
   it('uses path-scoped adoption for default failure and includes unadopted findings in all mode', async () => {
@@ -177,7 +250,7 @@ describe('baseline counts', () => {
     expect(vi.mocked(rename)).not.toHaveBeenCalled();
   });
 
-  it('preserves debt from unloaded rules and excluded tests while removing scanned and deleted debt', async () => {
+  it('preserves debt from unloaded rules and excluded tests when confirming scanned and deleted debt', async () => {
     const testFile = 'src/view.test.ts';
     const deleted = 'src/deleted.test.ts';
     const otherRule = { ...pack.rules[0], id: 'authfn/legacy' };
@@ -187,7 +260,7 @@ describe('baseline counts', () => {
     const before = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
     await write(source, 'modern();');
     await rm(join(cwd, deleted));
-    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 2, didUpdate: true });
+    expect(await lint(confirm)).toMatchObject({ shrinkBy: 2, didUpdate: true });
     const after = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
     expect(after).toEqual({
       [source]: { [otherRule.id]: before[source][otherRule.id] },
@@ -246,13 +319,13 @@ describe('baseline counts', () => {
 
     await rm(join(cwd, wrapper), { recursive: true });
     await write(source, 'modern();');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: true, shrinkBy: 1 });
-    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: previous[manifest] });
+    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: false, shrinkBy: 0 });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual(previous);
 
     await write(`${wrapper}/package.json`, wrapperManifest);
     await write(nested, '{"name":"@mcpfn/core","version":"0.0.7"}');
     expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: false, shrinkBy: 0, increases: [] });
-    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: previous[manifest] });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual(previous);
   });
 
   it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
@@ -322,8 +395,8 @@ describe('version lag in the ratchet', () => {
     await rm(join(cwd, 'registry-cache'), { recursive: true, force: true });
     await write(source, 'modern();');
     expect(await lint({ ratchet: 'all' }, [pack], cwd, unavailable)).toMatchObject(advisory);
-    expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable))
-      .toMatchObject({ ...advisory, shrinkBy: 1, didUpdate: true, updateNotice: undefined });
+    expect(await lint(confirm, [pack], cwd, unavailable))
+      .toMatchObject({ ...advisory, shrinkBy: 1, didUpdate: true, updateNotice: expect.stringContaining(source) });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before.counts['package.json'],
     });
@@ -339,6 +412,7 @@ describe('version lag in the ratchet', () => {
     const result = await lint({ updateBaseline: true }, [pack], cwd, { offline, fetch });
     const increase = { rule: unknownRule, file: 'package.json', before: 0, after: 1 };
     expect(result).toMatchObject({ exitCode: 1, refused: [increase], uncovered: [increase] });
+    expect(result.findings.find(finding => finding.rule === unknownRule)?.message).toContain('no resolved npm version or exact pin');
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -354,7 +428,7 @@ describe('version lag in the ratchet', () => {
     await write('superfunctions.config.json', JSON.stringify({ lint: {
       adopt: ['authfn', 'uifn'], versionLag: { ignore: ['@uifn/*'] }, rules: { [unknownRule]: severity },
     } }));
-    const result = await lint({ updateBaseline: true }, [pack], cwd, registry);
+    const result = await lint(confirm, [pack], cwd, registry);
     expect(result).toMatchObject({ exitCode: 1, shrinkBy: 1, didUpdate: true });
     expect(result.refused.map(({ rule }) => rule)).toEqual([
       ...(severity === 'off' ? [] : [unknownRule]),
@@ -386,7 +460,9 @@ describe('version lag in the ratchet', () => {
     const before = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
     await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['authfn', 'uifn'] } }));
     await write(source, 'modern();');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 1, didUpdate: true, updateNotice: undefined });
+    expect(await lint(confirm)).toMatchObject({
+      shrinkBy: 1, didUpdate: true, updateNotice: expect.stringContaining(source),
+    });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before['package.json'],
     });
@@ -408,14 +484,19 @@ describe('version lag in the ratchet', () => {
 
     await rm(join(cwd, 'node_modules', name), { recursive: true });
     await write(manifest, JSON.stringify({ dependencies: { ...uifn, [name]: spec } }));
-    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: false, shrinkBy: 0, increases: [] });
-    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    expect(await lint(confirm, [pack], cwd, latest)).toMatchObject({
+      didUpdate: true, shrinkBy: 1, increases: [], updateNotice: expect.stringContaining('saved 1, found 0'),
+    });
+    const partial = JSON.parse(await readFile(baselinePath, 'utf8')).counts[manifest][lagRule];
+    const original = JSON.parse(saved).counts[manifest][lagRule];
+    const custom = Object.entries(original).filter(([, entry]) => (entry as { dependency: string }).dependency === '@example/custom');
+    expect(partial).toEqual(Object.fromEntries(custom));
 
     await write(manifest, JSON.stringify({ dependencies: uifn }));
     expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({
       didUpdate: false, shrinkBy: 0, increases: [], updateNotice: expect.stringContaining(lagRule),
     });
-    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts[manifest][lagRule]).toEqual(partial);
   });
 });
 
@@ -501,7 +582,7 @@ describe('saved package entries', () => {
     expect(result).toMatchObject({ didUpdate: false, shrinkBy: 0 });
     expect(await savedCounts()).toEqual(counts);
     expect(result.updateNotice?.split('\n')).toEqual([
-      'This run found fewer occurrences than saved for the entries below. You can remove an entry after checking it.',
+      'This run found fewer occurrences than saved below. Install all dependencies and use a complete checkout before confirming with confirmDecrease.',
       ...fingerprints.map((id, index) => `  "${finding.file}"  ${mixed}  ${id}  saved 2, found ${index === 0 ? 1 : 0}`),
     ]);
   });
@@ -554,7 +635,7 @@ describe('saved package entries', () => {
     expect(await savedCounts()).toEqual(saved);
   });
 
-  it('keeps installed-identity adoption, local-source and project-unknown debt while source debt shrinks', async () => {
+  it('keeps all debt and omits unchecked lag when installed identities disappear', async () => {
     const localName = '@example/local';
     const taggedName = '@example/tagged';
     await writeManifest('.', { dependencies: {
@@ -576,17 +657,15 @@ describe('saved package entries', () => {
     for (const name of [localName, taggedName]) await rm(join(cwd, 'node_modules', name), { recursive: true });
     await write(source, 'modern();');
     const result = await lint(update, [pack], cwd, registry);
-    expect(await savedCounts()).toEqual({ [manifest]: saved[manifest] });
-    expect(result).toMatchObject({ didUpdate: true, shrinkBy: 1,
-      updateNotice: expect.stringContaining(unknown),
-    });
+    expect(await savedCounts()).toEqual(saved);
+    expect(result).toMatchObject({ didUpdate: false, shrinkBy: 0 });
     expect(result.updateNotice?.split('\n').slice(1).map(line => line.split('  ')[2])).toEqual([
-      adoption, adoption, local, unknown,
+      adoption, adoption, local, rule,
     ]);
   });
 });
 
-describe('install-dependent source counts', () => {
+describe('source and config decreases', () => {
   it.each(['json', 'mjs'])('handles a stale-exception decrease under %s config', async kind => {
     const file = `superfunctions.config.${kind}`;
     const stale = 'superfunctions/stale-exception';
@@ -603,11 +682,8 @@ describe('install-dependent source counts', () => {
     if (kind === 'json') await write(file, JSON.stringify(current));
     else await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0"}');
     const update = await lint({ updateBaseline: true });
-    expect(update).toMatchObject({
-      didUpdate: kind === 'json', shrinkBy: kind === 'json' ? 1 : 0,
-      updateNotice: kind === 'json' ? undefined : expect.stringContaining(stale),
-    });
-    if (kind === 'mjs') expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    expect(update).toMatchObject({ didUpdate: false, shrinkBy: 0, updateNotice: expect.stringContaining(stale) });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 
   it('keeps and lists a textual finding in a script with parser-dependent directives', async () => {
@@ -672,6 +748,21 @@ describe('install-dependent source counts', () => {
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
 
+  it('preserves an omitted tracked file during both preview and confirmation', async () => {
+    await write(source, 'legacy();');
+    await lint(allow);
+    const saved = await readFile(baselinePath, 'utf8');
+    commit('Save tracked source debt');
+    git('sparse-checkout', 'set', '.superfunctions');
+    await expect(readFile(join(cwd, source))).rejects.toMatchObject({ code: 'ENOENT' });
+    for (const flags of [{ updateBaseline: true }, confirm]) {
+      expect(await lint(flags)).toMatchObject({ didUpdate: false, updateNotice: undefined });
+      expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    }
+    git('sparse-checkout', 'disable');
+    expect(await lint()).toMatchObject({ exitCode: 0, findings: [{ file: source, rule }] });
+  });
+
   it.each(['checkout', 'merge base'])('refuses an in-tree baseline symlink in the %s', async location => {
     await write(source, 'legacy();');
     await lint(allow);
@@ -696,8 +787,8 @@ describe('changed files and exception evidence', () => {
     const saved = await readFile(baselinePath, 'utf8');
     await rm(join(cwd, 'node_modules/test-custom'), { recursive: true });
     const update = { updateBaseline: true };
-    expect(await lint({ ...update, changedSince: base })).toMatchObject({ updateNotice: undefined });
-    expect(await lint(update, [{ ...pack, id: 'generic', fn: undefined }])).toMatchObject({ updateNotice: undefined });
+    expect(await lint({ ...confirm, changedSince: base })).toMatchObject({ updateNotice: undefined, didUpdate: false });
+    expect(await lint(confirm, [{ ...pack, id: 'generic', fn: undefined }])).toMatchObject({ updateNotice: undefined, didUpdate: false });
     await write(manifest, '{}');
     expect(await lint({ ...update, changedSince: base })).toMatchObject({ updateNotice: expect.stringContaining(manifest) });
     expect(await readFile(baselinePath, 'utf8')).toBe(saved);
@@ -741,16 +832,16 @@ describe('changed files and exception evidence', () => {
     expect(git('ls-files', '-z').split('\0')).toContain(decomposed.normalize('NFC'));
     await lint(allow);
     await write(decomposed, 'legacy();');
-    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+    expect(await lint({ ...confirm, changedSince: base })).toMatchObject({
       shrinkBy: 1, didUpdate: true, findings: [{ file: decomposed }],
     });
     await rm(join(cwd, decomposed));
     git('config', 'core.precomposeUnicode', 'false');
-    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+    expect(await lint({ ...confirm, changedSince: base })).toMatchObject({
       shrinkBy: 0, didUpdate: false,
     });
     git('config', 'core.precomposeUnicode', 'true');
-    expect(await lint({ changedSince: base, updateBaseline: true })).toMatchObject({
+    expect(await lint({ ...confirm, changedSince: base })).toMatchObject({
       shrinkBy: 1, didUpdate: true, findings: [],
     });
   });
@@ -780,7 +871,7 @@ describe('changed files and exception evidence', () => {
     const base = commit('Base with two allowances');
     if (remaining) {
       await write(source, 'legacy();');
-      await lint({ updateBaseline: true });
+      await lint(confirm);
     } else {
       await rm(baselinePath);
     }
@@ -887,7 +978,7 @@ describe('changed files and exception evidence', () => {
     await rm(join(root, source));
     await write('outside.ts', 'legacy();');
     commit('Remove the subproject finding');
-    const result = await lint({ changedSince: base, updateBaseline: true }, [pack], root);
+    const result = await lint({ ...confirm, changedSince: base }, [pack], root);
     expect(result).toMatchObject({ findings: [], shrinkBy: 1, didUpdate: true, exitCode: 0 });
     expect(JSON.parse(await readFile(file, 'utf8')).counts).toEqual({ 'src/other.ts': initial.counts['src/other.ts'] });
   });
@@ -929,7 +1020,7 @@ describe('baseline writes', () => {
     const previous = await readFile(baselinePath, 'utf8');
     await write(source, 'legacy();');
     vi.mocked(rename).mockRejectedValueOnce(new Error('test interruption before rename'));
-    await expect(lint({ updateBaseline: true })).rejects.toThrow('test interruption before rename');
+    await expect(lint(confirm)).rejects.toThrow('test interruption before rename');
     expect(await readFile(baselinePath, 'utf8')).toBe(previous);
     expect(await readdir(dirname(baselinePath))).toEqual(['lint-baseline.json']);
   });

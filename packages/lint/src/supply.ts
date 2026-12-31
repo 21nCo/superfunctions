@@ -181,6 +181,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
   const versionCandidates: VersionLagCandidate[] = [];
+  const unidentifiedLag: { file: string; name: string }[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -263,7 +264,10 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       if (installed) visit(installed, target, cwd);
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
-      if (!fn) continue;
+      if (!fn) {
+        unidentifiedLag.push({ file, name: target });
+        continue;
+      }
       const declarations = packagesByFunction.get(fn) ?? new Set<ProjectDependency>();
       declarations.add(dependency);
       packagesByFunction.set(fn, declarations);
@@ -422,5 +426,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return { findings, versionCandidates };
+  return { findings, versionCandidates, unidentifiedLag };
 }

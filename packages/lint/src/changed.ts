@@ -35,6 +35,15 @@ function uniqueUnicodePaths(files: Iterable<string>) {
   return paths;
 }
 
+export async function omittedFiles(cwd: string) {
+  const { stdout } = await exec('git', ['ls-files', '-t', '-z', '--', '.'], { cwd, maxBuffer: 64 * 1024 * 1024 })
+    .catch(error => {
+      if (error.code === 'ENOENT' || (error.code === 128 && error.stderr.includes('not a git repository'))) return { stdout: '' };
+      throw error;
+    });
+  return new Set(stdout.split('\0').filter(entry => entry.startsWith('S ')).map(entry => entry.slice(2).normalize('NFC')));
+}
+
 /** Git can precompose names even after the directory entry that supplied the baseline spelling is gone. */
 export async function includeDeletedAliases(cwd: string, files: Set<string>, baselineFiles: Iterable<string>) {
   if (process.platform !== 'darwin' || files.size === 0) return;

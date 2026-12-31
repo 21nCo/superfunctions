@@ -5,7 +5,7 @@ import { blank, lex, type Range } from './lexer.js';
 
 const DISABLE = /^sfs-lint-disable-next-line(?=\s|$)/;
 const WITH_ISSUE = /^\s+(\S+)\s+--\s+[A-Z][A-Z0-9]+-\d+$/;
-export const SCRIPT_DIRECTIVES = /\.(?:[cm]?js|[jt]sx)$/;
+const SCRIPT_DIRECTIVES = /\.(?:[cm]?js|[jt]sx)$/;
 
 function jsxLiteralRanges(source: string, typescript: SourceModule): Range[] {
   const ranges: Range[] = [];

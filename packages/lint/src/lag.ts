@@ -61,7 +61,7 @@ export async function checkVersionLag(candidates: VersionLagCandidate[],
         const current = versionCore(version);
         const match = version === undefined ? name : `${name}@${version}`;
         if (!current || !released) {
-          const reason = registryOptions?.offline ? 'offline mode' : !current ? 'no resolved npm version or exact pin'
+          const reason = !current ? 'no resolved npm version or exact pin' : registryOptions?.offline ? 'offline mode'
             : response?.ok ? 'npm latest is missing or invalid' : response?.error.message ?? 'npm lookup failed';
           return [{ rule: UNKNOWN_VERSION_LAG_RULE, file, fn, match, dependency: name, severity: 'warn',
             message: `Could not check version lag for ${match} (${reason}).`,

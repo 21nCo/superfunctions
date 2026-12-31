@@ -20,11 +20,6 @@ export type Matcher =
   | { all: Matcher[] }
   | { not: Matcher };
 
-export function usesSourceParser(matcher: Matcher): boolean {
-  if ('any' in matcher || 'all' in matcher) return ('any' in matcher ? matcher.any : matcher.all).some(usesSourceParser);
-  return 'not' in matcher ? usesSourceParser(matcher.not) : 'call' in matcher || 'importFrom' in matcher || 'sqlTable' in matcher;
-}
-
 /** What matched, or null. */
 type Test = (file: LintFile) => { found: Entry[]; context?: boolean } | null;
 const FACETS: Record<string, [facet: string, flags: string]> = {
