@@ -15,20 +15,24 @@ import type {
   SubscriptionStatus
 } from '../types.js';
 
-const tier = (planKey: string, reports: number, product = `pdt_${planKey}`): BillFnCatalog['plans'][number] => ({
+type ProviderName = 'dodo' | 'apple';
+
+const tier = (provider: ProviderName, planKey: string, reports: number, product = `pdt_${planKey}`): BillFnCatalog['plans'][number] => ({
   productKey: 'reports',
   planKey,
   displayName: planKey,
   features: { reports: true },
   limits: { reports },
   prices: [{
-    priceId: `price_${planKey}`, provider: 'dodo', providerProductId: product, currency: 'USD', amount: reports, kind: 'subscription', interval: 'month'
+    priceId: `price_${planKey}`, provider, providerProductId: product, currency: 'USD', amount: reports, kind: 'subscription', interval: 'month'
   }]
 });
 
 /** Squad sells Team's product, so that product names no single plan. */
-export const catalogOf = (): BillFnCatalog => ({
-  plans: [tier('basic', 10), tier('plus', 50), tier('max', 100), tier('team', 500), tier('squad', 900, 'pdt_team')]
+export const catalogOf = (name: ProviderName = 'dodo'): BillFnCatalog => ({
+  plans: [
+    tier(name, 'basic', 10), tier(name, 'plus', 50), tier(name, 'max', 100), tier(name, 'team', 500), tier(name, 'squad', 900, 'pdt_team')
+  ]
 });
 
 export const subject = { principalId: 'payment_order_user' };
@@ -61,7 +65,10 @@ export type Subscriber = Awaited<ReturnType<typeof subscriber>>;
  * A customer of Basic whose provider answers what the test sets. `verified: false` leaves the checkout open.
  * Every store and provider call can be interrupted once, to place another message in the middle of it.
  */
-export async function subscriber(queued = false, verified = true, onEvent?: BillFnConfig['onEvent'], catalog = catalogOf()) {
+export async function subscriber(
+  queued = false, verified = true, onEvent?: BillFnConfig['onEvent'], catalog?: BillFnCatalog, name: ProviderName = 'dodo'
+) {
+  catalog ??= catalogOf(name);
   const db = memoryAdapter({ debug: false });
   // The adapter runs one transaction at a time, so a message placed inside another's write would wait for it forever.
   db.capabilities = { ...db.capabilities, transactions: { ...db.capabilities.transactions, supported: false } };
@@ -80,7 +87,7 @@ export async function subscriber(queued = false, verified = true, onEvent?: Bill
 
   const operate = async () => ({ operationStatus: 'applied' as const, billingState: await env.operation() });
   const provider: BillFnProviderAdapter = {
-    provider: 'dodo',
+    provider: name,
     capabilities: {
       createCheckout: true, verifyCheckout: true, cancelSubscription: true, syncSubscription: true, restorePurchases: true,
       webhookIngestion: true, importSubscription: true, refundCharge: true
@@ -105,7 +112,7 @@ export async function subscriber(queued = false, verified = true, onEvent?: Bill
   const config: BillFnConfig = {
     db,
     catalog,
-    providers: { dodo: provider },
+    providers: { [name]: provider },
     now: () => new Date(env.now),
     auth: { resolveSubject: () => subject },
     refunds: { authorize: (input) => { approvals.push(input); return true; } },
@@ -139,31 +146,31 @@ export async function subscriber(queued = false, verified = true, onEvent?: Bill
     change: async (): Promise<BillFnProviderOperationResult> => ({ operationStatus: 'requires_action' }),
     beforeWrite(interrupt: () => Promise<unknown>) { interruptWrite = interrupt; },
     async deliver(billingState: BillFnVerifiedBillingState, occurredAt: string, type = 'subscription.updated', extra?: Partial<BillFnParsedWebhookEvent>) {
-      const response = await post('/webhooks/dodo', [event(billingState, occurredAt, type, extra)]);
+      const response = await post(`/webhooks/${name}`, [event(billingState, occurredAt, type, extra)]);
       if (!response.ok) throw new Error(`delivery failed: ${await response.text()}`);
       await worker?.runNext();
     },
     /** A delivery of one plan message; every call sends the same event again. */
     planDelivery(live: BillFnVerifiedBillingState, occurredAt: string) {
       const sent = event(live, occurredAt, 'subscription.plan_changed');
-      return (billingState = live) => post('/webhooks/dodo', [{ ...sent, billingState }]);
+      return (billingState = live) => post(`/webhooks/${name}`, [{ ...sent, billingState }]);
     },
     pay: (id: string, occurredAt: string, extra?: Partial<BillFnParsedWebhookEvent>) => env.deliver(payment(id), occurredAt, 'payment.succeeded', extra),
     ask: (plan: string) => billfn.changeSubscription({ subject, targetPriceId: `price_${plan}` }),
     async verifyCheckout() {
       return billfn.verifyCheckout({ subject, checkoutSessionId });
     },
-    async mutate(name: 'cancel' | 'resume' | 'refund') {
-      if (name === 'cancel') return billfn.cancelSubscription({ subject });
-      return name === 'resume' ? billfn.resumeSubscription({ subject }) : billfn.refundCharge({ subject });
+    async mutate(call: 'cancel' | 'resume' | 'refund') {
+      if (call === 'cancel') return billfn.cancelSubscription({ subject });
+      return call === 'resume' ? billfn.resumeSubscription({ subject }) : billfn.refundCharge({ subject });
     },
     refundThroughRouter: (providerChargeId?: string) => post('/subscriptions/refund', { providerChargeId }),
     sync: async () => billfn.syncSubscription({ subject, subscriptionId: (await stored()).id }),
     verifyBy: {
       'a repeated verification': () => env.verifyCheckout(),
-      'a restore': () => billfn.restorePurchases({ subject, planKey: 'basic', provider: 'dodo', purchaseReference: providerCheckoutId }),
+      'a restore': () => billfn.restorePurchases({ subject, planKey: 'basic', provider: name, purchaseReference: providerCheckoutId }),
       'a repeated import': async () => billfn.services.subscriptions.import({
-        billingAccountId: (await stored()).billingAccountId, planKey: 'basic', provider: 'dodo', providerSubscriptionId,
+        billingAccountId: (await stored()).billingAccountId, planKey: 'basic', provider: name, providerSubscriptionId,
         operator: { id: 'operator_payment_order' }
       })
     },
@@ -181,7 +188,7 @@ export async function subscriber(queued = false, verified = true, onEvent?: Bill
     }
   };
 
-  const created = await billfn.createCheckout({ subject, planKey: 'basic', provider: 'dodo', interval: 'month' });
+  const created = await billfn.createCheckout({ subject, planKey: 'basic', provider: name, interval: 'month' });
   if (!created.ok) throw new Error('expected a checkout');
   const { checkoutSessionId } = created.data.checkoutSession;
   if (verified) await env.verifyCheckout();

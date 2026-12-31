@@ -403,6 +403,70 @@ describe('6 payments have a time of their own', () => {
   });
 });
 
+describe('a refund or dispute that carries the product of the payment it takes back', () => {
+  const whole = { outcome: 'succeeded', scope: 'transaction' } as const;
+  const messages = [
+    ['apple', 'REFUND', 'canceled', whole], ['apple', 'REFUND', 'canceled', undefined], ['apple', 'REFUND.UNKNOWN', 'active', undefined],
+    ['apple', 'REVOKE', 'canceled', undefined], ['dodo', 'refund.succeeded', 'canceled', whole], ['dodo', 'refund.succeeded', 'active', undefined],
+    ['dodo', 'dispute.lost', 'canceled', undefined], ['dodo', 'dispute.opened', 'active', undefined]
+  ] as const;
+  type Message = (typeof messages)[number];
+
+  /** A customer who paid for Basic and changed to Max at :03. */
+  async function changed(provider: Message[0]) {
+    const env = await subscriber(false, true, undefined, undefined, provider);
+    await plan(env, 'max', '03');
+    return env;
+  }
+
+  const takeBack = (env: Subscriber, [, type, status, settles]: Message, second: string, charge = 'pay_first') =>
+    env.deliver({ ...state('basic', status), providerChargeId: charge }, at(second), type, settles && { refund: { ...settles, occurredAt: at(second) } });
+
+  it.each(messages)('%s %s (%s) keeps plan, plan time and access when it arrives after a newer state', async (...message) => {
+    const env = await changed(message[0]);
+    env.now = at('10.200');
+    await env.deliver(state(), at('10'));
+    const before = await env.stored();
+    env.now = at('11.000');
+    await takeBack(env, message, '05');
+
+    expect(await env.customer()).toEqual({ priceId: 'price_max', status: 'active', providerChargeId: 'pay_first', plan: 'max', access: 'active' });
+    expect((await env.stored()).metadata).toEqual(before.metadata);
+    expect(before.metadata).toMatchObject({ billfnPlanOccurredAt: at('03') });
+  });
+
+  it.each(messages)('%s %s (%s) in order changes the state only', async (...message) => {
+    const env = await changed(message[0]);
+    env.now = at('06.000');
+    await takeBack(env, message, '05');
+
+    const access = message[2] === 'canceled' ? 'inactive' : 'active';
+    expect(await env.customer()).toMatchObject({ priceId: 'price_max', status: message[2], access });
+    expect((await env.stored()).metadata).toMatchObject({ billfnPlanOccurredAt: at('03') });
+    // A plan message from between the two still counts, and does not give the access back.
+    await plan(env, 'plus', '04', '07');
+    expect(await env.customer()).toMatchObject({ priceId: 'price_plus', status: message[2], access });
+  });
+
+  it('still settles the refund and links a missing charge when it is late', async () => {
+    const env = await subscriber(false, false, undefined, undefined, 'apple');
+    env.verify = async () => state('basic');
+    await env.verifyCheckout();
+    await plan(env, 'max', '03');
+    env.now = at('04.000');
+    env.operation = async () => undefined;
+    expect((await env.refundThroughRouter()).status).toBe(200);
+    env.now = at('10.200');
+    await env.deliver(state(), at('10'));
+    expect((await env.stored()).providerChargeId).toBeUndefined();
+    env.now = at('11.000');
+    await takeBack(env, messages[0], '05', providerSubscriptionId);
+
+    expect(await env.customer()).toMatchObject({ priceId: 'price_max', plan: 'max', access: 'active', providerChargeId: providerSubscriptionId });
+    expect(await env.db.findMany({ model: 'refunds', namespace: 'billfn', where: [] })).toMatchObject([{ status: 'succeeded' }]);
+  });
+});
+
 describe('reads', () => {
   it.each(checks.slice(0, 2))('%s after a plan change and a renewal keeps the new plan and charge', async (check) => {
     const env = await subscriber();

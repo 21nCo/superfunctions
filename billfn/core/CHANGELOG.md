@@ -6,7 +6,9 @@
   or refund that crosses the change no longer writes the old plan back, and a
   plan event that arrives late still changes the plan and the price. A payment
   event that arrives late still links its charge, so a refund goes to the
-  newest payment and one that names it is no longer answered with `409`. When
+  newest payment and one that names it is no longer answered with `409`. A
+  refund or dispute event never changes the plan, also when it carries the
+  product of the payment it takes back, as Apple's `REFUND` does. When
   the plan changed after that payment, `refunds.authorize` gets no price for it,
   as when the events arrive in order. Two
   payments with the same time end with the same charge in either order. A

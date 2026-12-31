@@ -8461,10 +8461,9 @@ async function applyParsedWebhookEvent(
     untimed: event.untimed,
     accessRevokedAt: signedWebhookRevocationTime(providerName, event)
   };
-  const transactionScoped = accessReduced && (
-    event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
-    event.type.startsWith('refund.') || event.type.startsWith('dispute.')
-  );
+  const reversal = event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
+    event.type.startsWith('refund.') || event.type.startsWith('dispute.');
+  const transactionScoped = accessReduced && reversal;
   const retired = subscription && !projection.price && event.signatureVerified;
   const partialRevocation = providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction';
   // A partial refund never revokes, but one inside a committed mutation window may hide a full revocation the read shows.
@@ -8514,7 +8513,9 @@ async function applyParsedWebhookEvent(
   // A retained activation without a price cannot apply or hold back a later revocation.
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
-  const eventPrice = await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession);
+  // The product of a refund or dispute is that of the payment it takes back, not the plan the subscription has.
+  const eventPrice = reversal || partialRevocation ? null
+    : await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession);
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
