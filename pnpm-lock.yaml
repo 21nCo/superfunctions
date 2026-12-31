@@ -3163,9 +3163,15 @@ importers:
       '@searchfn/client':
         specifier: 0.3.2
         version: link:../searchfn/client
+      '@searchfn/core':
+        specifier: 0.3.1
+        version: link:../searchfn/core
       gray-matter:
         specifier: ^4.0.3
         version: 4.0.3
+      mermaid:
+        specifier: ^11.12.3
+        version: 11.17.2
     devDependencies:
       '@docsfn/provider-fs':
         specifier: 0.0.6

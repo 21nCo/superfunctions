@@ -19,6 +19,15 @@ Start by listing what each function needs at runtime. Supply connections, creden
 
 Choose the rate-limit key from trusted context, such as a verified tenant and the operation being limited. Scope worker queues to the workloads they serve and enforce tenant boundaries where a shared worker handles several tenants.
 
+```mermaid
+flowchart TD
+  accTitle: Rate-limit requests before enqueuing jobs
+  A[Incoming request] --> B{Tenant rate limit}
+  B -->|Allowed| C[Persist job]
+  B -->|Denied| D[Return HTTP 429]
+  C --> E[Worker claims job]
+```
+
 | Stage | What to do |
 | --- | --- |
 | Ingress | Check the limit before creating work. Use a fixed window for a straightforward quota, a sliding window for a rolling count, or a token bucket for bursts within a replenishing budget. |
@@ -31,9 +40,21 @@ For `@superfunctions/queue`, pass the claim's `attempt` to lease extensions, ack
 
 ## Deliver and receive webhooks
 
+```mermaid
+flowchart TD
+  accTitle: Send a signed webhook and handle delivery outcomes
+  G[Serialize event with a stable event ID] --> A[Timestamp and sign this attempt]
+  A --> B[Send HTTPS request]
+  B --> C{Delivery outcome}
+  C -->|2xx| D[Record success]
+  C -->|Transient with attempts left| E[Back off with jitter]
+  E --> A
+  C -->|Permanent or exhausted| F[Record failure and surface for review]
+```
+
 | Stage | Responsibility |
 | --- | --- |
-| Build and sign | Serialize the event and sign the body with the scheme the receiver expects. Use a scoped signing key and store it on the server. |
+| Build and sign | Serialize the event and sign the body with the scheme the receiver expects. For Standard Webhooks, use a fresh timestamp and signature on each attempt and keep the same event ID across retries. Use a scoped signing key and store it on the server. |
 | Send | Use HTTPS and a delivery timeout. Record the attempt number, outcome and response status without storing secrets or unnecessary response bodies. |
 | Verify and accept | Verify the exact received body before parsing or acting. For Standard Webhooks, validate the timestamp and use the verified event ID to deduplicate deliveries. Return success only after durable acceptance. |
 | Retry or escalate | Treat a successful response as delivered. Retry transient failures with a bounded attempt budget and backoff. Surface permanent or exhausted failures for investigation or deliberate replay. |
@@ -64,6 +85,6 @@ export async function readVerifiedWebhook(request: Request, secret: string) {
 }
 ```
 
-Reject failed verification. For verified events, validate the parsed payload, then record acceptance and the event ID durably so a repeated delivery cannot repeat the work. During a signing-key rotation, accept both authorized keys for a limited transition when the sender and receiver support it. Keep a body-size limit at the HTTP boundary.
+Reject failed verification. For verified events, validate the parsed payload, then record acceptance and the event ID durably so a repeated delivery cannot repeat the work. For outgoing deliveries you control, install the new verification key before switching the signer. Keep the previous key available for a bounded overlap if in-flight deliveries can still use it, and retire it when that window closes. Follow the provider's rotation procedure for incoming events. Keep a body-size limit at the HTTP boundary.
 
 Use the [package map](/docs/packages) to find the shared middleware, queue, database and webhook packages. Run a smoke test through the deployed route and worker using the same adapter choices you tested before deployment.

@@ -1,5 +1,7 @@
 <script lang="ts">
   import DocsContent from "@docsfn/svelte/DocsContent.svelte";
+  import type { Component, ComponentProps } from "svelte";
+  import type { CompiledMermaidBlock } from "@docsfn/core";
   import DocsLayout from "@docsfn/svelte/DocsLayout.svelte";
   import ApiReferenceRenderer from "@docsfn/svelte/ApiReferenceRenderer.svelte";
   import Breadcrumbs from "@docsfn/svelte/Breadcrumbs.svelte";
@@ -19,6 +21,7 @@
 
   interface Props {
     site: RailsSite;
+    renderMermaid?: Component<{ block: CompiledMermaidBlock }>;
     // Shapes from loadRailsDocsPage, passed straight to the docsfn components.
     data: {
       rails: RailsPageMeta;
@@ -33,7 +36,9 @@
     };
   }
 
-  const { site, data }: Props = $props();
+  const { site, data, renderMermaid }: Props = $props();
+  // DocsFn's legacy renderer accepts Svelte 5 components at runtime.
+  const mermaidRenderer = $derived(renderMermaid as ComponentProps<typeof DocsContent>["renderMermaid"]);
   const rails = $derived(data.rails);
   const pageTitle = $derived(rails.route === "/docs" ? `${site.name} docs` : `${rails.title}: ${site.name} docs`);
   // DocsFn's canonical URL (site.canonicalUrl is the deploy's public origin), else the live origin.
@@ -109,7 +114,7 @@
       <section class="sf-frame sf-row" aria-label="Overview">
         <div class="sf-rail"><span class="sf-num">02</span></div>
         <div class="sf-body rails-home-body">
-          {#key rails.route}<DocsContent compiled={data.compiled} {components} />{/key}
+          {#key rails.route}<DocsContent compiled={data.compiled} {components} renderMermaid={mermaidRenderer} />{/key}
         </div>
         <div class="sf-rail" aria-hidden="true"></div>
       </section>
@@ -135,7 +140,7 @@
                 {#if rails.showLede && rails.description}<p class="rails-page-lede">{@render inline(rails.description)}</p>{/if}
               </header>
             {/if}
-            <DocsContent compiled={data.compiled} {components} />
+            <DocsContent compiled={data.compiled} {components} renderMermaid={mermaidRenderer} />
           </article>
         {:else if data.routeEntry.kind === "api"}
           <article id="main_content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>
