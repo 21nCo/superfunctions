@@ -27,9 +27,13 @@ const read = (file: string) => readFileSync(resolve(root, file), "utf8");
 const manifest = (dir: string) => JSON.parse(read(`${dir}/package.json`)) as Manifest;
 
 /** What npm installs for `pkg`: its dependencies, and its peers unless they are optional. */
-function installedBy(pkg: Partial<Manifest>): string[] {
+function installedBy(pkg: Partial<Manifest>, snapshot = false): string[] {
   const peers = Object.keys(pkg.peerDependencies ?? {}).filter((name) => !pkg.peerDependenciesMeta?.[name]?.optional);
-  return [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...peers];
+  // pnpm can put an optional peer resolved in the workspace in a snapshot's optional dependencies.
+  const optional = Object.keys(pkg.optionalDependencies ?? {}).filter(
+    (name) => !snapshot || !pkg.peerDependenciesMeta?.[name]?.optional,
+  );
+  return [...Object.keys(pkg.dependencies ?? {}), ...optional, ...peers];
 }
 
 /** Every package a default install of the workspace package at `dir` brings, read from the lockfile. */
@@ -39,8 +43,9 @@ function installGraph(dir: string, lock: ReturnType<typeof readPnpmLock>, packag
   const visit = (location: string): void => {
     if (seen.has(location)) return;
     seen.add(location);
-    const pkg = Object.hasOwn(lock.importers, location) ? manifest(location) : packages[location];
-    for (const name of installedBy(pkg)) {
+    const workspace = Object.hasOwn(lock.importers, location);
+    const pkg: Partial<Manifest> = workspace ? manifest(location) : packages[location];
+    for (const name of installedBy(pkg, !workspace)) {
       names.add(name);
       // The lockfile may omit an optional dependency or an uninstalled peer.
       const found = resolveLockEntry(packages, location, name);
@@ -83,6 +88,7 @@ describe("the bare secfn package", () => {
     const lock = readPnpmLock(root);
     const { packages } = pnpmPackageGraph(lock);
     const core = installGraph("secfn/core", lock, packages);
+    expect(core.has("vitest")).toBe(false);
     const cliOnly = [...installGraph("secfn/cli", lock, packages), "@secfn/cli"].filter((name) => name !== "@secfn/core" && !core.has(name));
     expect(cliOnly).toContain("@secfn/runtime");
     const installed = installGraph("secfn/bare", lock, packages);
