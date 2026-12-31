@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,7 +43,8 @@ async function load({ payload = REGISTRY_CATALOG_PAYLOAD_JSON, signature = envel
   const { addArtifact } = await import('../add');
   const { diffInstalled } = await import('../diff');
   const { updateInstalled } = await import('../update');
-  return { buildRegistry, addArtifact, diffInstalled, updateInstalled };
+  const { runCli } = await import('../cli');
+  return { buildRegistry, addArtifact, diffInstalled, updateInstalled, runCli };
 }
 
 /** The committed catalog after a change to its first artifact, in the form the generator writes. */
@@ -95,14 +96,72 @@ describe('a catalog that differs from the signed bytes', () => {
   });
 
   it('is read as the signed bytes when a caller passes text that UTF-8 cannot hold', async () => {
-    const payload = changed((artifact) => { artifact.description = '\uFFFD'; });
+    const replacementCharacter = String.fromCodePoint(0xfffd);
+    const unpairedSurrogate = String.fromCharCode(0xd800);
+    const payload = changed((artifact) => { artifact.description = replacementCharacter; });
     const { buildRegistry } = await load({ payload });
-    const payloadOverride = payload.replace('\uFFFD', '\uD800');
+    const payloadOverride = payload.replace(replacementCharacter, unpairedSurrogate);
     expect(payloadOverride).not.toBe(payload);
+    expect(Buffer.from(payloadOverride, 'utf8')).toEqual(Buffer.from(payload, 'utf8'));
     const registry = buildRegistry(undefined, { payloadOverride });
     expect(registry.trust.ok).toBe(true);
     expect(registry.artifacts).toEqual(buildRegistry().artifacts);
-    expect(JSON.parse(payload).artifacts[0].description).toBe('\uFFFD');
+    expect(JSON.parse(payload).artifacts[0].description).toBe(replacementCharacter);
+  });
+});
+
+describe('reading a verified catalog', () => {
+  const quiet = { stdout: vi.fn(), stderr: vi.fn() };
+  const catalogError = { code: 'UIFN_REGISTRY_CATALOG_INVALID' };
+
+  it.each([null, undefined])('throws for an explicit %s payload override', async (payloadOverride) => {
+    const { buildRegistry } = await load();
+    expect(() => buildRegistry(undefined, { payloadOverride } as Parameters<typeof buildRegistry>[1])).toThrow(TypeError);
+  });
+
+  it('uses the bundled catalog when no override is supplied', async () => {
+    const { buildRegistry, runCli } = await load();
+    expect(buildRegistry(undefined, undefined)).toMatchObject({ ok: true, trust: { ok: true } });
+    await expect(runCli(['list'], quiet)).resolves.toMatchObject({ exitCode: 0, result: { ok: true, catalogTrusted: true } });
+  });
+
+  it.each([
+    ['invalid JSON', '{'],
+    ['missing artifacts', '{"schemaVersion":2}'],
+    ['non-array artifacts', '{"schemaVersion":2,"artifacts":{}}'],
+    ['an array', '[]'],
+    ['null', 'null'],
+    ...[1, 3, '2', undefined].map((schemaVersion) => [
+      `schemaVersion ${JSON.stringify(schemaVersion)}`,
+      JSON.stringify({ ...JSON.parse(REGISTRY_CATALOG_PAYLOAD_JSON), schemaVersion }),
+    ]),
+  ])('rejects %s in buildRegistry and uifn list', async (_form, payload) => {
+    const { buildRegistry, runCli } = await load({ payload });
+    const invalid = { ok: false, artifacts: [], errors: [expect.objectContaining(catalogError)] };
+    const cli = await runCli(['list'], quiet);
+    expect.soft(cli).toMatchObject({ exitCode: 1, result: { ...invalid, catalogTrusted: true } });
+    expect(buildRegistry()).toMatchObject({ ...invalid, bySlug: {}, byLockKey: {}, dependencyGraph: {}, trust: { ok: true } });
+  });
+
+  it('rejects unverified malformed bytes at the signature check', async () => {
+    const { buildRegistry } = await load();
+    expect(buildRegistry(undefined, { payloadOverride: '{' })).toMatchObject({
+      ok: false, artifacts: [], trust: { reason: 'digest-mismatch' },
+      errors: [expect.objectContaining({ code: 'UIFN_REGISTRY_SIGNATURE_INVALID' })],
+    });
+  });
+
+  it('reports an invalid catalog when updating a project without a lock', async () => {
+    const rootDir = mkdtempSync(path.join(os.tmpdir(), 'uifn-empty-update-'));
+    try {
+      const { runCli } = await load({ payload: '[]' });
+      await expect(runCli(['update'], { ...quiet, cwd: rootDir })).resolves.toMatchObject({
+        exitCode: 1, result: { ok: false, errors: [expect.objectContaining(catalogError)] },
+      });
+      expect(readdirSync(rootDir)).toEqual([]);
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -187,6 +246,23 @@ describe('a project installed before a bump of one of our packages', () => {
 
   const manifestVersion = (name: string) => JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).dependencies[name];
   const readLock = () => JSON.parse(readFileSync(lockfilePath(rootDir), 'utf8'));
+
+  it('reports an invalid catalog to commands without changing installed files', async () => {
+    expect((await load()).addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+    const snapshot = () => readdirSync(rootDir, { recursive: true, encoding: 'utf8' }).sort().map((relative) => {
+      const file = path.join(rootDir, relative);
+      return [relative, statSync(file).isFile() ? readFileSync(file, 'utf8') : undefined];
+    });
+    const before = snapshot();
+    const { runCli } = await load({ payload: 'null' });
+    for (const argv of [['add', 'badge', '--framework', 'react'], ['diff'], ['update'], ['doctor'], ['remove', 'button']]) {
+      const stderr = vi.fn();
+      const { exitCode } = await runCli(argv, { cwd: rootDir, stderr });
+      expect.soft(exitCode, argv[0]).toBe(1);
+      expect.soft(stderr, argv[0]).toHaveBeenCalledWith(expect.stringContaining('UIFN_REGISTRY_CATALOG_INVALID'));
+      expect.soft(snapshot(), argv[0]).toEqual(before);
+    }
+  });
 
   it('reports an available update and writes the new version', async () => {
     const before = await load({ ownVersions: { ...committedVersions, '@uifn/react': '99.0.0' } });
