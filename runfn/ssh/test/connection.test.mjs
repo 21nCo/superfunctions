@@ -15,6 +15,45 @@ import { openSshForward } from "../dist/forward.mjs";
 
 const run = promisify(execFile);
 
+test("reports why a fingerprint scan yielded no keys", {
+  skip: process.platform === "win32" && "The made-up programs are shell scripts",
+  timeout: 20_000,
+}, async (t) => {
+  const { target } = await programFixture(t);
+  const scanner = join(tmpdir(), "runfn-no-keys-");
+  const directory = await mkdtemp(scanner);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sshKeyscanPath = join(directory, "ssh-keyscan");
+  await writeFile(sshKeyscanPath, "#!/bin/sh\nprintf 'test raw output\\n' >&2\nexit 1\n", { mode: 0o700 });
+  const host = "127.0.0.1";
+  const settings = { ...target, host, sshKeyscanPath };
+
+  async function check(port, message) {
+    await assert.rejects(createSshConnection({ ...settings, port }), {
+      code: "PROVIDER_UNAVAILABLE",
+      message: `SSH at ${host}:${port} ${message}.`,
+    });
+  }
+
+  await check(await localPort(), "refused the connection");
+  for (const [answer, message] of [
+    [true, "did not provide usable host keys"],
+    [false, "did not answer in time"],
+  ]) {
+    const server = createServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      if (answer) socket.end("This is not an SSH key.\n");
+    });
+    server.listen(0, host);
+    await once(server, "listening");
+    try {
+      await check(server.address().port, message);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});
+
 async function localPort() {
   const server = createServer();
   await new Promise((resolve, reject) => {

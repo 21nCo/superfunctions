@@ -6,11 +6,12 @@
 
 import { buildAutomaton, occurrencesOf, spansOf, type Automaton } from "./matcher.js";
 import type { Span } from "./render.js";
+import { valueStart, type Finding } from "./rules/keys.js";
 import type { Work } from "./work.js";
 
-/** Shortest value learned from text; shorter ones are hidden only where a rule finds them. */
+/** Default minimum length for a value learned from text. */
 export const MIN_VALUE_LENGTH = 4;
-/** Longest value recorded (64 KiB); a longer learned value is hidden only where a rule finds it. */
+/** Maximum length for a value stored in the registry (64 KiB). */
 export const MAX_VALUE_LENGTH = 65_536;
 /**
  * Most characters of spellings one registry holds (its automaton has about one node per character). Past it a clean
@@ -25,6 +26,30 @@ export class RegistryFullError extends Error {
     super("redaction registry is full");
     this.name = "RegistryFullError";
   }
+}
+
+/**
+ * Checks that every credential captured by an HTTP rule fits in the registry. Fails closed if one exceeds the limit.
+ */
+export function registrable(found: Finding[]): Finding[] {
+  for (const { span, capture, decoded = "" } of found) {
+    if (capture && Math.max(span[1] - span[0], decoded.length) > MAX_VALUE_LENGTH) throw new RegistryFullError();
+  }
+  return found;
+}
+
+/**
+ * What the text rules found in a header or form value, as `registrable`. An unquoted run may hold text glued after its
+ * credential, so only its start counts; the credentials glued into it are findings of their own.
+ */
+export function registrableIn(text: string, found: Finding[], work: Work): Finding[] {
+  registrable(found.filter(({ runs }) => !runs));
+  for (const { span, runs, decoded } of found) {
+    if (!runs || Math.max(span[1] - span[0], decoded?.length ?? 0) <= MAX_VALUE_LENGTH) continue;
+    work.step(span[1] - span[0] + (decoded?.length ?? 0));
+    for (const value of [text.slice(span[0], span[1]), decoded ?? ""]) if (valueStart(value).length > MAX_VALUE_LENGTH) throw new RegistryFullError();
+  }
+  return found;
 }
 
 function encodeComponent(text: string): string | undefined {
@@ -140,6 +165,8 @@ export class Registry {
   private levels: Level[] = [];
   /** Spellings of long values, each looked for on its own: building them into an automaton would take too long. */
   private readonly apart = new Set<string>();
+  /** Values registered for whole-value matching. */
+  private readonly whole = new Set<string>();
   private chars = 0;
 
   get size(): number {
@@ -148,11 +175,11 @@ export class Registry {
 
   /**
    * Records a value and its spellings. A value the caller supplies (`exact`) is matched anywhere at any length; a value
-   * learned from text is recorded only at four or more characters, and a short or digit-only one matches whole words
-   * only. Of a `long` one, the spellings past `MAX_LONG_SPELLINGS` are kept apart from the automatons. Returns whether the value was recorded.
+   * learned from text is recorded only at `min` or more characters (four, unless a rule is certain of a shorter one),
+   * and a short or digit-only one matches whole words only. Of a `long` one, the spellings past `MAX_LONG_SPELLINGS` are kept apart from the automatons. Returns whether the value was recorded.
    */
-  add(value: string, work: Work, exact = false, long = false): boolean {
-    if (value.length === 0 || value.length > MAX_VALUE_LENGTH || (!exact && value.length < MIN_VALUE_LENGTH)) return false;
+  add(value: string, work: Work, exact = false, long = false, min = exact ? 1 : MIN_VALUE_LENGTH): boolean {
+    if (value.length < Math.max(1, min) || value.length > MAX_VALUE_LENGTH) return false;
     const forms = spellingsOf(value);
     let left = long ? MAX_LONG_SPELLINGS : Infinity;
     const apart = new Set<string>();
@@ -180,6 +207,24 @@ export class Registry {
       }
     }
     return true;
+  }
+
+  /** Registers a short credential for whole-value matching. */
+  addWhole(value: string): void {
+    if (value === "" || value.length >= MIN_VALUE_LENGTH || this.whole.has(value)) return;
+    if (this.chars + value.length > MAX_REGISTRY_CHARS) throw new RegistryFullError();
+    this.chars += value.length;
+    this.whole.add(value);
+  }
+
+  /** Whether the registry has any whole-value entries. */
+  get hasWhole(): boolean {
+    return this.whole.size > 0;
+  }
+
+  /** Whether the whole value of a header or form field is a credential recorded with `addWhole`. */
+  isWhole(value: string): boolean {
+    return this.whole.has(value);
   }
 
   /** The spans of every known value in text. */
@@ -212,6 +257,7 @@ export class Registry {
     this.values.clear();
     this.fresh.clear();
     this.apart.clear();
+    this.whole.clear();
     this.levels = [];
     this.chars = 0;
   }

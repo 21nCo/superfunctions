@@ -2,15 +2,50 @@
 
 RunFn adapter for E2B sandboxes on Node.js 22.19 or later.
 
-```ts
+Install with `npm install @runfn/core @runfn/e2b`. On Linux or macOS, prepare a file for your API key.
+
+```sh
+mkdir -p "$HOME/.config/runfn"
+(umask 077; touch "$HOME/.config/runfn/e2b-api-key")
+chmod 600 "$HOME/.config/runfn/e2b-api-key"
+```
+
+Open that file in a trusted editor and save the key as its only line. Alternatively, have your secret manager inject `E2B_API_KEY` into the Node process environment. The program keeps the key in memory and prints the command output.
+
+Save this as `hello-e2b.mjs` and run `node hello-e2b.mjs`.
+
+<!-- example:hello-e2b.mjs -->
+```js
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { runfn } from "@runfn/core";
 import { e2b } from "@runfn/e2b";
 
+const keyPath = join(homedir(), ".config", "runfn", "e2b-api-key");
+
+async function readKeyFile() {
+  const file = await open(keyPath, "r");
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new Error(`Use a regular API key file owned by you with permissions 600 at ${keyPath}.`);
+    }
+    return (await file.readFile("utf8")).trim();
+  } finally {
+    await file.close();
+  }
+}
+
+const apiKey = process.env.E2B_API_KEY?.trim() || await readKeyFile();
+if (!apiKey) throw new Error(`The API key file ${keyPath} is empty.`);
 const run = runfn({ providers: [e2b({ apiKey })] });
 await run.machines.use(
   { provider: "e2b", template: "base", maxLifeMs: 10 * 60_000 },
   async (machine) => {
-    await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+    const result = await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+    if (result.reason !== "exited" || result.exitCode !== 0) throw new Error("The command did not complete successfully.");
+    console.log(result.stdout);
   },
 );
 ```
@@ -74,9 +109,9 @@ Sandboxes are created without public traffic. A port address needs the sandbox's
 From the repository root, install from the lockfile and build the manual entry point:
 
 ```sh
-npm ci --ignore-scripts --workspace @runfn/core --workspace @runfn/e2b --include-workspace-root=false
-npm run build --workspace @runfn/core
-npm exec --no -- tsc -p runfn/e2b/tsconfig.live.json
+pnpm --filter '@runfn/e2b...' install --frozen-lockfile --ignore-scripts
+pnpm --filter @runfn/core build
+pnpm --filter @runfn/e2b exec tsc -p tsconfig.live.json
 export RUNFN_E2B_KEY_FILE=/path/to/dedicated-e2b-key-file
 node runfn/e2b/build/live/scripts/live.js
 ```

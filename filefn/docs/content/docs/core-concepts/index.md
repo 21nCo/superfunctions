@@ -61,21 +61,21 @@ flowchart LR
 
 ## What to read next
 
-- [Architecture](./architecture) — what each subsystem does and why it's separated.
-- [Upload sessions](./upload-sessions) — the lifecycle of a single upload from `init` to `complete`.
-- [Multipart](./multipart) — how chunk size, parts, and modes (signed-URL vs. proxy) are negotiated.
-- [Idempotency](./idempotency) — why `x-idempotency-key` is the right hammer for accidental double-clicks and resumed sessions.
-- [Policies](./policies) — gating uploads by content type, size, visibility, and storage target.
-- [Visibility](./visibility) — `public` / `private` / `shared` and how each affects download URLs.
-- [Storage targets](./storage-targets) — durable / temporary tiers and per-policy artifact targets.
-- [Render intents](./render-intents) — `thumbnail` / `preview` / `full` / `download` and the placeholder fallback.
-- [Artifacts](./artifacts) — the processing pipeline output model.
-- [Dedup](./dedup) — every upload keeps its own stored copy in this version.
-- [Grants](./grants) — per-user / per-tenant permission grants.
-- [Share links](./share-links) — tokenised, optionally auth-required, optionally download-capped.
-- [Offline](./offline) — OPFS staging, automatic resume, and pending-local previews.
-- [Events](./events) — the canonical event catalog and redaction rules.
-- [Errors](./errors) — every error code, with HTTP status and recovery advice.
-- [Observability](./observability) — logging, request IDs, secret redaction.
-- [Rate limiting](./rate-limiting) — per-route windowing on top of `@superfunctions/middleware`.
-- [Security](./security) — what filefn protects, what it doesn't, and the threat model.
+- [Architecture](https://filefn.com/docs/core-concepts/architecture) — what each subsystem does and why it's separated.
+- [Upload sessions](https://filefn.com/docs/core-concepts/upload-sessions) — the lifecycle of a single upload from `init` to `complete`.
+- [Multipart](https://filefn.com/docs/core-concepts/multipart) — how chunk size, parts, and modes (signed-URL vs. proxy) are negotiated.
+- [Idempotency](https://filefn.com/docs/core-concepts/idempotency) — why `x-idempotency-key` is the right hammer for accidental double-clicks and resumed sessions.
+- [Policies](https://filefn.com/docs/core-concepts/policies) — gating uploads by content type, size, visibility, and storage target.
+- [Visibility](https://filefn.com/docs/core-concepts/visibility) — `public` / `private` / `shared` and how each affects download URLs.
+- [Storage targets](https://filefn.com/docs/core-concepts/storage-targets) — durable / temporary tiers and per-policy artifact targets.
+- [Render intents](https://filefn.com/docs/core-concepts/render-intents) — `thumbnail` / `preview` / `full` / `download` and the placeholder fallback.
+- [Artifacts](https://filefn.com/docs/core-concepts/artifacts) — the processing pipeline output model.
+- [Dedup](https://filefn.com/docs/core-concepts/dedup) — every upload keeps its own stored copy in this version.
+- [Grants](https://filefn.com/docs/core-concepts/grants) — per-user / per-tenant permission grants.
+- [Share links](https://filefn.com/docs/core-concepts/share-links) — tokenised, optionally auth-required, optionally download-capped.
+- [Offline](https://filefn.com/docs/core-concepts/offline) — OPFS staging, automatic resume, and pending-local previews.
+- [Events](https://filefn.com/docs/core-concepts/events) — the canonical event catalog and redaction rules.
+- [Errors](https://filefn.com/docs/core-concepts/errors) — every error code, with HTTP status and recovery advice.
+- [Observability](https://filefn.com/docs/core-concepts/observability) — logging, request IDs, secret redaction.
+- [Rate limiting](https://filefn.com/docs/core-concepts/rate-limiting) — per-route windowing on top of `@superfunctions/middleware`.
+- [Security](https://filefn.com/docs/core-concepts/security) — what filefn protects, what it doesn't, and the threat model.

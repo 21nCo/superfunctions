@@ -109,7 +109,7 @@ A custom `storagePath` receives the tenant and principal IDs exactly as your aut
 
 ## Visibility
 
-See [Visibility](./visibility) for the full breakdown. Short version:
+See [Visibility](https://filefn.com/docs/core-concepts/visibility) for the full breakdown. Short version:
 
 - **`public`** — file is publicly readable. Download URLs may include a long-lived signed URL or a CDN path.
 - **`private`** — file is owner-only by default. Sharing requires grants or share links.

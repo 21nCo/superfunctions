@@ -54,7 +54,8 @@
   "peerDependencies": {
     "@sinclair/typebox": "*",
     "@superfunctions/http": ">=0.2.0 <0.4.0",
-    "@testfn/core": ">=0.0.2 <0.1.0"
+    "@testfn/core": ">=0.0.2 <0.1.0",
+    "@apifn/collections": ">=0.0.2"
   },
   "peerDependenciesMeta": {
     "@sinclair/typebox": {
@@ -65,6 +66,9 @@
     },
     "@testfn/core": {
       "optional": true
+    },
+    "@apifn/collections": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -74,7 +78,8 @@
     "@types/node": "^20.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.3.0",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "fast-glob": "3.3.3"
   },
   "author": "21n",
   "license": "MIT",

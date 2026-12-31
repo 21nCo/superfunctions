@@ -95,4 +95,4 @@ ACLs ("Bob can read") and grants ("Bob has read until tomorrow") are nearly the 
 
 ## Grants vs. share links
 
-Grants are first-party access for known principals. Share links are public-or-link-restricted access for unknown / anonymous recipients. Use grants for "Alice can read this." Use share links for "anyone with this link can read this until midnight, max 50 downloads." See [Share links](./share-links).
+Grants are first-party access for known principals. Share links are public-or-link-restricted access for unknown / anonymous recipients. Use grants for "Alice can read this." Use share links for "anyone with this link can read this until midnight, max 50 downloads." See [Share links](https://filefn.com/docs/core-concepts/share-links).

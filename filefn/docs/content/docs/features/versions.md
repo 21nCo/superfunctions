@@ -31,7 +31,7 @@ interface FileVersionRecord {
 }
 ```
 
-Versions stored by an earlier FileFn with [Dedup](./dedup) on may share a `storageKey`.
+Versions stored by an earlier FileFn with [Dedup](https://filefn.com/docs/features/dedup) on may share a `storageKey`.
 
 ## Why versioning?
 
@@ -55,7 +55,7 @@ const targetVersion = pickTargetVersion(versions.data.versions);
 await db.update("filefn_files", { currentVersionId: targetVersion.versionId }, { fileId });
 ```
 
-`@filefn/server` exposes a typed `fileService.updateCurrentVersion(...)` for this — see [SDKs › Server](../sdk/server).
+`@filefn/server` exposes a typed `fileService.updateCurrentVersion(...)` for this — see [SDKs › Server](https://filefn.com/docs/sdk/server).
 
 ## Pruning old versions
 

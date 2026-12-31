@@ -40,7 +40,7 @@ interface FileFn extends FileProvider {
 
 Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
 To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
-See [DB adapters](../adapters/db).
+See [DB adapters](https://filefn.com/docs/adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -53,11 +53,11 @@ See [DB adapters](../adapters/db).
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing). |
 | `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
-| `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
+| `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](https://filefn.com/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
 | `defaultChunkSizeBytes` | `number` | `5 MiB` | Multipart chunk floor. |
 | `uploadSessionTtlSeconds` | `number` | `86400` | Session TTL. |
@@ -172,6 +172,7 @@ confirmed the abort or while the session's own object may remain.
 
 The public `FileFn.services` bundle is available in `@filefn/server` 0.2.0.
 It contains `files`, `uploads`, `grants`, `shares`, `processing`, and `policies`.
+The bundle gained `downloads` in a later version. It is the file source for [`createDownloadMount`](https://filefn.com/docs/features/downloads#mounting-downloads-in-your-own-routes).
 These are the same instances used by the facade and router, bound to the same
 schema, namespace, database, storage, policies, quota provider, and event emitter.
 No separately constructed service or table access is needed.
@@ -330,7 +331,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
 
 ## Routes
 
-`fileFn.router.handle(request)` is the single dispatcher. See [Reference › Routes](../reference/routes) for the full list.
+`fileFn.router.handle(request)` is the single dispatcher. See [Reference › Routes](https://filefn.com/docs/reference/routes) for the full list.
 
 ## Events
 
@@ -339,7 +340,7 @@ fileFn.events.on("file:uploaded", (e) => /* ... */);
 fileFn.events.on("processing.completed", (e) => /* ... */);
 ```
 
-See [Core Concepts › Events](../core-concepts/events).
+See [Core Concepts › Events](https://filefn.com/docs/core-concepts/events).
 
 ## Authoring a custom Authorizer
 
@@ -372,7 +373,7 @@ const fileFn = fileApp.createServer({
 });
 ```
 
-`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](/docs/core-concepts/visibility#listing-with-your-own-authorizer).
+`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing-with-your-own-authorizer).
 
 ## Authoring a custom QuotaProvider
 
@@ -462,10 +463,10 @@ export {
 } from "@filefn/server";
 ```
 
-`createProcessingJobHandler(fileFn, { maxRetries?, retryDelaySeconds? })` consumes the `filefn.processing` jobs FileFn enqueues through `processing.flowFn`. Its `queue(batch)` method is a Cloudflare Queues consumer and `handle(body, { attempts })` runs one job. The Cloudflare Queues producer is `createCloudflareFlowFnProvider` from `@filefn/processing/queues/cloudflare`. See [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+`createProcessingJobHandler(fileFn, { maxRetries?, retryDelaySeconds? })` consumes the `filefn.processing` jobs FileFn enqueues through `processing.flowFn`. Its `queue(batch)` method is a Cloudflare Queues consumer and `handle(body, { attempts })` runs one job. The Cloudflare Queues producer is `createCloudflareFlowFnProvider` from `@filefn/processing/queues/cloudflare`. See [Cloudflare Workers › Queued processing](https://filefn.com/docs/recipes/cloudflare-workers#queued-processing).
 
 ## See also
 
-- [Core Concepts › Architecture](../core-concepts/architecture).
-- [Reference › Configuration](../reference/configuration).
-- [Reference › Schema](../reference/schema).
+- [Core Concepts › Architecture](https://filefn.com/docs/core-concepts/architecture).
+- [Reference › Configuration](https://filefn.com/docs/reference/configuration).
+- [Reference › Schema](https://filefn.com/docs/reference/schema).

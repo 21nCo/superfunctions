@@ -5,6 +5,7 @@ import { blank, lex, type Range } from './lexer.js';
 
 const DISABLE = /^sfs-lint-disable-next-line(?=\s|$)/;
 const WITH_ISSUE = /^\s+(\S+)\s+--\s+[A-Z][A-Z0-9]+-\d+$/;
+const SCRIPT_DIRECTIVES = /\.(?:[cm]?js|[jt]sx)$/;
 
 function jsxLiteralRanges(source: string, typescript: SourceModule): Range[] {
   const ranges: Range[] = [];
@@ -40,7 +41,7 @@ export function readDirectives({ path, source, comments }: LintFile & { comments
   let line = 1;
   let start = 0;
   if (!source.includes('sfs-lint-disable-next-line')) return { disabled, invalid };
-  if (/\.(?:[cm]?js|[jt]sx)$/.test(path)) comments = scriptDirectives(source, typescript);
+  if (SCRIPT_DIRECTIVES.test(path)) comments = scriptDirectives(source, typescript);
   for (const [from, to] of comments) {
     const raw = source.slice(from, to);
     const lineComment = raw.startsWith('//') || (path.endsWith('.sql') && raw.startsWith('--'));

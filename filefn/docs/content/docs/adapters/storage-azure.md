@@ -43,4 +43,4 @@ Front the storage account with Azure Front Door or Azure CDN. SAS-signed URLs wo
 
 ## See also
 
-- [Recipes › CDN integration](../recipes/cdn-integration).
+- [Recipes › CDN integration](https://filefn.com/docs/recipes/cdn-integration).

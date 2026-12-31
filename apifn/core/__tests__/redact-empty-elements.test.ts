@@ -325,6 +325,97 @@ const addressKeyEmitters = [
   ["JSON body", (value: unknown, options: object = {}) => JSON.parse(redactBody(JSON.stringify(value), options)!)],
 ] as const;
 
+describe("registered host and path values", () => {
+  const value = "example.test/test-value";
+  type Options = { registry: ReturnType<typeof createCredentialRegistry> };
+  const emitters: Array<[string, (text: string, options: Options) => string]> = [
+    ["URL", redactUrl],
+    ["text", redactText],
+    ["text body", (text, options) => redactBody(text, { ...options, contentType: "text/plain" })!],
+    ["form body", (text, options) => redactBody(`next=${encodeURIComponent(text)}`, {
+      ...options, contentType: "application/x-www-form-urlencoded",
+    })!],
+    ["Location header", (text, options) => redactHeaders({ location: text }, options).location],
+    ["ordinary header", (text, options) => redactHeaders({ "x-note": text }, options)["x-note"]],
+    ["query", (text, options) => redactUrl(`https://outer.test/?next=${encodeURIComponent(text)}`, options)],
+    ...addressKeyEmitters.map(([name, emit]): [string, (text: string, options: Options) => string] =>
+      [`${name} address key`, (text, options) => {
+        const entries = Object.entries(emit({ [text]: 1, keep: 2 }, options) as Record<string, unknown>);
+        expect(entries.map(([, entry]) => entry)).toEqual([1, 2]);
+        return entries[0][0];
+      }]),
+    ...addressKeyEmitters.map(([name, emit]): [string, (text: string, options: Options) => string] =>
+      [`${name} address value`, (text, options) => {
+        const result = emit({ address: text, keep: 2 }, options) as { address: string; keep: number };
+        expect(result.keep).toBe(2);
+        return result.address;
+      }]),
+  ];
+
+  describe.each(emitters)("%s", (_name, emit) => {
+    it.each([
+      ["alone", value, false],
+      ["alone with a separately known host", value, true],
+      ["in an address", `https://${value}/keep`, false],
+      ["followed by a query", `https://${value}/keep?view=full`, true],
+      ["with a capitalized host", "https://EXAMPLE.TEST/test-value/keep?view=full", true],
+      ["with a written HTTPS default port", "https://example.test:443/test-value/keep?view=full", true],
+      ["with a written HTTP default port", "http://example.test:80/test-value/keep?view=full", true],
+      ["with capitals and a default port", "https://EXAMPLE.TEST:443/test-value/keep?view=full", true],
+      ["with a capitalized path as registered", "https://EXAMPLE.TEST:443/TEST-VALUE/keep?view=full", true, "example.test/TEST-VALUE"],
+      ["with a capitalized host behind a hostname label", "https://www.EXAMPLE.TEST/test-value", true],
+      ["with a default port behind a hostname label", "https://www.example.test:443/test-value", true],
+    ] as const)("hides the host and path %s", (_form, text, knownHost, registered = value) => {
+      const registry = createCredentialRegistry();
+      registry.add(registered);
+      if (knownHost) registry.add("example.test");
+      const output = decodeURIComponent(emit(text, { registry }));
+      expect(output).toContain(REDACTED);
+      expect(output.toLowerCase()).not.toContain("example.test");
+      expect(output.toLowerCase()).not.toContain("test-value");
+    });
+
+    it.each([
+      ["https://example.test/other", "/other"],
+      ["https://other.test/test-value", "other.test/test-value"],
+      ["https://other-example.test:443/test-value/keep", "/test-value/keep"],
+    ])("keeps the unrelated path in %s", (text, visible) => {
+      const registry = createCredentialRegistry();
+      registry.add(value);
+      registry.add("example.test");
+      expect(decodeURIComponent(emit(text, { registry }))).toContain(visible);
+    });
+  });
+
+  it("keeps the rest of a serialized URL", () => {
+    const registry = createCredentialRegistry();
+    registry.add(value);
+    registry.add("example.test");
+    expect(redactUrl("https://EXAMPLE.TEST:443/test-value/keep?view=full", { registry }))
+      .toBe(`https://${REDACTED}/${REDACTED}/keep?view=full`);
+  });
+
+  it("keeps masking a value made visible by URL serialization", () => {
+    const registry = createCredentialRegistry();
+    registry.add(value);
+    expect(redactUrl("https://EXAMPLE.TEST:443/test-value/keep?token=test-query-value", { registry }))
+      .toBe(`https://${REDACTED}/keep?token=${REDACTED}`);
+  });
+
+  it.each(addressKeyEmitters)("keeps both members when their address keys collide in a %s", (_name, emit) => {
+    const registry = createCredentialRegistry();
+    registry.add(value);
+    registry.add("example.test/test-second-value");
+    registry.add("example.test");
+    const first = "https://example.test:443/test-value";
+    const second = "https://example.test:443/test-second-value";
+    const masked = `https://${REDACTED}:443/${REDACTED}`;
+    const output = emit({ [first]: 1, [second]: 2, [masked]: 3 }, { registry });
+    expect(output).toEqual({ [`${masked} (2)`]: 1, [`${masked} (3)`]: 2, [masked]: 3 });
+    expect(emit(output, { registry })).toEqual(output);
+  });
+});
+
 it.each(addressKeyEmitters)("keeps an address key stable after masking an XML echo in a %s", (_name, emit) => {
   const path = `/${fake("download")}`;
   const key = `${outer}inner.example.test${path}`;

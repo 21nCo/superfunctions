@@ -98,4 +98,4 @@ fileFn.events.on("share.downloaded", async (e) => {
 
 ## See also
 
-- [Features › Share links](../features/share-links).
+- [Features › Share links](https://filefn.com/docs/features/share-links).

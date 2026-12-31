@@ -12,8 +12,9 @@ Use Node.js 22 and run these commands from the root of the public checkout. Keep
 ```sh
 git clone --branch dev https://github.com/21nCo/superfunctions.git
 cd superfunctions
-npm ci
-npm run build -- --filter=superconsole --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
+corepack enable
+pnpm install --frozen-lockfile
+pnpm run build --filter=superconsole --filter=authfn --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
 ```
 
 This builds the console server entry, the standalone Node application, and the AuthFn packages for the local example below. Use `--force` to produce the standalone `superconsole/build` directory, which Turbo does not restore from its cache.
@@ -29,7 +30,7 @@ cp docs/content/docs/super-console/local-installation.mjs .
 sh docs/content/docs/super-console/start-local.sh
 ```
 
-Open [the local console](http://127.0.0.1:4178/sign-in). Sign in with `operator@example.test` and `test-password-for-local-console`. The Overview opens with no function modules. This setup uses the AuthFn session flow. Its shell exposes only the registry and overview to the signed-in local operator.
+Once the script is running, open `http://127.0.0.1:4178/sign-in` in your browser. Sign in with `operator@example.test` and `test-password-for-local-console`. The Overview opens with no function modules. This setup uses the AuthFn session flow. Its shell exposes only the registry and overview to the signed-in local operator.
 
 ## Connect your services
 

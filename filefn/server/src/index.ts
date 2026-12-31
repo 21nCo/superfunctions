@@ -802,14 +802,19 @@ export {
   buildDownloadHeaders,
   buildDownloadRangeHeaders,
   contentDisposition,
+  createDownloadMount,
   isInlineSafeContentType,
   signedDownloadConstraints,
 } from './download-headers.js';
 export { resolveDownloadRange, type RangePlan } from './range.js';
 export type {
   DownloadDescriptor,
+  DownloadMount,
   DownloadMountDescriptor,
+  DownloadMountDiagnostic,
   DownloadMountFileRecord,
   DownloadMountFiles,
+  DownloadMountOptions,
+  DownloadMountRequest,
   DownloadMountVersionRecord,
 } from './download-headers.js';

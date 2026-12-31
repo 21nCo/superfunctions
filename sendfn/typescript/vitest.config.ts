@@ -13,6 +13,10 @@ export default defineConfig({
         replacement: fileURLToPath(new URL('./src/errors.ts', import.meta.url)),
       },
       {
+        find: 'sendfn/internal',
+        replacement: fileURLToPath(new URL('./src/internal.ts', import.meta.url)),
+      },
+      {
         find: 'sendfn/adapters/aws-ses',
         replacement: fileURLToPath(new URL('./src/email/aws-ses-adapter.ts', import.meta.url)),
       },

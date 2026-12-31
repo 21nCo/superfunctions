@@ -53,7 +53,12 @@
   "devDependencies": {
     "@cloudflare/workers-types": "4.20251120.0",
     "@filefn/processing": "0.4.4",
+    "@superfunctions/storage-azure": "0.2.2",
+    "@superfunctions/storage-gcs": "0.2.2",
     "@superfunctions/storage-local": "0.3.1",
+    "@superfunctions/storage-minio": "0.2.2",
+    "@superfunctions/storage-r2": "0.5.0",
+    "@superfunctions/storage-s3": "0.2.2",
     "sharp": "^0.33.5",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
