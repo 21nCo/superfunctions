@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunFnError } from "../errors.js";
 import { execute, quoteArgs, type ExecCommand, type ExecutionContext } from "../execution.js";
-import { secretMatcher } from "../secrets.js";
+import { secretMatcher, type SecretCheck } from "../secrets.js";
 
 function setup(exec: ExecutionContext["exec"] = async () => ({ exitCode: 0 })) {
   return {
@@ -26,6 +26,25 @@ const unicodeEscaped = (text: string) =>
   text.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("");
 
 const options = { timeoutMs: 1_000 };
+const exhaustiveSplitTimeoutMs = 30_000;
+
+/** Scan each distinct text once: the exhaustive split tests repeat the same texts at every cut. */
+function rememberingMatcher(secrets: readonly string[]): SecretCheck {
+  const matcher = secretMatcher(secrets);
+  const remember = <T>(scan: (text: string) => T) => {
+    const answers = new Map<string, T>();
+    return (text: string) => {
+      if (!answers.has(text)) answers.set(text, scan(text));
+      return answers.get(text)!;
+    };
+  };
+  const whole = remember(text => matcher(text));
+  const streamed = remember(text => matcher(text, true));
+  return Object.assign((text: string, streaming = false) => (streaming ? streamed : whole)(text), {
+    replaceOutput: matcher.replaceOutput,
+    pendingOutput: remember(text => matcher.pendingOutput!(text)),
+  });
+}
 
 describe("execute", () => {
   it("streams complete UTF-8 characters before exit and caps each captured stream", async () => {
@@ -387,7 +406,7 @@ describe("execution cancellation", () => {
       const key = form === "JSON DEL" ? "test-\x7f-fixture" :
         form.includes("JSON twice") && form !== "JSON twice ASCII" ? 'test-"café\\🙂"' :
         form.startsWith("JSON") && !form.endsWith("ASCII") ? 'test-"café-🙂"' : "test-provider-key";
-      const matcher = secretMatcher([key]);
+      const matcher = rememberingMatcher([key]);
       const escaped = percentEscaped(key);
       const spelling = {
         literal: key, percent: escaped, base64: Buffer.from(key).toString("base64"),
@@ -425,6 +444,7 @@ describe("execution cancellation", () => {
         }
       }
     },
+    exhaustiveSplitTimeoutMs,
   );
 
   it.each([
@@ -448,7 +468,7 @@ describe("execution cancellation", () => {
     ["test-%20-long-key", String.raw`test-%20-\u005cu006cong-key`],
     ["test-key", "%5c".repeat(4) + percentEscaped(unicodeEscaped(unicodeEscaped("test-key")))],
   ])("never emits all of %s at any cut or character by character", async (key, output) => {
-    const matcher = secretMatcher([key]);
+    const matcher = rememberingMatcher([key]);
     expect(matcher(output)).toBe(true);
     const splits = [[...output], ...Array.from(output, (_, cut) => [output.slice(0, cut), output.slice(cut)])];
     for (const chunks of splits) {
@@ -461,7 +481,7 @@ describe("execution cancellation", () => {
       await expect(execute(context, "test-command", { ...options, onStdout })).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
       expect(matcher(onStdout.mock.calls.map(([text]) => text).join(""))).toBe(false);
     }
-  });
+  }, exhaustiveSplitTimeoutMs);
 
   it("refuses output when escape boundaries disagree beyond the hold limit", async () => {
     const onStdout = vi.fn();
