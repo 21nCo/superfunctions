@@ -834,7 +834,7 @@
     "apifn/families/4384-coalesced-headers-element-echo": {"hidden":["exact:test-fixture-value"],"missed":[],"kept":[],"lost":[],"details":{"eitherCompleteOrEchoed":true}},
     "apifn/families/4399-short-text-value-withholds-form-captured": {"hidden":["exact:test-fixture-value"],"missed":[],"kept":[],"lost":[],"details":{"expected":true}},
     "apifn/families/4399-short-text-value-withholds-collect": {"hidden":["exact:test-fixture-value"],"missed":[],"kept":[],"lost":[],"details":{"echoed":true,"complete":true}},
-    "apifn/families/4414-both-registered-hostname-variants": {"hidden":["exact:Test-Host-Value.Example.Test"],"missed":[],"kept":[],"lost":[],"details":{"matches":true,"verified":true}},
+    "apifn/families/4414-both-registered-hostname-variants": {"hidden":["exact:Test-Host-Value.Example.Test","1:exact:Test-Host-Value.Example.Test","2:exact:Ｔest-Host-Value.Example.Test","3:exact:%54est-Host-Value.Example.Test","4:exact:test-host-value。example.test"],"missed":[],"kept":[],"lost":[],"details":{"matches":true,"verified":true}},
     "apifn/families/4427-idn-host-unicode-and-plain-kept": {"hidden":["exact:bücher"],"missed":[],"kept":["76-104"],"lost":[],"details":{"keeps":true}},
     "apifn/families/4437-text-url-edit-no-copy-back": {"hidden":["exact:private-credential-path","exact:test-credential"],"missed":[],"kept":[],"lost":[],"details":{"matches":true}},
     "apifn/families/4444-malformed-list-quote-ambiguous": {"hidden":["exact:test-fixture-value"],"missed":[],"kept":[],"lost":[],"details":{"expected":true,"formClass":true}},

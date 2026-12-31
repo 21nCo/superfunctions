@@ -871,13 +871,17 @@ function pr553Round5AndForm(): RedactionCase[] {
   };
   const [prefix, inner, tail] = [word("test", "prefix"), word("test", "inner", "value"), word("test", "tail")];
   const host = `${word("test", "host", "value")}.example.test`;
-  const hostBodies = [
-    "a=1&note=see https://Test-Host-Value.Example.Test/x for more&ok=2",
-    "a=1&note=\u0130 see https://Test-Host-Value.Example.Test/x for more&ok=2",
-    "a=1&note=see https://\uff34est-Host-Value.Example.Test/x for more&ok=2",
-    "a=1&note=see https://%54est-Host-Value.Example.Test/x for more&ok=2",
-    "a=1&note=see https://test-host-value\u3002example.test/x for more&ok=2",
-  ];
+  const hostRows = [
+    ["Test-Host-Value.Example.Test"],
+    ["Test-Host-Value.Example.Test", "\u0130 "],
+    ["\uff34est-Host-Value.Example.Test"],
+    ["%54est-Host-Value.Example.Test"],
+    ["test-host-value\u3002example.test"],
+  ] as const;
+  const hostBodies = hostRows.map(([spelling, prefix = ""]) => `a=1&note=${prefix}see https://${spelling}/x for more&ok=2`);
+  const hostSpans = hostRows.map(([spelling], index): HiddenSpec => index === 0
+    ? ex(spelling)
+    : { text: spelling, exact: true, path: String(index), scoped: true });
   const bothCT = `${FORM}; p="a, text/plain"`;
   const coalescedCT = makeHdr(`${FORM}; p="unfinished`, `${PLAIN}; q=x"`).get("content-type")!;
   const controls = ["\r", "\u0000", "\u007f"];
@@ -1056,7 +1060,7 @@ function pr553Round5AndForm(): RedactionCase[] {
       }), echoOf(value))),
     }, [ex(value)], { options: { redactHeaders: ["control-flag"], complete: false, echoed: Array(4).fill(`echo ${MARK}`) } }),
     row(4414, "both-registered-hostname-variants", "PR #553 r5 delta 4-6: registered hostname variants in prose masked under both readings", "apifn.redactBody",
-      hostBodies, [ex("Test-Host-Value.Example.Test")], {
+      hostBodies, hostSpans, {
         register: [host],
         options: { contentType: bothCT, matches: Array(5).fill("^a=1&note=.*see .*&ok=2$") },
         verify: (outs) => outs.every((out) => !(out as string).normalize("NFKC").toLowerCase().includes(host)),
