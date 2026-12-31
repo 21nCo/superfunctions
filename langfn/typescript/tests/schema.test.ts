@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { generateMigrationStatements, type Dialect } from "../../../packages/cli/src/utils/generators.js";
 import { createMigrationPlan, diffTables } from "../../../packages/cli/src/utils/schema-diff.js";
 import { getSchema, observability, prompts, rag, storage } from "../src/index.js";
+import { ValidationError } from "../src/core/errors.js";
 
 const { TraceStorage } = observability;
 const { PromptRegistry, PromptTemplate } = prompts;
@@ -236,29 +237,19 @@ for (const { dialect, url } of dialects) {
   });
 }
 
-it("rejects oversized storage keys before writing to an adapter", async () => {
+it("rejects nonfinite feedback ratings before writing to an adapter", async () => {
   const db = memoryAdapter({ debug: false });
-  const write = vi.spyOn(db, "create");
+  const traces = new TraceStorage(db, { feedbackIds: true });
+  const traceId = "test-trace";
+  await traces.saveTrace({ traceId });
+  const create = vi.spyOn(db, "create");
   const upsert = vi.spyOn(db, "upsert");
-  const traces = new TraceStorage(db);
-  const oversized = "🧪".repeat(256);
-  const span = { traceId: "test-trace", spanId: "test-span", name: "test-step", status: "ok" as const,
-    startedAt: future, endedAt: future + 1 };
-  const cases = [
-    [() => traces.saveTrace({ traceId: "test-trace", id: oversized }), "Trace storage ID"],
-    [() => traces.saveTrace({ traceId: oversized, id: "test-id" }), "Trace ID"],
-    [() => traces.saveSpan({ ...span, traceId: oversized }), "Trace ID"],
-    [() => traces.saveSpan({ ...span, spanId: oversized }), "Span ID"],
-    [() => traces.saveFeedback({ traceId: oversized, rating: 4.5 }), "Trace ID"],
-    [() => new PromptRegistry(db).save(oversized, new PromptTemplate({ template: "Hello" }), { version: "1.0.0" }),
-      "Prompt name and version (including separator)"],
-    [() => new ResponseCache(db, { keyPrefix: oversized }).set("hello", "test-model", "test-provider", 1), "Cache key"],
-    [() => new ResponseCache(db, { namespace: oversized }).set("hello", "test-model", "test-provider", 1), "Cache namespace"]
-  ] as const;
-  for (const [save, field] of cases) {
-    await expect(save()).rejects.toThrow(`${field} must contain at most 255 characters`);
+  for (const rating of [NaN, Infinity, -Infinity]) {
+    for (const clientKey of [undefined, "test-client"]) {
+      await expect(traces.saveFeedback({ traceId, rating, clientKey })).rejects.toThrow(ValidationError);
+    }
   }
-  expect(write).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
   expect(upsert).not.toHaveBeenCalled();
 });
 

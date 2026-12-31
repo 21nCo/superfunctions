@@ -1,14 +1,7 @@
 import type { FieldSchema, TableSchema } from "@superfunctions/db";
-import { ValidationError } from "./core/errors.js";
 
 // Two 255-character keys take at most 2040 bytes in a MySQL utf8mb4 index.
 const STORAGE_KEY_MAX_LENGTH = 255;
-
-export function assertStorageKeyLength(value: string, field: string): void {
-  if (Array.from(value).length > STORAGE_KEY_MAX_LENGTH) {
-    throw new ValidationError(`${field} must contain at most ${STORAGE_KEY_MAX_LENGTH} characters`);
-  }
-}
 
 function epoch(): FieldSchema {
   return {

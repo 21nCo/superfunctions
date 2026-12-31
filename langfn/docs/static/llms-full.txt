@@ -583,8 +583,13 @@ export const langStorageSchema = getSchema({ include: ["traces", "prompts"] });
 Omit `include` for all six tables. Pass your adapter as the first argument to each storage class.
 Times use milliseconds, except `ResponseCache`, which uses seconds.
 For ORM mappings, map trace `usage` to `token_usage` and cache `key` to `cache_key`.
-Writes reject values longer than 255 characters for trace storage IDs, trace and span IDs,
-the combined prompt name and version ID including its separator, and cache keys and namespaces.
+
+The `getSchema()` tables are tested with the Drizzle adapter on SQLite, PostgreSQL, and MySQL.
+The generated schema declares a 255-character limit for indexed strings. MySQL in strict mode rejects
+longer values for those columns. The PostgreSQL and SQLite migrations use `TEXT` without that character limit.
+
+On MySQL, widen `input`, `output`, `content`, and `template` to `LONGTEXT` if you store text over 64 KB.
+MySQL's usual case-insensitive collation treats keys and scope IDs that differ only by letter case as equal.
 
 ---
 

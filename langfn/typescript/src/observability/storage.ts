@@ -2,7 +2,6 @@ import { Adapter, WhereClause } from "@superfunctions/db";
 
 import { TraceNotFoundError, ValidationError } from "../core/errors.js";
 import { Cost, TokenUsage, TraceScope } from "../core/types.js";
-import { assertStorageKeyLength } from "../schema.js";
 import { secureRandomUUID, secureSha256Hex } from "../utils/random.js";
 
 export interface TraceRecord extends TraceScope {
@@ -70,8 +69,6 @@ export class TraceStorage {
       id: trace.id ?? trace.traceId,
       createdAt: trace.createdAt ?? Date.now()
     };
-    assertStorageKeyLength(record.id, "Trace storage ID");
-    assertStorageKeyLength(record.traceId, "Trace ID");
     await this.db.create({
       model: this.traceTableName,
       data: record
@@ -80,8 +77,6 @@ export class TraceStorage {
   }
 
   async saveSpan(span: SpanRecord): Promise<SpanRecord> {
-    assertStorageKeyLength(span.traceId, "Trace ID");
-    assertStorageKeyLength(span.spanId, "Span ID");
     await this.db.create({
       model: this.spanTableName,
       data: span
@@ -90,7 +85,9 @@ export class TraceStorage {
   }
 
   async saveFeedback(feedback: FeedbackRecord): Promise<FeedbackRecord> {
-    assertStorageKeyLength(feedback.traceId, "Trace ID");
+    if (!Number.isFinite(feedback.rating)) {
+      throw new ValidationError("Feedback rating must be a finite number");
+    }
     const scope: TraceScope = {};
     for (const field of ["tenantId", "userId"] as const) {
       const top = feedback[field];
