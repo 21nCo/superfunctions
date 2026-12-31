@@ -22,7 +22,7 @@ await client.table("todos").mutate({
 
 If the guard fails (the current record does not match the condition), the mutation is rejected.
 
-> **`/datafn/push` does not evaluate `if`.** A pushed mutation is applied even when its guard does not match, and the mutations a client queues in offline storage are sent this way, so do not rely on `if` for them. For a guarded write, send it directly to `/datafn/mutation` or as a mutation step in `/datafn/transact`, which `client.transact` calls.
+> **`@datafn/server` does not evaluate `if` on `/datafn/push`.** A pushed mutation is applied even when its guard does not match, and the mutations a client queues in offline storage are sent this way, so do not rely on `if` for them. For a guarded write, send it directly to `/datafn/mutation` or as a mutation step in `/datafn/transact`, which `client.transact` calls.
 
 ## How Guards Work
 
