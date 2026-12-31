@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
@@ -55,9 +55,18 @@
 - Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
   their indexes, and the nullable `billingAccounts.checkoutReservation`,
-  `checkoutSessions.expiresAt` and `checkoutSessions.providerProductId` columns.
+  `checkoutSessions.expiresAt`, `checkoutSessions.providerProductId` and
+  `reconciliationJobs.historyRetryDispatchAt` columns.
   Update your ORM mappings, even if you use only the legacy quota provider.
   Existing rows need no backfill.
+- A catalog trial (`trialDays`) is offered once per billing account and plan
+  family. The family is the plan's `family`, or its `planKey` when none is set.
+  An account that already had a trial in that family, also one it canceled, gets
+  the checkout without a trial. Checkouts opened before a completed trial is
+  recorded can each offer one. The checkout response says in `trialApplied`
+  whether BillFn applied the trial. The rule applies to Dodo prices with
+  `trialDays`; Apple manages its own introductory offers. Upgrade
+  `@billfn/provider-dodo` together with this version.
 - `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
   part, and a config with any other provider is refused at start-up. While the reservation holds,
   a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
