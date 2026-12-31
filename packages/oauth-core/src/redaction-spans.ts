@@ -2,8 +2,8 @@
  * Credential spans in free text, masked by one pass that runs over the output
  * of the other redaction passes. It only replaces text with the marker, so it
  * never shows anything the earlier passes hid. Every scan is linear: each
- * pattern either has no ambiguous repetition or a bounded one, and each
- * collector resumes after the value it masked.
+ * pattern either has no ambiguous repetition or a bounded one. Scans that
+ * can revisit a masked value skip work already covered by that scan.
  *
  * Recognized spans:
  * - values of credential names followed by `=` or `:` (or `%3D` / `%3A`),
@@ -26,6 +26,13 @@ interface Span {
   start: number;
   end: number;
   kind: SpanKind;
+  /** The content of a quoted value. */
+  quoted?: boolean;
+}
+
+interface AssignmentSpan extends Span {
+  /** Resume where the original bracket rule would have resumed. */
+  resumeAt?: number;
 }
 
 export interface CredentialSpanContext {
@@ -42,8 +49,13 @@ interface Scan {
   spans: Span[];
   /** Per quote and escape level, the first start from which no close exists. */
   unclosedFrom: Map<string, number>;
-  /** How many object or array scans reached the end of the text unclosed. */
+  /** Unclosed scans with the original bracket rule, per key collector. */
   unclosedBrackets: number;
+  /** The bare collector's failures, for retaining the original shared fallback. */
+  priorUnclosedBrackets: number;
+  bracketThrough: number;
+  unclosedMultilineBrackets: number;
+  multilineBracketThrough: number;
   /** In a serialized URL, where its query starts (or the text length). */
   queryStart: number;
 }
@@ -87,7 +99,22 @@ const NEXT_KEY = /^[A-Za-z][A-Za-z0-9._-]*[ \t]*[=:]/;
 // Percent escapes that end a bare value: space, `"`, `&`, `'`, `,`, `;`.
 const ENCODED_VALUE_END = /^%(?:2[0267c]|3b)/i;
 
-export function maskCredentialSpans(text: string, context: CredentialSpanContext): string {
+export function maskCredentialSpans(text: string, context: CredentialSpanContext, whole?: string): string {
+  const scan = collectSpans(text, context);
+  const cut = whole !== undefined && text.endsWith(TRUNCATION) ? text.length - TRUNCATION.length : text.length;
+  if (whole !== undefined) {
+    // Values that go on behind the cut are found in the whole text, up to where both are the same.
+    // The `…` that marks the cut is no part of a value.
+    let same = 0;
+    while (same < cut && text[same] === whole[same]) same += 1;
+    for (const span of collectSpans(whole, context).spans) {
+      if (span.start < same) scan.spans.push({ ...span, end: Math.min(span.end, same) });
+    }
+  }
+  return applySpans(scan, cut);
+}
+
+function collectSpans(text: string, context: CredentialSpanContext): Scan {
   const query = context.inUrl ? text.indexOf("?") : -1;
   const scan: Scan = {
     text,
@@ -95,9 +122,16 @@ export function maskCredentialSpans(text: string, context: CredentialSpanContext
     spans: [],
     unclosedFrom: new Map(),
     unclosedBrackets: 0,
+    priorUnclosedBrackets: 0,
+    bracketThrough: 0,
+    unclosedMultilineBrackets: 0,
+    multilineBracketThrough: 0,
     queryStart: query === -1 ? text.length : query,
   };
   collectAssignments(scan);
+  scan.priorUnclosedBrackets = scan.unclosedBrackets;
+  scan.unclosedBrackets = scan.bracketThrough = 0;
+  scan.unclosedMultilineBrackets = scan.multilineBracketThrough = 0;
   collectSpacedQuotedKeys(scan);
   collectOptions(scan);
   collectAuthSchemes(scan);
@@ -105,7 +139,7 @@ export function maskCredentialSpans(text: string, context: CredentialSpanContext
   collectTokens(scan);
   collectUserinfo(scan);
   collectTruncatedTail(scan);
-  return applySpans(scan);
+  return scan;
 }
 
 function collectAssignments(scan: Scan): void {
@@ -127,8 +161,7 @@ function collectAssignments(scan: Scan): void {
       const span = assignmentValue(scan, end, start);
       if (!span) continue;
       scan.spans.push(span);
-      // Names inside a masked value are masked with it.
-      pattern.lastIndex = Math.max(pattern.lastIndex, span.end);
+      pattern.lastIndex = Math.max(pattern.lastIndex, span.resumeAt ?? span.end);
       break;
     }
   }
@@ -143,7 +176,7 @@ function collectSpacedQuotedKeys(scan: Scan): void {
     const span = assignmentValue(scan, match.index + match[0].length, match.index);
     if (span) {
       scan.spans.push(span);
-      pattern.lastIndex = Math.max(pattern.lastIndex, span.end);
+      pattern.lastIndex = Math.max(pattern.lastIndex, span.resumeAt ?? span.end);
     }
   }
 }
@@ -153,7 +186,7 @@ function collectSpacedQuotedKeys(scan: Scan): void {
  * separator, optional blanks, then a quoted or bare value. Null when there is
  * no separator or no value.
  */
-function assignmentValue(scan: Scan, from: number, keyStart: number): Span | null {
+function assignmentValue(scan: Scan, from: number, keyStart: number): AssignmentSpan | null {
   const { text } = scan;
   let index = skipBlanks(text, from, false);
   let encoded = false;
@@ -209,20 +242,36 @@ function assignmentValue(scan: Scan, from: number, keyStart: number): Span | nul
  * An object or array value: masked to its closing bracket, skipping strings
  * quoted with `"` or `'` at any JSON escape level, or to the end of its line
  * when it does not close. A `'` opens a string only after `{`, `[`, `,`, `:`
- * or `(`, so an apostrophe in a word does not. After a bounded number of
- * scans that reach the end of the text unclosed, later values fall back to
- * their line end without scanning, which keeps the pass linear.
+ * or `(`, so an apostrophe in a word does not. The additional scan recognizes
+ * line breaks between the delimiter and quote. Keep the original span and
+ * resume offset even if the extra scan extends the mask.
  */
-function bracketSpan(scan: Scan, start: number): Span | null {
+function bracketSpan(scan: Scan, start: number): AssignmentSpan | null {
   const { text } = scan;
   if (text[start] !== "{" && text[start] !== "[") return null;
-  if (scan.unclosedBrackets >= MAX_UNCLOSED_BRACKET_SCANS) {
-    return { start, end: lineEnd(text, start), kind: "plain" };
+  const useOriginalEnd = scan.priorUnclosedBrackets + scan.unclosedBrackets < MAX_UNCLOSED_BRACKET_SCANS;
+  let originalEnd: number | undefined;
+  if (start >= scan.bracketThrough && scan.unclosedBrackets < MAX_UNCLOSED_BRACKET_SCANS) {
+    originalEnd = bracketEnd(text, start, false);
+    if (originalEnd === undefined) scan.unclosedBrackets += 1;
+    else scan.bracketThrough = originalEnd;
   }
+  let multilineEnd: number | undefined;
+  if (start >= scan.multilineBracketThrough && scan.unclosedMultilineBrackets < MAX_UNCLOSED_BRACKET_SCANS) {
+    multilineEnd = bracketEnd(text, start, true);
+    if (multilineEnd === undefined) scan.unclosedMultilineBrackets += 1;
+    else scan.multilineBracketThrough = multilineEnd;
+  }
+  const resumeAt = (useOriginalEnd ? originalEnd : undefined) ?? lineEnd(text, start);
+  return { start, end: Math.max(resumeAt, originalEnd ?? start, multilineEnd ?? start), kind: "plain", resumeAt };
+}
+
+function bracketEnd(text: string, start: number, multiline: boolean): number | undefined {
   let depth = 0;
   let quote: string | undefined;
   let level = 0;
   let backslashes = 0;
+  let lastClose = -1;
   for (let index = start; index < text.length; index += 1) {
     const char = text[index];
     if (char === "\\") {
@@ -233,26 +282,77 @@ function bracketSpan(scan: Scan, start: number): Span | null {
     backslashes = 0;
     if (char === '"' || char === "'") {
       if (quote === undefined) {
-        if (char === "'" && !/[{[,:(]/.test(text[skipBack(text, index - run - 1)] ?? "")) continue;
+        if (char === "'") {
+          const before = skipBack(text, index - run - 1, multiline);
+          const continued = multiline && text[before] === "+" && lastClose >= 0 &&
+            skipBack(text, before - 1, true) === lastClose;
+          if (!continued && !/[{[,:(]/.test(text[before] ?? "")) continue;
+          // At the start of a line it opens a string only if that closes on the same line.
+          if (multiline && before !== skipBack(text, index - run - 1, false) && !closesOnLine(text, index, run)) continue;
+        }
         quote = char;
         level = run;
       } else if (char === quote && run >= level && (run - level) % (2 * (level + 1)) === 0) {
         quote = undefined;
+        lastClose = index;
       }
     } else if (quote === undefined) {
       if (char === "{" || char === "[") depth += 1;
-      else if ((char === "}" || char === "]") && --depth === 0) return { start, end: index + 1, kind: "plain" };
+      else if ((char === "}" || char === "]") && --depth === 0) return index + 1;
     }
   }
-  scan.unclosedBrackets += 1;
-  return { start, end: lineEnd(text, start), kind: "plain" };
+  return undefined;
+}
+
+/**
+ * Whether the string opened by the `'` at `start`, behind `level` backslashes
+ * and a line break, closes before the next line break. An escaped break
+ * counts when it is escaped as often as the one before the string. Only tabs
+ * before the string do not start a line. Each break ends the scans of its
+ * depth, so the bounded depth keeps them linear.
+ */
+function closesOnLine(text: string, start: number, level: number): boolean {
+  if (level > MAX_ESCAPE_DEPTH) return false;
+  let before = skipBack(text, start - level - 1, false);
+  let depth = 0;
+  while (!/[\r\n]/.test(text[before])) {
+    depth = 0;
+    while (text[before - depth - 1] === "\\") depth += 1;
+    if (depth === 0 || depth > MAX_ESCAPE_DEPTH || !/[nrt]/.test(text[before])) return false;
+    if (text[before] !== "t") break;
+    before = skipBack(text, before - depth - 1, false);
+  }
+  let run = 0;
+  for (let index = start + 1; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\") {
+      run += 1;
+      continue;
+    }
+    if (char === "\n" || char === "\r") return false;
+    if (depth > 0 && (char === "n" || char === "r") && run % (2 * depth) === depth) return false;
+    if (char === "'" && run >= level && (run - level) % (2 * (level + 1)) === 0) {
+      return index + 1 === text.length || /[\s\\,}\]):+]/.test(text[index + 1]);
+    }
+    run = 0;
+  }
+  return false;
 }
 
 /** The index of the last non-blank character at or before `index`. */
-function skipBack(text: string, index: number): number {
+function skipBack(text: string, index: number, multiline: boolean): number {
   let next = index;
-  while (next >= 0 && (text[next] === " " || text[next] === "\t")) next -= 1;
-  return next;
+  for (;;) {
+    const char = text[next];
+    if (char === " " || char === "\t" || (multiline && (char === "\r" || char === "\n"))) {
+      next -= 1;
+    } else if (multiline && endsJsonEscape(text, next) && /[nrt]/.test(char)) {
+      next -= 2;
+      while (text[next] === "\\") next -= 1;
+    } else {
+      return next;
+    }
+  }
 }
 
 /**
@@ -289,17 +389,33 @@ function quotedSpan(scan: Scan, start: number): Span | null {
     if (contentEnd === undefined) scan.unclosedFrom.set(cacheKey, contentStart);
   }
   contentEnd ??= lineEnd(text, contentStart);
-  return contentEnd > contentStart ? { start: contentStart, end: contentEnd, kind: "plain" } : null;
+  return contentEnd > contentStart ? { start: contentStart, end: contentEnd, kind: "plain", quoted: true } : null;
 }
 
 function collectOptions(scan: Scan): void {
   const { text, context } = scan;
   const pattern = new RegExp(OPTION.source, "g");
+  const quotedValues = scan.spans.filter((span) => span.quoted).sort((left, right) => left.start - right.start);
+  let nextQuoted = 0;
+  // How far quoted values and option words reach. An option outside a masked
+  // option value counts after a blank or punctuation (`resumed`), one inside
+  // a word only after an escaped line break.
+  let quotedThrough = 0;
+  let wordThrough = 0;
+  let resumeAt = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const [whole, , name] = match;
     const start = match.index;
     const lead = text[start - 1];
-    if (start > 0 && !/[\s"'[(,=]/.test(lead)) continue;
+    const resumed = start >= resumeAt && (start === 0 || /[\s"'[(,=]/.test(lead));
+    if (!resumed) {
+      while (nextQuoted < quotedValues.length && quotedValues[nextQuoted].start <= start) {
+        quotedThrough = Math.max(quotedThrough, quotedValues[nextQuoted].end);
+        nextQuoted += 1;
+      }
+      // A quoted value holds no further option, and its closing quote opens none.
+      if (start < quotedThrough || !followsLineEscape(text, start)) continue;
+    }
     if (!context.isCredentialKey(name)) continue;
     const end = start + whole.length;
     const opening = lead === '"' || lead === "'" ? openingQuote(text, start) : undefined;
@@ -310,13 +426,45 @@ function collectOptions(scan: Scan): void {
       if (text[end] !== " " && text[end] !== "\t") continue;
       const value = skipBlanks(text, end, false);
       if (value >= text.length || /[-=:\r\n]/.test(text[value])) continue;
-      span = quotedSpan(scan, value) ?? optionWord(text, value);
+      if (!resumed && /[nr]/.test(escapeAt(text, value))) continue;
+      span = quotedSpan(scan, value);
+      // The rest of a word that is already masked needs no second scan.
+      if (!span && (resumed || value >= wordThrough)) span = optionWord(text, value);
     }
-    if (span) {
-      scan.spans.push(span);
-      pattern.lastIndex = Math.max(pattern.lastIndex, span.end);
-    }
+    if (!span || (!resumed && span.quoted && closesString(text, span.start))) continue;
+    scan.spans.push(span);
+    if (resumed) resumeAt = span.end;
+    if (span.quoted) quotedThrough = Math.max(quotedThrough, span.end);
+    else wordThrough = Math.max(wordThrough, span.end);
   }
+}
+
+/** Whether only quotes and opening brackets stand between an escaped line break or tab and `index`. */
+function followsLineEscape(text: string, index: number): boolean {
+  let before = index - 1;
+  while (before > 0 && /["'[(\\]/.test(text[before])) before -= 1;
+  return endsJsonEscape(text, before) && /[nrt]/.test(text[before]);
+}
+
+/**
+ * Whether the quote right before `index` reads as the end of a string: behind
+ * it stand closing quotes of outer strings, then the end of the text, a blank
+ * (raw or escaped) or closing punctuation.
+ */
+function closesString(text: string, index: number): boolean {
+  let next = index;
+  for (let end = next; end < text.length; end += 1) {
+    if (text[end] === '"' || text[end] === "'") next = end + 1;
+    else if (text[end] !== "\\") break;
+  }
+  return next === text.length || /[\s,;/>}\]):]/.test(text[next]) || /[nrt]/.test(escapeAt(text, next));
+}
+
+/** The character that the backslashes at `index` escape, or "" when there is none. */
+function escapeAt(text: string, index: number): string {
+  let end = index;
+  while (text[end] === "\\") end += 1;
+  return end > index ? text[end] ?? "" : "";
 }
 
 /**
@@ -492,7 +640,7 @@ function collectTruncatedTail(scan: Scan): void {
  * resumes after it, and one that is exactly a marker is left as it is. A
  * value that merely starts with the marker is masked whole.
  */
-function applySpans(scan: Scan): string {
+function applySpans(scan: Scan, cut: number): string {
   const { text, context } = scan;
   if (scan.spans.length === 0) return text;
   const markers = markerRanges(text, context);
@@ -509,7 +657,8 @@ function applySpans(scan: Scan): string {
     // A span that ends inside a marker covers the rest of it.
     const last = markerContaining(markers, end - 1);
     if (last && last[0] > start) end = Math.max(end, last[1]);
-    spans.push({ start, end, kind: span.kind });
+    end = Math.min(end, cut);
+    if (start < end) spans.push({ start, end, kind: span.kind });
   }
   // Inside a URL embedded in text, a marker with URL delimiters is encoded.
   const urls = context.inUrl ? [] : Array.from(
