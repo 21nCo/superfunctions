@@ -379,7 +379,7 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
   const root = checkout(t);
   await run({ facades: {}, root });
   write(path.join(root, 'fixture/cli/README.md'), readFileSync(path.join(root, 'fixture/cli/README.md'), 'utf8').replace('init', 'start'));
-  assert.deepEqual((await run({ facades: {}, root, check: true })).problems, ['fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`']);
+  assert.deepEqual((await run({ facades: {}, root, check: true })).problems, ['fixture/bare (fixture): README.md is out of date; run `pnpm run readmes:bare`']);
 
   // Any other README* file beside README.md would be packed by npm and could become the package's page.
   const stray = checkout(t);
@@ -394,7 +394,7 @@ test('--check reports an out-of-date README, a broken rule, a missing region and
     'fixture/bare (fixture): README shows no `npx fixture` in a code block, though the package has a command',
     "fixture/bare (fixture): front-door.template.md does not include the CLI's fixture/cli/README.md#commands (or it is empty)",
     "fixture/bare (fixture): front-door.template.md does not include the core's fixture/core/README.md#usage (or it is empty)",
-    'fixture/bare (fixture): README.md is out of date; run `npm run readmes:bare`',
+    'fixture/bare (fixture): README.md is out of date; run `pnpm run readmes:bare`',
   ]);
 
   const badRegion = checkout(t, { template: '# fixture\n\n<!-- include ../core/README.md#nope -->\n' });
