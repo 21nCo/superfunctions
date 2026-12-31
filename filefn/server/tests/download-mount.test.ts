@@ -350,7 +350,7 @@ describe('download mount descriptors', () => {
     const { mount } = mountWith(fakeFiles());
     expectTypeOf(mount).toEqualTypeOf<DownloadMount<Ctx>>();
     expectTypeOf(mount.describe).parameter(0).toHaveProperty('ctx').toEqualTypeOf<Ctx>();
-    expect(Object.keys(mount)).toEqual(['describe']);
+    expect(Object.keys(mount)).toEqual(['describe', 'proxy']);
   });
 
   it('classifies an absolute host proxyUrl as proxy and marks it no-store', async () => {
