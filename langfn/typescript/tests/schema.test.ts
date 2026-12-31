@@ -21,6 +21,7 @@ const { PromptRegistry, PromptTemplate } = prompts;
 const { DbVectorStore } = rag;
 const { ResponseCache } = storage;
 const future = Date.UTC(2050, 0, 1);
+const cacheWriters = 12;
 const { version, schemas } = getSchema();
 const plan = createMigrationPlan("langfn", 0, version, diffTables(schemas, [], "langfn"));
 
@@ -68,7 +69,7 @@ async function connect(dialect: Dialect, url?: string) {
       close: () => connection.end()
     };
   }
-  const connection = new pg.Pool({ connectionString: url, max: 1 });
+  const connection = new pg.Pool({ connectionString: url, max: cacheWriters });
   return {
     db: postgresDrizzle(connection, { schema }),
     execute: (sql: string) => connection.query(sql),
@@ -220,6 +221,20 @@ for (const { dialect, url } of dialects) {
       ));
     });
 
+    it.runIf(dialect === "postgres")("accepts concurrent first writes to the same namespaced cache key", async () => {
+      await Promise.all(Array.from({ length: cacheWriters }, () => connection.execute("SELECT 1")));
+      const cache = new ResponseCache(db, { namespace: "test-cache" });
+      for (let key = 0; key < 8; key++) {
+        const prompt = `test-prompt-${key}`;
+        const results = await Promise.allSettled(Array.from({ length: cacheWriters }, (_, writer) =>
+          cache.set(prompt, "test-model", "test-provider", { writer })
+        ));
+        expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+        expect(await cache.get(prompt, "test-model", "test-provider")).toEqual({ writer: expect.any(Number) });
+      }
+      expect(await db.count({ model: "langfn_cache" })).toBe(8);
+    });
+
     it("round-trips document embeddings through the reference vector store", async () => {
       const vector = [1, 0];
       const document = { content: "Test document", metadata: { kind: "test" } };
@@ -236,6 +251,15 @@ for (const { dialect, url } of dialects) {
     });
   });
 }
+
+it("propagates a non-unique cache write error without retrying", async () => {
+  const db = memoryAdapter({ debug: false });
+  const error = Object.assign(new Error("test foreign key violation"), { code: "23503" });
+  const upsert = vi.spyOn(db, "upsert").mockRejectedValue(error);
+  const cache = new ResponseCache(db, { namespace: "test-cache" });
+  await expect(cache.set("hello", "test-model", "test-provider", { answer: "new" })).rejects.toBe(error);
+  expect(upsert).toHaveBeenCalledTimes(1);
+});
 
 it("rejects nonfinite feedback ratings before writing to an adapter", async () => {
   const db = memoryAdapter({ debug: false });

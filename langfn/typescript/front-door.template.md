@@ -120,8 +120,9 @@ physical column names `token_usage` for trace `usage` and `cache_key` for cache 
 Enable `feedbackIds` with the generated trace tables. Trace IDs must be unique across tenants within a table.
 
 The `getSchema()` tables are tested with the Drizzle adapter on SQLite, PostgreSQL, and MySQL.
-The generated schema declares a 255-character limit for indexed strings. MySQL in strict mode rejects
-longer values for those columns. The PostgreSQL and SQLite migrations use `TEXT` without that character limit.
+The generated schema declares a 255-character limit for indexed strings. On MySQL, keys must not end
+in a blank. MySQL truncates trailing blanks beyond 255 characters without an error, even in strict mode.
+The PostgreSQL and SQLite migrations use `TEXT` without that character limit.
 
 On MySQL, widen `input`, `output`, `content`, and `template` to `LONGTEXT` if you store text over 64 KB.
 MySQL's usual case-insensitive collation treats keys and scope IDs that differ only by letter case as equal.
