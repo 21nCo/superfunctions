@@ -9,7 +9,7 @@ import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
 import { checkVersionLag, type LagEvidence } from './lag.js';
-import { compile } from './match.js';
+import { compile, usesSourceParser } from './match.js';
 import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
 import { checkSupply, SUPPLY_RULES, type SupplyFinding } from './supply.js';
@@ -114,9 +114,10 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
-  // Custom checks can use installed adoption, and implicit adapter packs can gain path suppression.
-  const installDependentRules = new Set(rules.filter(({ pack, rule }) =>
-    rule.check || (!pack.fn && (pack.id === 'db' || pack.id === 'filefn'))).map(({ rule }) => rule.id));
+  // TypeScript changes parsing, custom checks can use installed adoption, and implicit adapters can gain suppression.
+  const installDependentRules = new Set([DIRECTIVE_RULE, ...rules.filter(({ pack, rule }) =>
+    rule.check || (rule.match && usesSourceParser(rule.match)) ||
+    (!pack.fn && (pack.id === 'db' || pack.id === 'filefn'))).map(({ rule }) => rule.id)]);
   const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
   const supply = await checkSupply(project, notes, policy, root, installPaths);

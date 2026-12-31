@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type RegistryOptions } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
+import { loadSource } from '@superfunctions/project/source';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BASELINE, runLintRatchet, type RatchetOptions } from '../baseline.js';
 import { formatExceptionCoverage } from '../exceptions.js';
@@ -19,6 +20,11 @@ vi.mock('@superfunctions/project/files', async importOriginal => {
   return { ...files, readProjectSourceFile: vi.fn(files.readProjectSourceFile) };
 });
 
+vi.mock('@superfunctions/project/source', async importOriginal => {
+  const source = await importOriginal<typeof import('@superfunctions/project/source')>();
+  return { ...source, loadSource: vi.fn(source.loadSource) };
+});
+
 const source = 'src/debt.ts';
 const rule = 'uifn/legacy';
 const issue = 'UIF-62';
@@ -27,7 +33,7 @@ const pack: Pack = {
   id: 'uifn',
   fn: 'uifn',
   engine: '^0.1',
-  rules: [{ id: rule, message: 'Use the shared component.', match: { call: 'legacy' } }],
+  rules: [{ id: rule, message: 'Use the shared component.', match: { fileMentions: '\\blegacy(?=\\()' } }],
 };
 
 let cwd: string;
@@ -567,6 +573,30 @@ describe('saved package entries', () => {
 });
 
 describe('install-dependent source counts', () => {
+  it('writes a stale-exception decrease when the expired configuration is removed', async () => {
+    const file = 'superfunctions.config.json';
+    const stale = 'superfunctions/stale-exception';
+    await write(file, JSON.stringify({ lint: { exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } }));
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ file, rule: stale }] });
+    await write(file, '{}');
+    expect(await lint({ updateBaseline: true })).toMatchObject({
+      didUpdate: true, shrinkBy: 1, updateNotice: undefined,
+    });
+  });
+
+  it('keeps and lists a lexer finding absent once TypeScript parses the same file', async () => {
+    const file = 'src/view.tsx';
+    const parserPack = { ...pack, rules: [{ ...pack.rules[0], match: { any: [{ call: 'legacy' }] } }] };
+    await write(file, 'const view = <p>legacy()</p>;');
+    vi.mocked(loadSource).mockResolvedValueOnce({ status: 'typescript-unavailable', cause: new Error('test missing parser') });
+    expect(await lint(allow, [parserPack])).toMatchObject({ didUpdate: true, increases: [{ file, rule }] });
+    const saved = await readFile(baselinePath, 'utf8');
+    expect(await lint({ updateBaseline: true }, [parserPack])).toMatchObject({
+      findings: [], didUpdate: false, updateNotice: expect.stringContaining(rule),
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
   it('keeps and lists debt suppressed by an implicitly recognized adapter pack', async () => {
     const adapterPack = { ...pack, id: 'db', fn: undefined };
     await write('superfunctions.config.json', '{"lint":{"adapterDirs":["src"]}}');

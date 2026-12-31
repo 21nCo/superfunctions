@@ -148,7 +148,7 @@ function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scan
     const evidence = lagEvidence.get(finding);
     if (rule === UNKNOWN_VERSION_LAG_RULE && evidence) {
       const dependencies = inconclusive.get(file) ?? new Map<string, boolean>();
-      dependencies.set(evidence.dependency, Boolean(evidence.registryUnavailable));
+      dependencies.set(evidence.dependency, Boolean(evidence.registryUnavailable || dependencies.get(evidence.dependency)));
       inconclusive.set(file, dependencies);
       if (evidence.registryUnavailable) {
         if (severity !== 'off') finding.severity = 'warn';
