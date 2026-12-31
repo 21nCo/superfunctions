@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-BILLFN_SCHEMA_VERSION = 10
+BILLFN_SCHEMA_VERSION = 11
 
 
 def get_schema() -> Dict[str, Any]:
@@ -72,6 +72,7 @@ def get_schema() -> Dict[str, Any]:
             "billingAccountId": {"type": "string", "required": True},
             "planKey": {"type": "string", "required": True},
             "priceId": {"type": "string", "required": True},
+            "providerProductId": {"type": "string", "required": False},
             "provider": {"type": "string", "required": True},
             "providerCheckoutId": {"type": "string", "required": False},
             "providerSubscriptionId": {"type": "string", "required": False},

@@ -36,10 +36,17 @@
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
-- Breaking. The database schema is now version 10. Before deploying, add the
+- Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
-  their indexes, and update your ORM mappings, even if you use only the legacy
-  quota provider. Existing rows need no backfill.
+  their indexes, and the `checkoutSessions.providerProductId` column, and update
+  your ORM mappings, even if you use only the legacy quota provider. Existing
+  rows need no backfill.
+- A checkout session records the product it sold. A webhook naming it through metadata must confirm
+  that product, and any plan the notice resolves in the current catalog must agree with the checkout.
+  Older sessions compare against the current product. Adapters include the provider's product in
+  `billingState.raw` because after the price moves to another product, missing evidence drops the
+  checkout reference and emits `billfn.webhook.checkout_reference.dropped`, leaving the payment waiting
+  if it cannot link or apply independently.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
   Other limits keep their running total. Upgrade every process that runs

@@ -58,6 +58,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
       billingAccountId: { type: 'string', required: true },
       planKey: { type: 'string', required: true },
       priceId: { type: 'string', required: true },
+      providerProductId: { type: 'string', required: false },
       provider: { type: 'string', required: true },
       providerCheckoutId: { type: 'string', required: false },
       providerSubscriptionId: { type: 'string', required: false },
@@ -417,7 +418,7 @@ export function getSchema(_options: BillFnSchemaOptions = {}): { version: number
   ];
 
   return {
-    version: 10,
+    version: 11,
     schemas
   };
 }

@@ -3,7 +3,7 @@ title: Schema
 description: The normalized BillFn persistence model in the current TypeScript core.
 ---
 
-`getSchema()` in `@billfn/core` currently returns version `10` with eighteen table definitions.
+`getSchema()` in `@billfn/core` currently returns version `11` with eighteen table definitions.
 
 ## Tables
 
@@ -61,9 +61,15 @@ console.log(schema.version);
 console.log(schema.schemas.map((table) => table.modelName));
 ```
 
-The Python SDK mirrors schema version `10`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
+The Python SDK mirrors schema version `11`. Both helpers expose the same eighteen logical model names and mark record identifiers as unique.
 
 ## Migrations
+
+### Schema 10 to 11 (the product a checkout sold)
+
+Add the nullable string column `providerProductId` to `checkoutSessions` and update the ORM mappings before deploying this version: every new checkout writes it. It holds the provider product the checkout sold, so a webhook that names the checkout only through metadata still links to it after the catalog price moves to another provider product. It needs no index.
+
+Do not backfill existing rows. BillFn cannot know which product they sold, so an empty column is compared only with the price's current product, as before. Upgrade every process that creates checkouts before you change a price's `providerProductId`: checkouts created by an older version have no recorded product.
 
 ### Schema 9 to 10 (limits that refill)
 
