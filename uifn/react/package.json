@@ -1,6 +1,6 @@
 {
   "name": "@uifn/react",
-  "version": "0.0.54",
+  "version": "0.0.55",
   "description": "Permanently headless React adapter for uifn primitives",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -41,9 +41,9 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/adapter-kit": "0.0.52",
-    "@uifn/core": "0.0.53",
-    "@uifn/dom": "0.0.52"
+    "@uifn/adapter-kit": "0.0.53",
+    "@uifn/core": "0.0.54",
+    "@uifn/dom": "0.0.53"
   },
   "peerDependencies": {
     "react": ">=18.3.0 <20",

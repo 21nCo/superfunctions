@@ -115,8 +115,10 @@ export function inspectPhase16({ readTrustRootPem = () => read('uifn/registry/tr
       expected: { components: expectedComponentCount, parts: partCount },
     });
   }
+  // The generator hashes these two sources, in this order, into the delivery manifest. The signed catalog has no fingerprint.
+  const generatorSha256 = sha256(['uifn-delivery-generator.mjs', 'generate-uifn-phase-16.mjs'].map((name) => read(`scripts/${name}`)).join('\n'));
   if (catalog.frameworks.join(',') !== 'react,svelte,solid') failures.push({ code: 'UIFN_REGISTRY_FRAMEWORK_SET_INVALID', actual: catalog.frameworks });
-  if (delivery.generatorVersion !== DELIVERY_GENERATOR_VERSION || delivery.definitionSha256 !== catalog.definitionSha256 || delivery.generatorSha256 !== catalog.generatorSha256) failures.push({ code: 'UIFN_GENERATED_PROVENANCE_MISMATCH' });
+  if (delivery.generatorVersion !== DELIVERY_GENERATOR_VERSION || delivery.definitionSha256 !== catalog.definitionSha256 || delivery.generatorSha256 !== generatorSha256) failures.push({ code: 'UIFN_GENERATED_PROVENANCE_MISMATCH' });
 
   let templateCount = 0;
   for (const artifact of catalog.artifacts) {
