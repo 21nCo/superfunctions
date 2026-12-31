@@ -86,10 +86,13 @@ The frozen report cases from `split-reference/api-60` (`18a274a25ab`) live in `c
 
 Lines 3197 onward, the remaining API-80 rows and the PR 553 fix set follow in SEC-89.
 
-nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change:
+The `@secfn/redaction-corpus` workspace runs the ApiFn and ReviewFn/ProbeFn/Nucleum suites with the source workspaces installed. `@secfn/core` runs the other TypeScript suites.
+
+nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change, run these commands from the repository root:
 
 ```sh
-REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts test/redaction-corpus/reviewfn-probefn-nucleum.test.ts test/redaction-corpus/apifn.test.ts
+REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=/path/to/nos npm test -w @secfn/core -- test/redaction-corpus
+REDACTION_CORPUS_RECORD=1 npm test -w @secfn/redaction-corpus
 ```
 
 Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
