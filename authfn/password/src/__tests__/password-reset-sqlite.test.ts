@@ -7,7 +7,7 @@ import { authfn, authFnPlugins } from 'authfn';
 import { authFnPasswordPlugin } from '../index.js';
 import { hookDatabase, loadTwoFactorPlugin, once, releaseStops, workspaceInstalled, type DatabaseHooks, type TestDatabase } from './helpers.js';
 import {
-  BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset,
+  BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset, expectFailedResetChangesNothing,
   expectOldPasswordEnds, expectOneOfTwoResets, expectResetDone, loadEmailOtpPlugin, OLD_PASSWORD_CASES, RESET_STEPS
 } from './password-reset-cases.js';
 
@@ -70,6 +70,10 @@ describe.runIf(workspaceInstalled)('password reset of a verified email on a SQLi
     await db?.destroy();
     await secondDb?.destroy();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it.each(RESET_STEPS)('password reset of an unconfirmed email rolls back when it fails as it $step', async ({ matches }) => {
+    await expectFailedResetChangesNothing(database, matches, { emailConfirmed: false });
   });
 
   it.each([true, false])('succeeds when another connection writes while the reset is open (stored password: %s)', async (storedPassword) => {
