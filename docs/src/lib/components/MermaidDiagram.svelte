@@ -1,13 +1,39 @@
 <script lang="ts">
   import type { CompiledMermaidBlock } from "@docsfn/core";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
 
   let { block }: { block: CompiledMermaidBlock } = $props();
   let theme = $state<"dark" | "neutral">();
-  let diagram = $state<{ svg: string; width: number }>();
+  let svg = $state<string>();
+  let box: HTMLElement;
   let revision = 0;
 
+  // A drawn diagram is not as high as its source text. The tab remembers each diagram's shape, so on
+  // reload and Back its place is right before the saved scroll position is restored. On reload that is
+  // before the page's own scripts run, so the server sends this script with the box.
+  const SHAPE = "docs-diagram:";
+  const keepPlace = `<script>(() => {
+    const box = document.currentScript.previousElementSibling;
+    try { box.style.cssText = sessionStorage.getItem("${SHAPE}" + box.textContent.trim()) ?? ""; } catch {}
+  })()</${"script"}>`;
+
+  /** Shows a drawing, or the source text without one; what the reader sees below the box stays where it is. */
+  async function show(drawing?: string, shape = "") {
+    const root = document.documentElement;
+    const { top, bottom } = box.getBoundingClientRect();
+    // Not every browser follows the text by itself, so none does here.
+    root.style.setProperty("overflow-anchor", "none");
+    svg = drawing;
+    box.style.cssText = shape;
+    try { sessionStorage.setItem(SHAPE + block.code.trim(), shape); } catch { /* Storage is off or full. */ }
+    await tick();
+    const moved = box.getBoundingClientRect().bottom - bottom;
+    if (top < 0 && bottom < innerHeight && moved) scrollBy({ top: moved, behavior: "instant" });
+    requestAnimationFrame(() => root.style.removeProperty("overflow-anchor"));
+  }
+
   onMount(() => {
+    try { box.style.cssText = sessionStorage.getItem(SHAPE + block.code.trim()) ?? ""; } catch { /* Storage is off. */ }
     const root = document.documentElement;
     const updateTheme = () => { theme = root.dataset.theme === "dark" ? "dark" : "neutral"; };
     const observer = new MutationObserver(updateTheme);
@@ -28,30 +54,29 @@
         const { default: mermaid } = await import("mermaid");
         if (cancelled) return;
         mermaid.initialize(config);
-        const { svg } = await mermaid.render(id, source);
+        const { svg: drawing } = await mermaid.render(id, source);
         if (cancelled) return;
-        const element = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
-        const width = Number(element.getAttribute("viewBox")?.split(/\s+/)[2]);
-        if (width > 0) diagram = { svg, width };
+        const element = new DOMParser().parseFromString(drawing, "image/svg+xml").documentElement;
+        const [, , width, height] = (element.getAttribute("viewBox") ?? "").split(/\s+/).map(Number);
+        if (width > 0 && height > 0) await show(drawing, `--diagram-width: min(${width}px, max(100%, ${Math.ceil(width * 0.75)}px)); --diagram-ratio: ${width} / ${height}`);
       } catch {
-        if (!cancelled) diagram = undefined;
+        if (!cancelled) await show();
       }
     })();
     return () => { cancelled = true; };
   });
 </script>
 
-{#if diagram}
-  <div class="diagram" role="region" aria-label="Architecture diagram" tabindex="0">
-    <div style:width={`min(${diagram.width}px, max(100%, ${Math.ceil(diagram.width * 0.75)}px))`}>
-      {@html diagram.svg}
-    </div>
-  </div>
-{:else}
-  <pre><code>{block.code}</code></pre>
-{/if}
+<div bind:this={box} class="box" class:diagram={svg} role={svg ? "region" : undefined} aria-label={svg ? "Architecture diagram" : undefined} tabindex={svg ? 0 : undefined}>
+  <div class="place">{#if svg}{@html svg}{:else}<pre><code>{block.code}</code></pre>{/if}</div>
+</div>
+{@html keepPlace}
 
 <style>
-  .diagram { max-width: 100%; overflow-x: auto; }
+  /* Without a remembered shape both properties are unset, and the source text has its own height. */
+  .place { width: var(--diagram-width, auto); aspect-ratio: var(--diagram-ratio, auto); }
+  .box:global([style*="--diagram"]) { max-width: 100%; overflow-x: auto; }
+  .box:global([style*="--diagram"]) .place { position: relative; }
+  .box:global([style*="--diagram"]) pre { position: absolute; inset: 0; margin: 0; }
   .diagram :global(svg) { display: block; width: 100%; max-width: none !important; }
 </style>

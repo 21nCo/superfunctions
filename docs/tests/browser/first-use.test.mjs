@@ -174,6 +174,13 @@ async function delayDiagrams(page) {
   });
 }
 
+/** Where the last table, below every diagram, is on the screen. */
+const readerLine = (page) => page.evaluate(() => [...document.querySelectorAll("main table")].at(-1).getBoundingClientRect().top);
+
+function assertSameLine(now, before, label) {
+  assert.ok(Math.abs(now - before) <= 2, `${label}: the reader's line was at ${before}px and is now at ${now}px`);
+}
+
 describe("a section address shows its heading below the header", () => {
   for (const width of [390, 1280]) {
     for (const [path, id, diagrams] of sections) {
@@ -241,19 +248,53 @@ describe("a section address shows its heading below the header", () => {
     assert.ok(Math.abs(after - place) <= 40, `scrolled to ${place}, then moved to ${after}`);
   }));
 
-  test("a late diagram does not pull back a reader who has scrolled on", () => withPage(390, async (page) => {
-    const [path, id, diagrams] = sections[1];
-    await delayDiagrams(page);
-    await page.goto(`${origin}${path}#${id}`);
-    await page.locator("html[data-theme]").waitFor();
-    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
-    await scrollOn(page, id, 2500);
-    const before = await page.evaluate(() => scrollY);
-    await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
-    await page.waitForTimeout(300);
-    const scrolled = await page.evaluate(() => scrollY);
-    const gap = await headingGap(page, id);
-    // WebKit does not follow the text when content above it grows, so there the scroll position stays.
-    assert.ok(gap < -300 || Math.abs(scrolled - before) <= 2, `the reader's place was lost: scrolled from ${before} to ${scrolled}, heading at ${gap}px`);
-  }));
+  for (const width of [390, 1280]) {
+    test(`a late diagram does not move a reader who has scrolled on at ${width}px`, () => withPage(width, async (page) => {
+      const [path, id, diagrams] = sections[1];
+      await delayDiagrams(page);
+      await page.goto(`${origin}${path}#${id}`);
+      await page.locator("html[data-theme]").waitFor();
+      await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
+      await scrollOn(page, id, 2500);
+      const before = await readerLine(page);
+      assert.equal(await page.locator(".diagram svg").count(), 0, "the diagrams came before the reader scrolled");
+      await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
+      await page.waitForTimeout(300);
+      assertSameLine(await readerLine(page), before, "diagrams drawn");
+    }));
+
+    for (const [path, diagrams] of [
+      ["/docs/together/going-to-production#deliver-and-receive-webhooks", 2],
+      ["/docs/together/going-to-production", 2],
+      ["/docs/together/database-and-migrations", 1],
+    ]) {
+      test(`reload and Back keep the place of a reader below a diagram: ${path} at ${width}px`, () => withPage(width, async (page) => {
+        // No delayDiagrams here: intercepting requests turns the browser's cache off, and the web fonts
+        // then also arrive after the place was restored.
+        const drawn = async () => {
+          await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
+          await page.waitForTimeout(500);
+        };
+        await page.goto(origin + path, { waitUntil: "networkidle" });
+        await drawn();
+        // A reader's own input first, then a place below the last diagram.
+        await page.mouse.move(200, 500);
+        await page.keyboard.press("PageDown");
+        await page.waitForTimeout(400);
+        await page.locator(".diagram").nth(diagrams - 1).evaluate((diagram) => scrollBy({ top: diagram.getBoundingClientRect().bottom + 100, behavior: "instant" }));
+        await page.waitForTimeout(300);
+        const place = await readerLine(page);
+        for (const label of ["reloaded", "reloaded again"]) {
+          await Promise.all([page.waitForEvent("load"), page.evaluate(() => location.reload())]);
+          await drawn();
+          assertSameLine(await readerLine(page), place, label);
+        }
+        await page.locator(".rails-header nav a", { hasText: "Packages" }).click();
+        await page.waitForURL("**/docs/packages");
+        await page.goBack();
+        await drawn();
+        assertSameLine(await readerLine(page), place, "went back");
+      }));
+    }
+  }
 });
