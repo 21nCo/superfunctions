@@ -62,6 +62,7 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     ["file upload", "@superfunctions/files"],
     ["rate limit", "@superfunctions/middleware"],
     ["@superfunctions/db", "@superfunctions/db"],
+    ["database", "Database and migrations"],
     ["errors createErrorRegistry", "@superfunctions/errors"],
     ["how do I verify a webhook", "@superfunctions/webhooks"],
     ["how do we verify a webhook", "@superfunctions/webhooks"],
@@ -101,9 +102,11 @@ test("central search keeps lexical matches and a small typo, and rejects partial
   });
 
   await t.test("qualified calls in fenced examples find their guides", async () => {
-    const hits = await runtime.query({ query: "server.router.handle()", limit: 10 });
-    for (const title of ["FileFn", "DataFn"]) {
-      assert.ok(hits.some((hit) => hit.title === title), title);
+    for (const query of ["server.router.handle()", "server.router.handle (request, /* ) */ options)"]) {
+      const hits = await runtime.query({ query, limit: 10 });
+      for (const title of ["FileFn", "DataFn"]) {
+        assert.ok(hits.some((hit) => hit.title === title), `${query} should find ${title}`);
+      }
     }
   });
 
@@ -114,6 +117,10 @@ test("central search keeps lexical matches and a small typo, and rejects partial
       const hits = await runtime.query({ query, limit: 10 });
       assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
     }
+    const awaited = await runtime.query({ query: "await auth.router.handler(request)", limit: 10 });
+    assert.ok(awaited.some(({ title }) => title === "Getting started"));
+    const inProse = await runtime.query({ query: "authorize(request) storage", limit: 10 });
+    assert.ok(inProse.some(({ title }) => title === "@superfunctions/storage-azure"));
   });
 });
 
