@@ -114,7 +114,7 @@ export async function readDocsContent(directory) {
   return Object.fromEntries(await Promise.all(files
     .filter((file) => file.isFile() && /\.(md|mdx|json|yaml|yml)$/.test(file.name))
     .map(async (file) => {
-      const path = join(file.parentPath, file.name);
+      const path = join(file.parentPath ?? file.path, file.name);
       return [relative(directory, path).split(sep).join("/"), await readFile(path, "utf8")];
     })));
 }

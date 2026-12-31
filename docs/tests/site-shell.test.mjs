@@ -89,6 +89,32 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     const hits = await runtime.query({ query, limit: 10 });
     assert.ok(hits.some((hit) => hit.title === title), query);
   }
+
+  await t.test("authorize ranks documented names before prose matches", async () => {
+    const hits = await runtime.query({ query: "authorize", limit: 10 });
+    const exactIds = new Set(artifact.documents.filter(({ tags }) => tags.includes("authorize")).map(({ id }) => id));
+    const firstProse = hits.findIndex(({ id }) => !exactIds.has(id));
+    assert.ok(firstProse >= 0, "prose hits should still be present");
+    for (const title of ["DataFn", "SecFn"]) {
+      assert.ok(hits.slice(0, firstProse).some((hit) => hit.title === title), `${title} should precede prose hits`);
+    }
+  });
+
+  await t.test("qualified calls in fenced examples find their guides", async () => {
+    const hits = await runtime.query({ query: "server.router.handle()", limit: 10 });
+    for (const title of ["FileFn", "DataFn"]) {
+      assert.ok(hits.some((hit) => hit.title === title), title);
+    }
+  });
+
+  await t.test("pasted call arguments are optional search terms", async () => {
+    const names = await runtime.query({ query: "createServer()", limit: 10 });
+    assert.ok(names.some(({ title }) => title === "FileFn"));
+    for (const query of ["createServer(options)", 'createServer(getOptions("x)"))']) {
+      const hits = await runtime.query({ query, limit: 10 });
+      assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
+    }
+  });
 });
 
 test("the README covers each required live docs site and is the source of the published states", async () => {
