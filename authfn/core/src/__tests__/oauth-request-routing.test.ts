@@ -66,6 +66,18 @@ const indexes: [string, (now: () => number) => AuthFnCredentialPlacementIndex][]
 ];
 
 describe.each(indexes)('locating a credential (%s index)', (_name, create) => {
+  it('writes an expired locate-only record already retired', async () => {
+    let now = START;
+    const index = create(() => now);
+    const expired = write('spent-refresh-token', -HOUR);
+    const { entry } = await index.put({ ...expired, locateOnly: true });
+    now -= 2 * HOUR;
+    expect(entry.retiredAt).toBeDefined();
+    expect(await index.resolve(expired.credentialHash)).toBeNull();
+    expect(await index.locate!(expired.credentialHash)).toEqual(entry);
+    await expect(index.put(expired)).rejects.toMatchObject({ status: 409 });
+  });
+
   it('finds retired and expired entries that no longer route', async () => {
     let now = START;
     const index = create(() => now);
@@ -111,6 +123,25 @@ it('reports a damaged index record as an outage, never as an unknown credential'
     get: async () => '{"damaged":true}'
   });
   await expect(index.locate!(hashAuthFnCredential(CODE))).rejects.toMatchObject({ status: 503 });
+});
+
+it.each([
+  ['wrong credential hash', { credentialHash: hashAuthFnCredential('other-token') }],
+  ['invalid identity key', { identityKey: ' invalid ' }]
+])('reports a custom index entry with %s as unavailable for both resolvers', async (_case, mismatch) => {
+  const locate = async (credentialHash: string) => ({
+    ...write(REFRESH), expiresAt: new Date(START + HOUR).toISOString(), credentialHash, ...mismatch
+  });
+  const { index, post, dispatched } = await setup(undefined, { locate, resolve: locate });
+  const resolveBearer = createAuthFnBearerIdentityResolver({ index });
+  const bearer = new Request(AUTHORITY, { headers: { authorization: `Bearer ${REFRESH}` } });
+  for (const [path, body] of [[TOKEN, codeForm()], [REVOKE, `token=${REFRESH}`]]) {
+    const response = await post(path, body);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(UNAVAILABLE);
+  }
+  await expect(resolveBearer(bearer)).rejects.toMatchObject({ status: 503 });
+  expect(dispatched).toEqual([]);
 });
 
 describe('createAuthFnOAuthRequestIdentityResolver', () => {
@@ -410,6 +441,35 @@ describe('gateway answers for sign-in requests', () => {
     }
     expect((await post(TOKEN, `${codeForm()}&pad=${'x'.repeat(65_536)}`)).status).toBe(413);
     expect(dispatched).toEqual([]);
+  });
+
+  it.each([
+    ['index', 'deadline'], ['index', 'abort'],
+    ['placement', 'deadline'], ['placement', 'abort'],
+    ['retry', 'deadline'], ['retry', 'abort']
+  ])('bounds a stalled %s read by %s with AuthFn error formatting', async (read, bound) => {
+    vi.useFakeTimers();
+    try {
+      const stall = vi.fn(() => new Promise<never>(() => undefined));
+      const directory = createInMemoryAuthFnPlacementDirectory([placement('eu-west-1', 1)]);
+      const get = vi.spyOn(directory, 'get');
+      if (read === 'retry') get.mockResolvedValueOnce(placement('us-east-1', 1));
+      if (read !== 'index') get.mockImplementation(stall);
+      const { dispatched, post } = await setup({ placementDirectory: directory },
+        read === 'index' ? { locate: stall } : {},
+        createInMemoryAuthFnPlacementDirectory([placement('eu-west-1', 2)]));
+      const caller = new AbortController();
+      const settled = vi.fn();
+      void post(TOKEN, codeForm(), FORM, caller.signal).then(settled);
+      await vi.waitFor(() => expect(stall).toHaveBeenCalledOnce());
+      if (bound === 'abort') caller.abort();
+      await vi.advanceTimersByTimeAsync(bound === 'abort' ? 0 : AUTHFN_BODY_READ_TIMEOUT_MS + 1);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: bound === 'abort' ? 408 : 503 }));
+      expect(await settled.mock.calls[0]![0].json()).toMatchObject({ error: { code: expect.any(String) } });
+      expect(dispatched).toHaveLength(read === 'retry' ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

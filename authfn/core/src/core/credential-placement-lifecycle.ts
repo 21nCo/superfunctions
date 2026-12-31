@@ -379,7 +379,8 @@ async function fenceAndRetire(
   index: AuthFnCredentialPlacementIndex,
   credential: AuthFnStoredCredential,
   identityKey: string,
-  clock: () => Date
+  clock: () => Date,
+  locateOnly = false
 ): Promise<'retired' | 'unchanged' | 'absent' | 'foreign'> {
   const { credentialHash } = credential;
   // Read at the write, not when the operation started: a fence written late still lasts its full TTL.
@@ -388,7 +389,12 @@ async function fenceAndRetire(
     clock().getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
   );
   try {
-    await index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry) });
+    const written = await index.put({
+      credentialHash, identityKey, expiresAt: new Date(fenceExpiry), ...(locateOnly ? { locateOnly } : {})
+    });
+    if (locateOnly && written.entry.retiredAt !== undefined) {
+      return written.status === 'inserted' ? 'retired' : 'unchanged';
+    }
   } catch (error) {
     // Already indexed (with its own expiry, retired, or to another identity)
     // or already expired: the retire below settles each of them.
@@ -403,7 +409,7 @@ async function fenceAndRetire(
     if ((await index.resolve(credentialHash))?.identityKey === identityKey) throw error;
     return 'foreign';
   }
-  if (status === 'absent' && !hasExpired(credential, clock)) {
+  if (status === 'absent' && (locateOnly || !hasExpired(credential, clock))) {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement retirement was not confirmed');
   }
   return status;
@@ -874,7 +880,9 @@ export function selectAuthFnCredentialPlacement(
  * its row is then deleted when its source keeps such rows (API keys an
  * account deletion could not retire), and only when the target is the
  * cell's configured index, as for the records `recordRetired` keeps.
- * Expired, unowned and uncommitted credentials are skipped. Repeating it is safe and
+ * Expired, unowned and uncommitted credentials are skipped, except that an
+ * expired rotation of an OAuth grant still in use is retained for `locate`.
+ * Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
  * The cell still verifies each credential on every request.
@@ -995,7 +1003,9 @@ async function backfillOne(
   }
   // Classified when its page was read; it may have expired since. Checked
   // before the identity, which a deleted owner may no longer have.
-  if (hasExpired(credential, clock)) return 'expired';
+  const expired = hasExpired(credential, clock);
+  const locateOnly = expired && credential.status === 'rotated' && typeof placement.index.locate === 'function';
+  if (expired && !locateOnly) return 'expired';
   const { credentialHash } = credential;
   let identityKey: string;
   try {
@@ -1014,7 +1024,7 @@ async function backfillOne(
     // is indexed, so a stale backfill or delayed write that read the
     // credential as live and lands later is refused instead of making it
     // routable again.
-    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock);
+    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock, locateOnly);
     if (outcome === 'retired') return 'retired';
     if (outcome === 'foreign') return 'conflicts';
     return outcome === 'absent' ? 'expired' : 'skipped';

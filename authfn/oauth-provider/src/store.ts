@@ -1004,9 +1004,11 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
         // Read once per page, and only for a row that needs it; each read is awaited where it starts.
         const grants = new Map<string, Promise<OAuthGrantRecord | null>>();
         const owners = new Map<string, Promise<boolean>>();
+        const liveTokens = new Map<string, Promise<boolean>>();
         const lookups = {
           grant: (grantId: string) => cached(grants, grantId, () => findGrant(store, grantId)),
-          ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId))
+          ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId)),
+          hasLiveToken: (grantId: string) => cached(liveTokens, grantId, () => grantHasLiveToken(store, grantId, now))
         };
         for (const record of page) {
           const status = await scannedTokenStatus(store, record, now, lookups); // NOSONAR S9382: paged scan
@@ -1052,9 +1054,8 @@ function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Prom
 }
 
 /**
- * Expiry first; an expired token reads only its owner (so a deleted user's
- * kept row is removed), and never fails on that read; then the owner, then
- * the grant, so an expired token never waits on a grant lookup.
+ * An expired rotation still ends its grant on replay while another token is
+ * live. Other expired rows only read the owner for orphan cleanup.
  */
 async function scannedTokenStatus(
   store: OAuthStore,
@@ -1063,18 +1064,36 @@ async function scannedTokenStatus(
   lookups: {
     grant: (grantId: string) => Promise<OAuthGrantRecord | null>;
     ownerExists: (userId: string) => Promise<boolean>;
+    hasLiveToken: (grantId: string) => Promise<boolean>;
   }
 ): Promise<AuthFnStoredCredentialStatus> {
-  if (record.expiresAt.getTime() <= now.getTime()) {
+  const expired = record.expiresAt.getTime() <= now.getTime();
+  const rotated = record.kind === 'refresh' && !!record.rotatedAt;
+  if (expired && !rotated) {
     // A deleted user's row that account deletion kept is still removed once it
     // expires; a failed owner read leaves it expired, so the scan goes on.
     return (await lookups.ownerExists(record.userId).catch(() => true)) ? 'expired' : 'orphaned';
   }
   if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
   const grant = await lookups.grant(record.grantId);
-  if (record.revokedAt || !grant || grant.revokedAt) return 'revoked';
-  if (record.kind === 'refresh' && record.rotatedAt) return 'rotated';
+  if (record.revokedAt || !grant || grant.revokedAt) return expired ? 'expired' : 'revoked';
+  if (rotated) return !expired || await lookups.hasLiveToken(record.grantId) ? 'rotated' : 'expired';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
+}
+
+async function grantHasLiveToken(store: OAuthStore, grantId: string, now: Date): Promise<boolean> {
+  const tokens = await store.database.findMany<OAuthTokenRecord>({
+    model: MODELS.tokens,
+    where: [
+      { field: 'grantId', operator: 'eq', value: grantId },
+      { field: 'expiresAt', operator: 'gt', value: now }
+    ],
+    namespace: namespace(store)
+  });
+  for (const token of tokens) {
+    if (!token.revokedAt && !token.rotatedAt && await isCommittedToken(store, token)) return true; // NOSONAR S9382: stop at the first live token
+  }
+  return false;
 }
 
 /** The user still exists (disabled or not). */

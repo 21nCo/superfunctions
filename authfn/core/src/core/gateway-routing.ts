@@ -555,9 +555,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
       || classifyAuthFnRoute(request, basePath).scope === 'global';
   }
 
-  /** The endpoint of a token or revocation request that is answered in the OAuth format. */
+  /** The OAuth endpoints whose resolver and placement reads have time and abort bounds. */
   function oauthEndpointOf(request: Request): OAuthCredentialEndpoint | null {
-    return options.oauthCredentialErrors ? matchOAuthCredentialEndpoint(request, basePath) : null;
+    return matchOAuthCredentialEndpoint(request, basePath);
   }
 
   function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
@@ -917,6 +917,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
       const oauthEndpoint = oauthEndpointOf(request);
+      const oauthErrors = options.oauthCredentialErrors ? oauthEndpoint : null;
       let invalidGrant = 'Authorization code is invalid';
       try {
         let resourceIdentity: RoutedGatewayIdentity | null = null;
@@ -980,11 +981,11 @@ export function createAuthFnCanonicalGateway<TTarget>(
               deadline: interrupted ? 0 : bodyDeadline
             });
           }
-        } else if (!oauthEndpoint) {
+        } else if (!oauthErrors) {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
         }
-        const sanitizedRequest = oauthEndpoint
+        const sanitizedRequest = oauthErrors
           ? new Request(request, { body: await readAuthRequestBody(request), headers: strippedGatewayHeaders(request.headers) })
           : stripClientGatewayHeaders(request);
         sanitizedRequest.headers.set('x-request-id', resolveRequestId(request));
@@ -1000,16 +1001,13 @@ export function createAuthFnCanonicalGateway<TTarget>(
           normalizedIdentity = resourceIdentity;
         } else {
           const resolve = async () => options.resolveIdentity(sanitizedRequest.clone(), classification);
-          let identity: AuthFnGatewayIdentity | null;
-          if (oauthEndpoint) {
-            const { parameter } = await readOAuthCredential(sanitizedRequest.clone(), oauthEndpoint);
+          if (oauthErrors) {
+            const { parameter } = await readOAuthCredential(sanitizedRequest.clone(), oauthErrors);
             if (parameter === 'refresh_token') invalidGrant = 'Refresh token is invalid';
-            identity = await readOAuthRouting(request, resolve);
-          } else {
-            identity = await resolve();
           }
+          const identity = oauthEndpoint ? await readOAuthRouting(request, resolve) : await resolve();
           if (!identity?.identityKey?.trim()) {
-            if (oauthEndpoint) throw new AuthFnRegionNotFoundError('Credential has no region');
+            if (oauthErrors) throw new AuthFnRegionNotFoundError('Credential has no region');
             return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
           }
           const identityKey = identity.identityKey.trim();
@@ -1026,8 +1024,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
         // Failures answer with the client's request; resource failures settle against the directory.
         const fail = resource
           ? (error: unknown, dispatched?: boolean) => settleResourceFailure(request, routedIdentityKey, error, { dispatched })
-          : (error: unknown) => oauthEndpoint
-            ? oauthCredentialError(request, oauthEndpoint, invalidGrant, error)
+          : (error: unknown) => oauthErrors
+            ? oauthCredentialError(request, oauthErrors, invalidGrant, error)
             : jsonError(request, error);
         return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail, request);
       } catch (error) {
@@ -1049,7 +1047,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resource) cancelBody(request.body);
         // An identity without an active placement looks like an unknown credential.
         if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
-        if (oauthEndpoint) return oauthCredentialError(request, oauthEndpoint, invalidGrant, error);
+        if (oauthErrors) return oauthCredentialError(request, oauthErrors, invalidGrant, error);
         return resource ? resourceError(request, error) : jsonError(request, error);
       }
     },

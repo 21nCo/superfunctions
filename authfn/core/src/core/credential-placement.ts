@@ -38,6 +38,8 @@ export interface AuthFnCredentialPlacementWrite {
   credentialHash: string;
   identityKey: string;
   expiresAt: Date | string;
+  /** Writes a retired entry atomically, even after expiry. Only `locate` can read it. */
+  locateOnly?: boolean;
 }
 
 export interface AuthFnCredentialPlacementWriteResult {
@@ -63,9 +65,8 @@ export interface AuthFnCredentialPlacementIndex {
   /**
    * Indexes a credential once. Repeating an identical write is idempotent, even
    * after the entry has expired (it stays unroutable); a first write with an
-   * elapsed expiry is refused. Any other write for an indexed hash, including
-   * one after retirement, throws `AuthFnConflictError` and leaves the stored
-   * identity unchanged.
+   * elapsed expiry is refused unless `locateOnly` requests a retired entry.
+   * A conflicting write throws `AuthFnConflictError` and leaves the entry unchanged.
    */
   put(input: AuthFnCredentialPlacementWrite): Promise<AuthFnCredentialPlacementWriteResult>;
   /**
@@ -97,7 +98,7 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
   const now = options.now ?? (() => new Date());
   const entries = new Map<string, AuthFnCredentialPlacementEntry>();
   for (const input of options.entries ?? []) {
-    const entry = requireUnexpired(normalizeWrite(input), now);
+    const entry = requireUnexpired(normalizeWrite(input, now), now);
     if (entries.has(entry.credentialHash)) throw conflict();
     entries.set(entry.credentialHash, entry);
   }
@@ -111,7 +112,7 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
       return entry ? { ...entry } : null;
     },
     async put(input) {
-      const entry = normalizeWrite(input);
+      const entry = normalizeWrite(input, now);
       const existing = entries.get(entry.credentialHash);
       if (existing) return { status: compareWrite(existing, entry), entry: { ...existing } };
       entries.set(entry.credentialHash, requireUnexpired(entry, now));
@@ -172,10 +173,10 @@ export function createStoreBackedAuthFnCredentialPlacementIndex(
       return entry;
     },
     async put(input) {
-      const entry = normalizeWrite(input);
+      const entry = normalizeWrite(input, now);
       const key = credentialKey(entry.credentialHash);
       let raw: string | null | undefined;
-      if (isExpired(entry, now)) {
+      if (!entry.retiredAt && isExpired(entry, now)) {
         // An elapsed expiry may only confirm an accepted write; it never inserts.
         raw = await store.get(key);
         if (raw === null) requireUnexpired(entry, now);
@@ -241,7 +242,10 @@ async function lookUpIdentity(
   } catch {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
   }
-  if (!entry || entry.credentialHash !== credentialHash || !isValidIdentityKey(entry.identityKey)) return null;
+  if (entry === null) return null;
+  if (entry?.credentialHash !== credentialHash || !isValidIdentityKey(entry.identityKey)) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement record is unreadable');
+  }
   return { identityKey: entry.identityKey, allowInitialPlacement: false };
 }
 
@@ -329,14 +333,17 @@ function readBearerCredential(header: string | null): string | null {
 }
 
 /** Validates a write's shape; first-time writes also go through `requireUnexpired`. */
-function normalizeWrite(input: AuthFnCredentialPlacementWrite): AuthFnCredentialPlacementEntry {
+function normalizeWrite(input: AuthFnCredentialPlacementWrite, now: () => Date): AuthFnCredentialPlacementEntry {
   const { credentialHash, identityKey } = normalizeRetire(input);
   const expiresAt = input.expiresAt instanceof Date ? input.expiresAt : new Date(input.expiresAt);
   const expiresAtMs = expiresAt.getTime();
   if (!Number.isFinite(expiresAtMs)) {
     throw new AuthFnValidationError('Credential placement expiry is invalid');
   }
-  return { credentialHash, identityKey, expiresAt: expiresAt.toISOString() };
+  return {
+    credentialHash, identityKey, expiresAt: expiresAt.toISOString(),
+    ...(input.locateOnly ? { retiredAt: now().toISOString() } : {})
+  };
 }
 
 function isExpired(entry: AuthFnCredentialPlacementEntry, now: () => Date): boolean {
@@ -347,7 +354,7 @@ function requireUnexpired(
   entry: AuthFnCredentialPlacementEntry,
   now: () => Date
 ): AuthFnCredentialPlacementEntry {
-  if (isExpired(entry, now)) {
+  if (!entry.retiredAt && isExpired(entry, now)) {
     throw new AuthFnValidationError('Credential placement expiry must be in the future', { reason: 'expired' });
   }
   return entry;
@@ -376,7 +383,7 @@ function compareWrite(
   entry: AuthFnCredentialPlacementEntry
 ): 'unchanged' {
   if (
-    existing.retiredAt !== undefined
+    (existing.retiredAt === undefined) !== (entry.retiredAt === undefined)
     || existing.identityKey !== entry.identityKey
     || existing.expiresAt !== entry.expiresAt
   ) {

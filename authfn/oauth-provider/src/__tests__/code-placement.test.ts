@@ -6,6 +6,7 @@ import {
   hashAuthFnCredential,
   type AuthFnCredentialPlacementIndex
 } from 'authfn/core/credential-placement';
+import { backfillAuthFnCredentialPlacements } from 'authfn/core/credential-placement-lifecycle';
 import {
   createAuthFnCanonicalGateway,
   createAuthFnCellPlacementMiddleware,
@@ -17,6 +18,7 @@ import type { AuthFnMultiRegionRegionConfig } from 'authfn/plugin-types';
 import { describe, expect, it } from 'vitest';
 import { authFnOAuthProviderPlugin, verifyOAuthAccessToken, type OAuthProviderClient } from '../index.js';
 import { createGrantWithCode, eraseOAuthUserData, readGeneration, recordConsent } from '../store.js';
+import { OAUTH_REFRESH_TOKEN_TTL_SECONDS } from '../types.js';
 import { ORIGIN, RFC7636_CHALLENGE, RFC7636_VERIFIER, setupProvider } from './harness.js';
 
 const RESOURCE = 'https://api.example.com/mcp';
@@ -72,7 +74,7 @@ async function createRegion(
 }
 
 /** Two regions behind one gateway. `calls` names the region of every request that reached one. */
-async function createRegions(rememberConsent = true) {
+async function createRegions(rememberConsent = true, maintainIndex = true) {
   let failing = false;
   let now = () => new Date(0);
   const memory = createInMemoryAuthFnCredentialPlacementIndex({ now: () => now() });
@@ -82,7 +84,8 @@ async function createRegions(rememberConsent = true) {
     put: (input) => guard(() => memory.put(input)),
     locate: (hash) => guard(() => memory.locate!(hash))
   };
-  const [us, eu] = await Promise.all(REGIONS.map((regionId) => createRegion(regionId, index, undefined, rememberConsent)));
+  const [us, eu] = await Promise.all(REGIONS.map((regionId) =>
+    createRegion(regionId, maintainIndex ? index : undefined, undefined, rememberConsent)));
   now = eu.now;
   const placementDirectory = createInMemoryAuthFnPlacementDirectory([us, eu].map((region, at) => ({
     identityKey: identityKeyForUserId(region.user.id), regionId: REGIONS[at], epoch: 1, state: 'active', updatedAt: now()
@@ -133,11 +136,12 @@ async function createRegions(rememberConsent = true) {
       return admit(request, {}, () => server.router.handle(request));
     }
   });
-  const post = async (path: 'token' | 'revoke', form: Record<string, string>) => {
-    const response = await gateway.handle(new Request(`${ORIGIN}/auth/oauth/${path}`, {
+  const post = async (path: 'token' | 'revoke', form: Record<string, string>, direct = false) => {
+    const request = new Request(`${ORIGIN}/auth/oauth/${path}`, {
       method: 'POST',
       body: new URLSearchParams({ client_id: APP.clientId, ...form })
-    }));
+    });
+    const response = await (direct ? eu.server.router.handle(request) : gateway.handle(request));
     const text = await response.text();
     return { status: response.status, body: (text ? JSON.parse(text) : null) as Record<string, string> | null };
   };
@@ -148,11 +152,11 @@ async function createRegions(rememberConsent = true) {
     calls,
     request: (request: Request) => gateway.handle(request),
     failIndex: (value: boolean) => { failing = value; },
-    exchange: (code: string) => post('token', {
+    exchange: (code: string, direct = false) => post('token', {
       grant_type: 'authorization_code', code, redirect_uri: APP.redirectUris[0], code_verifier: RFC7636_VERIFIER
-    }),
-    refresh: (token: string) => post('token', { grant_type: 'refresh_token', refresh_token: token }),
-    revoke: (token: string) => post('revoke', { token }),
+    }, direct),
+    refresh: (token: string, direct = false) => post('token', { grant_type: 'refresh_token', refresh_token: token }, direct),
+    revoke: (token: string, direct = false) => post('revoke', { token }, direct),
     isActive: async (token: string) =>
       await verifyOAuthAccessToken({ database: eu.database }, token, { resource: RESOURCE, now: eu.now }) !== null
   };
@@ -231,6 +235,43 @@ describe('a sign-in at one gateway in front of two regions', () => {
     expect(await refresh(body!.refresh_token)).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(await isActive(next.body!.access_token)).toBe(false);
   });
+
+  it.each(['replay', 'revoke', 'revoked grant', 'expired successor'])(
+    'backfills an expired pre-rollout rotation only while its grant can still be used (%s)', async (operation) => {
+      const { eu, index, calls, exchange, refresh, revoke, isActive } = await createRegions(true, false);
+      const first = await exchange(await eu.code(), true);
+      const spent = first.body!.refresh_token;
+      eu.advance(OAUTH_REFRESH_TOKEN_TTL_SECONDS - 1);
+      const next = await refresh(spent, true);
+      eu.advance(2);
+      if (operation === 'revoked grant') await revoke(next.body!.refresh_token, true);
+      if (operation === 'expired successor') eu.advance(OAUTH_REFRESH_TOKEN_TTL_SECONDS);
+      const hash = hashAuthFnCredential(spent);
+      expect(await index.locate!(hash)).toBeNull();
+      const config = { database: eu.database, plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
+      const backfill = () => backfillAuthFnCredentialPlacements(config, {
+        now: eu.now, placement: { index, identityKeyForUserId }
+      });
+      await backfill();
+      expect(await index.resolve(hash)).toBeNull();
+      if (operation === 'revoked grant' || operation === 'expired successor') {
+        expect(await index.locate!(hash)).toBeNull();
+        return;
+      }
+      expect(await isActive(next.body!.access_token)).toBe(true);
+      const located = await index.locate!(hash);
+      expect(located).toMatchObject({ identityKey: identityKeyForUserId(eu.user.id) });
+      await backfill();
+      expect(await index.locate!(hash)).toEqual(located);
+      if (operation === 'replay') {
+        expect(await refresh(spent)).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      } else {
+        expect(await revoke(spent)).toEqual({ status: 200, body: null });
+      }
+      expect(calls).toEqual(['eu-west-1']);
+      expect(await isActive(next.body!.access_token)).toBe(false);
+    }
+  );
 
   it('answers a code of a deleted user like an unknown one', async () => {
     const { eu, calls, exchange, revoke } = await createRegions();
