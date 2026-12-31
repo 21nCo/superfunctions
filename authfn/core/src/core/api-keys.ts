@@ -217,6 +217,38 @@ export type ApiKeyVerification =
 
 export type ApiKeyOperationState = 'active' | 'committed';
 
+/** What a policy is asked about: a key that may act now. The request has not been counted yet, and holds nothing. */
+export interface ApiKeyPolicyCheck {
+  code: 'allowed';
+  key: VerifiedApiKey;
+  /** What the key grants, for `hasScopes`: `<owner>:<action>`, `<owner>:*` or `*`. */
+  scopes: string[];
+}
+
+/**
+ * Only `allowed: true` lets the request go on. A refusal whose `category` ends with `_unavailable` says that the policy
+ * could not decide, and fails the check like an error. What `createKeyPolicyEvaluator` of `@secfn/server` answers fits.
+ */
+export type ApiKeyPolicyDecision =
+  | { readonly allowed: true }
+  | { readonly allowed: false; readonly category?: string };
+
+/** Decides whether one request may use its key for what it asks, such as by the key's scopes and the client's address. */
+export type ApiKeyPolicy = (check: ApiKeyPolicyCheck) => ApiKeyPolicyDecision | Promise<ApiKeyPolicyDecision>;
+
+/** What `verifyApiKey` finds, besides an `ApiKeyVerification`, when the `policy` of the call refused the request. */
+export interface ApiKeyPolicyDenial {
+  code: 'policy_denied';
+  key: VerifiedApiKey;
+}
+
+export interface VerifyApiKeyOptions {
+  now?: () => Date;
+  /** The request the event belongs to. */
+  requestId?: string;
+  operationKey?: string;
+}
+
 const API_KEY_ADMISSION_REFUSALS = ['rate_limited', 'usage_exceeded', 'operation_repeated'] as const;
 
 export type ApiKeyAdmissionRefusal = typeof API_KEY_ADMISSION_REFUSALS[number];
@@ -1143,21 +1175,39 @@ export async function authenticateRootApiKey(
  * every key found allowed is admitted or refused before it is marked as used.
  * `operationKey` names the client's operation, 1 to 256 visible ASCII characters
  * without spaces, so that the quota step does not reserve for it twice.
+ * `policy` decides about this one request. It is asked once about a key that may
+ * act, before `apiKeyAdmission`: a request it refuses is not counted, holds
+ * nothing and does not mark the key as used. Its answer is never remembered. When
+ * it fails or takes too long, so does the check.
  * Emits `authfn.api_key.verified`.
  */
-export async function verifyApiKey(
-  config: Pick<
-    AuthFnRuntimeConfig,
-    'database' | 'namespace' | 'scopes' | 'observability' | 'apiKeyVerificationCache' | 'apiKeyAdmission'
-  >,
+export function verifyApiKey(
+  config: VerifyApiKeyConfig,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secret: string,
-  options?: { now?: () => Date; /** The request the event belongs to. */ requestId?: string; operationKey?: string }
-): Promise<ApiKeyVerification> {
+  options: VerifyApiKeyOptions & { policy: ApiKeyPolicy }
+): Promise<ApiKeyVerification | ApiKeyPolicyDenial>;
+export function verifyApiKey(
+  config: VerifyApiKeyConfig,
+  root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
+  secret: string,
+  options?: VerifyApiKeyOptions & { policy?: never }
+): Promise<ApiKeyVerification>;
+export async function verifyApiKey(
+  config: VerifyApiKeyConfig,
+  root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
+  secret: string,
+  options?: VerifyApiKeyOptions & { policy?: ApiKeyPolicy }
+): Promise<ApiKeyVerification | ApiKeyPolicyDenial> {
   const operationKey: unknown = options?.operationKey;
   assertOperationKey(operationKey);
+  const policy = options?.policy;
+  // One that was looked up and not found must not let every request through.
+  if (options && 'policy' in options && typeof policy !== 'function') {
+    throw new AuthFnConfigError('The policy of an API key check must be a function', { option: 'policy' });
+  }
   const checked: ApiKeyCheck = typeof secret === 'string'
-    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey)
+    ? await checkApiKeyInRootScope(config, root, hashSecret(secret), options, operationKey, policy)
     : { code: 'invalid' };
   const verification = describeVerification(config, checked);
   const reservation = verification.code === 'allowed' ? verification.reservation : undefined;
@@ -1179,6 +1229,11 @@ export async function verifyApiKey(
   assertHeld();
   return verification;
 }
+
+type VerifyApiKeyConfig = Pick<
+  AuthFnRuntimeConfig,
+  'database' | 'namespace' | 'scopes' | 'observability' | 'apiKeyVerificationCache' | 'apiKeyAdmission'
+>;
 
 const OPERATION_KEY = /^[\x21-\x7e]{1,256}$/;
 
@@ -1237,11 +1292,12 @@ async function settleApiKeyUsage<Code extends ApiKeyUsageCommitCode | ApiKeyUsag
 }
 
 async function checkApiKeyInRootScope(
-  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'apiKeyAdmission'>,
+  config: ApiKeyCheckConfig & Pick<AuthFnRuntimeConfig, 'scopes' | 'apiKeyAdmission'>,
   root: Pick<RootApiKeyPrincipal, 'keyId' | 'rootScope'>,
   secretHash: string,
   options?: { now?: () => Date; requestId?: string },
-  operationKey?: string
+  operationKey?: string,
+  policy?: ApiKeyPolicy
 ): Promise<ApiKeyCheck> {
   const rootScope: RootApiKeyScope | undefined = root.rootScope;
   const covers = (key: ApiKeyScopeColumns) => coversApiKey(rootScope, key);
@@ -1249,9 +1305,12 @@ async function checkApiKeyInRootScope(
   const { apiKeyAdmission } = config;
   // Under the key's stored hash, so that neither a step nor a client can work out the value of another key.
   const operation = operationKey === undefined ? undefined : createHmac('sha256', secretHash).update(operationKey).digest('hex');
-  const admit = apiKeyAdmission === undefined
+  const admit = apiKeyAdmission === undefined && !policy
     ? undefined
-    : (record: AuthFnApiKeyRecord, clock: () => Date) => admitApiKey(apiKeyAdmission, root, record, clock, operation);
+    : async (record: AuthFnApiKeyRecord, clock: () => Date): Promise<AdmittedApiKey | RefusedApiKeyCheck> =>
+      // First what costs nothing: the step counts the request and can hold its units.
+      (policy && await askApiKeyPolicy(config, policy, record, clock))
+        ?? (apiKeyAdmission === undefined ? { code: 'admitted', forTenant: false } : admitApiKey(apiKeyAdmission, root, record, clock, operation));
   const clock = () => options?.now?.() ?? new Date();
   const check = () => checkApiKey(config, [secretHash], options, covers, within, admit);
   if (config.apiKeyVerificationCache !== true || !rootScope) return check();
@@ -1263,6 +1322,8 @@ async function checkApiKeyInRootScope(
   const warm = known && wasJustUsed(known.lastUsedAt, options?.now?.() ?? new Date())
     ? await checkKnownApiKey(config, secretHash, known, options, covers, within).catch(() => null)
     : null;
+  // A gateway's clock throws once its time is over: no full check then.
+  if (known && !warm) clock();
   // Outside that catch: a failed admission must not lead to a second one.
   const answer = warm && await admit?.(warm.record, clock);
   const checked = !warm ? await check()
@@ -1270,10 +1331,41 @@ async function checkApiKeyInRootScope(
       : answer.code === 'admitted' ? { ...warm, reservation: answer.reservation } : answer;
   if (checked.code === 'allowed' && checked.record.lastUsedAt) {
     cache.set(entryKey, { userId: checked.record.userId ?? null, lastUsedAt: new Date(checked.record.lastUsedAt) });
-  } else if (!isAdmissionRefusal(checked.code)) {
+  } else if (!isAdmissionRefusal(checked.code) && checked.code !== 'policy_denied') {
     cache.entries.delete(entryKey);
   }
   return checked;
+}
+
+/**
+ * Asks the policy of the call about a key that may act; null when it allows the request and the key has not expired
+ * meanwhile. It gets copies. One that throws, takes too long, could not decide or gives another answer fails the check.
+ */
+async function askApiKeyPolicy(
+  config: Pick<AuthFnRuntimeConfig, 'scopes'>,
+  policy: ApiKeyPolicy,
+  record: AuthFnApiKeyRecord,
+  clock: () => Date
+): Promise<RefusedApiKeyCheck | null> {
+  const readRefusedStatus = (): RefusedApiKeyCheck | null => {
+    const status = readApiKeyStatus(record, clock());
+    return status === 'active' ? null : { code: status, record };
+  };
+  // Reading the owner can take a while.
+  const refused = readRefusedStatus();
+  if (refused) return refused;
+  const mayGoOn = await askInTime(async () => {
+    const key = describeVerifiedKey(record);
+    const { allowed, category }: { allowed: unknown; category?: unknown } = await policy({
+      code: 'allowed',
+      key: { ...key, expiresAt: key.expiresAt && new Date(key.expiresAt) },
+      scopes: readStoredScopeGrant(config.scopes, record.scopes)
+    });
+    if (typeof allowed !== 'boolean') throw new TypeError('Unknown policy answer');
+    if (!allowed && typeof category === 'string' && category.endsWith('_unavailable')) throw new Error('The policy could not decide');
+    return allowed;
+  }, 'The API key policy could not be checked');
+  return readRefusedStatus() ?? (mayGoOn ? null : { code: 'policy_denied', record });
 }
 
 /**
@@ -1440,7 +1532,7 @@ function describeVerifiedKey(record: AuthFnApiKeyRecord): VerifiedApiKey {
   };
 }
 
-function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, checked: ApiKeyCheck): ApiKeyVerification {
+function describeVerification(config: Pick<AuthFnRuntimeConfig, 'scopes'>, checked: ApiKeyCheck): ApiKeyVerification | ApiKeyPolicyDenial {
   if (checked.code === 'invalid') return { code: 'invalid' };
   const { code, record } = checked;
   const key = describeVerifiedKey(record);
@@ -1465,7 +1557,7 @@ interface AdmittedApiKey {
 }
 
 type RefusedApiKeyCheck = { record: AuthFnApiKeyRecord } & (
-  | { code: 'disabled' | 'expired' | 'revoked' | 'usage_exceeded' }
+  | { code: 'disabled' | 'expired' | 'revoked' | 'usage_exceeded' | 'policy_denied' }
   | { code: 'operation_repeated'; state: ApiKeyOperationState }
   | { code: 'rate_limited'; details?: ApiKeyRateLimitRefusal }
 );

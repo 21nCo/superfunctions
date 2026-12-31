@@ -210,8 +210,8 @@ function readNeededScopes(
 
   const owners = registry === undefined ? undefined : normalizeScopeRegistry(registry);
   for (const scope of list) {
-    const parts = typeof scope === 'string' ? splitScope(scope) : null;
-    if (!parts || !SCOPE_SEGMENT.test(parts.owner) || !SCOPE_SEGMENT.test(parts.action)) {
+    const parts = readConcreteScope(scope);
+    if (!parts) {
       throw new TypeError(`requireScopes needs concrete <owner>:<action> scopes; received ${JSON.stringify(scope)}`);
     }
     if (owners && !owners.get(parts.owner)?.has(parts.action)) {
@@ -220,6 +220,15 @@ function readNeededScopes(
   }
 
   return [...new Set(list as readonly string[])];
+}
+
+/**
+ * The parts of one `<owner>:<action>` without a wildcard, null for anything else.
+ * @internal
+ */
+export function readConcreteScope(scope: unknown): { owner: string; action: string } | null {
+  const parts = typeof scope === 'string' ? splitScope(scope) : null;
+  return parts && SCOPE_SEGMENT.test(parts.owner) && SCOPE_SEGMENT.test(parts.action) ? parts : null;
 }
 
 function isGrantableScope(owners: NormalizedRegistry, scope: string): boolean {
