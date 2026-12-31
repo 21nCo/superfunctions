@@ -74,13 +74,14 @@ const fixtures: Array<[name: string, open: () => Promise<Fixture>]> = [
     const adapter = memoryAdapter();
     return { adapter, close: () => adapter.close() };
   }],
-  ['Drizzle SQLite', async () => {
+  ...(['UTF-8', 'UTF-16le'] as const).map((encoding): [string, () => Promise<Fixture>] => [`Drizzle SQLite in ${encoding}`, async () => {
     const client = new Database(':memory:');
+    client.pragma(`encoding = '${encoding}'`);
     client.exec(ddl);
     const notes = sqliteTable(model, { id: text('id').primaryKey(), title: text('title'), size: integer('size'), __ns: text('__ns') });
     const adapter = drizzleAdapter({ db: drizzleSqlite(client, { schema: { notes } }), dialect: 'sqlite' });
     return { adapter, close: async () => { client.close(); } };
-  }],
+  }]),
   ['Drizzle D1', async () => {
     const mf = new Miniflare({
       cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'like-operators' },
@@ -343,6 +344,21 @@ it('rejects a pattern D1 would refuse, before the query runs', async () => {
   await search('ilike', '*'.repeat(50));
   await search('like', '*?[%_');
   expect(bound.mock.calls).toEqual([['*'.repeat(50)], ['[*][?][[]*?']]);
+});
+
+it('puts an escape, not a raw control character, into the JSON that replaces NUL on SQLite', async () => {
+  const client = new Database(':memory:');
+  client.exec(ddl);
+  const logQuery = vi.fn((_sql: string, _params: unknown[]) => {});
+  const notes = sqliteTable(model, { title: text('title') });
+  const adapter = drizzleAdapter({ db: drizzleSqlite(client, { schema: { notes }, logger: { logQuery } }), dialect: 'sqlite' });
+  try {
+    await adapter.findMany({ model, where: [match('like', 'a%')] });
+    // SQLite before 3.49, as in libSQL, refuses the raw character as malformed JSON.
+    expect(logQuery.mock.calls[0][0]).toContain(String.raw`'\u0000', '\u0001'), '$')`);
+  } finally {
+    client.close();
+  }
 });
 
 it('stays within the expression depth D1 allows', async () => {
