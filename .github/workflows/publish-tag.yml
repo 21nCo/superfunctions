@@ -142,8 +142,13 @@ jobs:
           npm run build --workspace @superfunctions/observability
           npm run build --workspace @superfunctions/http --workspace @superfunctions/db
 
+      # The RunFn core README test checks examples against the adapter workspaces.
+      - name: Install locked RunFn example dependencies
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@runfn/core'"
+        run: npm ci --workspace @runfn/core --workspace @runfn/ssh --workspace @runfn/e2b --workspace @runfn/instabox --include-workspace-root=false
+
       - name: Install package dependencies
-        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli' && steps.resolve.outputs.pkg_name != '@watchfn/core'"
+        if: "!inputs.channel_only && steps.resolve.outputs.pkg_name != '@iconfn/core' && steps.resolve.outputs.pkg_name != '@iconfn/cli' && steps.resolve.outputs.pkg_name != '@watchfn/core' && steps.resolve.outputs.pkg_name != '@runfn/core'"
         working-directory: ${{ steps.resolve.outputs.pkg_path }}
         run: npm install --workspaces=false --package-lock=false
 

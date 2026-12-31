@@ -89,6 +89,14 @@ test("the password reset resolver documents the reset-password purpose", () => {
   assert.match(read("plugins/email-otp.md"), /`pluginRuntime\.password\.otp\.message`[^\n]*handles? `reset-password`/);
 });
 
+test("the Worker setup names sendfn 0.1.0 or later for emailProviders and drops build from source", () => {
+  const page = read("adapters/mail/sendfn.md");
+  const section = page.split("## Cloudflare Email first, Resend as the fallback\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(section, /`emailProviders`[^\n]*`sendfn` 0\.1\.0\b[^\n]*or later/);
+  assert.doesNotMatch(page, /build from source/i);
+  assert.doesNotMatch(page, /after 0\.0\.8\b/i);
+});
+
 for (const path of changedPages) {
   test(`every ts block on ${path} parses`, () => {
     for (const code of codeBlocks(read(path))) {

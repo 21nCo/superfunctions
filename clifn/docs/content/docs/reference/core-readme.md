@@ -150,6 +150,22 @@ See the [completion guide](https://github.com/21nCo/superfunctions/blob/dev/clif
 
 Use `@clifn/core/openapi` with Commander to expose selected OpenAPI 3.1 operations as commands backed by your own API client. The [OpenAPI guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) includes a working example, argument and flag mappings, HTTP exit codes and cursor paging.
 
+## Generate commands from MCP tools
+
+Use `@clifn/core/mcp` with Commander to expose the tools of an MCP registry as commands, so one set of tool definitions serves agents and the command line. Input properties become options when their flags are available. Use `--input` to pass the whole argument object, including any property whose flag is taken. Results print through the runner. The generated command checks only the constraints it reads from the schema, skipping enums without a `type` and required names missing from `properties`, so the function that runs the tool must validate its own input.
+
+The [MCP guide](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) includes a working example, the option mappings, exit codes and image handling.
+
+Known limits in 0.15.0:
+
+- An `enum` without a `type` becomes a JSON option. Its choices are not listed in the help and not checked.
+- A name in `required` that is missing from `properties` is not reported when it is left out.
+- A malformed JSON option is refused only after the program's `preAction` hooks have run.
+- With `--input -`, a stdin stream that closes without ending, or was destroyed before the run, gives no error. The run can wait, or stop without calling the tool.
+- Values a host sets on a generated command have no single rule across hooks and repeated parses in one process. For example, a value set by a `preSubcommand` hook in a later run is ignored, and a string set by a `preAction` hook for a JSON option is parsed as if it were typed.
+- Control characters stay as they are in the error for an unknown option or subcommand, in a host's update notice and in an error thrown by a host's `onDiagnostics`. In text mode, line breaks and tabs stay as they are in the name of a missing required property that has no option of its own.
+- If the `error` method of a generated command cannot be redefined, adding the commands stops with a `TypeError`.
+
 ## Compatibility notes
 
 Existing public imports, defaults and output are preserved. New behavior is opt-in through optional settings or additional exports. The [export reference](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the supported entry points.

@@ -1,0 +1,48 @@
+{
+  "name": "secfn",
+  "version": "0.0.6",
+  "description": "SecFn: import \"secfn\" for @secfn/core, npx secfn for @secfn/cli",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "bin": {
+    "secfn": "./bin/cli.mjs"
+  },
+  "frontDoor": {
+    "cli": "@secfn/cli"
+  },
+  "files": [
+    "bin",
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check bin/cli.mjs",
+    "test": "node --test test/front-door.test.mjs"
+  },
+  "dependencies": {
+    "@secfn/core": "0.0.6"
+  },
+  "devDependencies": {
+    "@secfn/cli": "0.0.6"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "secfn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}

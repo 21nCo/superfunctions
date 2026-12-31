@@ -88,6 +88,8 @@ export type TransportOp =
   | ["d", number, number]
   /** Sets a Map entry in place, or at the end. */
   | ["M" | "J", number, TransportValue, TransportValue]
+  /** Replaces an existing Map entry in place, or moves it to the end, unless it is gone. */
+  | ["m" | "j", number, TransportValue, TransportValue]
   /** Adds a Set member in place, or at the end. */
   | ["a" | "A", number, TransportValue]
   /** Deletes a Map entry or a Set member. */
@@ -101,7 +103,7 @@ export type TransportOp =
  */
 const OP_PARTS = new Map<unknown, string>(Object.entries({
   n: "io", t: "it", p: "ikv", x: "ik", l: "il", g: "il", P: "iiv", D: "ii", S: "ill", u: "iv", d: "in",
-  M: "ivv", J: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
+  M: "ivv", J: "ivv", m: "ivv", j: "ivv", a: "iv", A: "iv", X: "iv", r: "iv", K: "iv",
 }));
 
 /** Whether a part can number a slot, so that it is an array index and never the name of another property. */
@@ -813,9 +815,10 @@ function setHref(target: URL, href: unknown): boolean {
 
 function applyToMap(target: Map<unknown, unknown>, op: TransportOp, resolve: (value: TransportValue) => unknown): void {
   const { get, set, has, delete: remove } = Map.prototype;
-  if (op[0] === "M" || op[0] === "J") {
+  if (op[0] === "M" || op[0] === "J" || op[0] === "m" || op[0] === "j") {
     const [key, value] = [resolve(op[2]), resolve(op[3])];
-    if (op[0] === "J") remove.call(target, key);
+    if ((op[0] === "m" || op[0] === "j") && !has.call(target, key)) return;
+    if (op[0] === "J" || op[0] === "j") remove.call(target, key);
     set.call(target, key, value);
   } else if (op[0] === "X") remove.call(target, resolve(op[2]));
   else if (op[0] === "K") {
@@ -988,20 +991,26 @@ function snapshot(node: object, kind: NodeKind | "empty" | undefined, scan: Mete
 
 type SnapshotCollection = Map<unknown, unknown> | Set<unknown>;
 
+export interface CollectionRemovals {
+  readonly original: ReadonlyMap<unknown, unknown> | ReadonlySet<unknown>;
+  keys?: Set<unknown>;
+  cleared: boolean;
+}
+
 function eachCollectionKey(collection: SnapshotCollection, visit: (key: unknown) => void): void {
   if (types.isMap(collection)) eachMapEntry.call(collection, (_, key) => visit(key));
   else eachSetMember.call(collection, visit);
 }
 
 /** New and reinserted keys follow the longest leading run that keeps its original relative order. */
-function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[] {
+function appended(now: SnapshotCollection, before: SnapshotCollection, removed?: CollectionRemovals): unknown[] {
   const positions = new Map<unknown, number>();
   eachCollectionKey(before, (key) => positions.set(key, positions.size));
   const moved: unknown[] = [];
   let previous = -1;
   eachCollectionKey(now, (key) => {
     const at = positions.get(key);
-    if (moved.length || at === undefined || at < previous) moved.push(key);
+    if (moved.length || at === undefined || at < previous || removed?.cleared || removed?.keys?.has(key)) moved.push(key);
     else previous = at;
   });
   return moved;
@@ -1010,7 +1019,9 @@ function appended(now: SnapshotCollection, before: SnapshotCollection): unknown[
 type EmitEdit = (build: (encode: (value: unknown) => TransportValue) => TransportOp | undefined) => void;
 
 /** Compares snapshots so that unchanged entries keep their live values and order. */
-function collectChanges(id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit): boolean {
+function collectChanges(
+  id: number, node: object, before: Snapshot, now: Snapshot, emit: EmitEdit, tracked?: CollectionRemovals,
+): boolean {
   if (before.props && now.props) {
     const base = before.props;
     const next = now.props;
@@ -1053,18 +1064,21 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
   } else if (before.entries && now.entries) {
     const base = before.entries;
     const next = now.entries;
-    const appendedKeys = appended(next, base);
+    const appendedKeys = appended(next, base, tracked);
     const moved = new Set(appendedKeys);
     eachMapEntry.call(base, (_, key) => {
       if (!next.has(key)) emit((encode) => ["X", id, encode(key)]);
     });
     eachMapEntry.call(next, (value, key) => {
-      if (!moved.has(key) && !Object.is(base.get(key), value)) emit((encode) => ["M", id, encode(key), encode(value)]);
+      if (!moved.has(key) && !Object.is(base.get(key), value)) {
+        emit((encode) => [tracked ? "m" : "M", id, encode(key), encode(value)]);
+      }
     });
     for (const key of appendedKeys) {
       const value = next.get(key);
-      if (base.has(key) && Object.is(base.get(key), value)) emit((encode) => ["K", id, encode(key)]);
-      else emit((encode) => ["J", id, encode(key), encode(value)]);
+      const existed = base.has(key);
+      if (existed && Object.is(base.get(key), value)) emit((encode) => ["K", id, encode(key)]);
+      else emit((encode) => [existed ? "j" : "J", id, encode(key), encode(value)]);
     }
   } else if (before.members && now.members) {
     const base = before.members;
@@ -1072,7 +1086,7 @@ function collectChanges(id: number, node: object, before: Snapshot, now: Snapsho
     eachSetMember.call(base, (item) => {
       if (!next.has(item)) emit((encode) => ["r", id, encode(item)]);
     });
-    for (const item of appended(next, base)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
+    for (const item of appended(next, base, tracked)) emit((encode) => [base.has(item) ? "K" : "A", id, encode(item)]);
   } else if (before.scalar && now.scalar && !Object.is(before.scalar[1], now.scalar[1])) {
     const [kind, value] = now.scalar;
     if (kind === "date") emit(() => ["d", id, value]);
@@ -1089,14 +1103,22 @@ export interface CollectedEdits {
 
 /**
  * Records what a worker received and returns a collector for the edits it makes to those objects.
+ * When tracking removals, an in-place Map edit only applies if the caller still has the entry.
  * Throws a RangeError when the snapshot, scan, staged operations or outgoing messages exceed their budget.
  */
-export function snapshotGraph(objects: object[], only?: object): () => CollectedEdits {
+export function snapshotGraph(
+  objects: object[], only?: object, removals?: WeakMap<object, CollectionRemovals>,
+): () => CollectedEdits {
   const firstNew = objects.length;
   const initialScan = createMeter("Script edit snapshot");
   initialScan.spend(8 * firstNew);
   const kinds = objects.map((node) => !only || node === only ? kindOf(node) : undefined);
-  const before = objects.map((node, id) => snapshot(node, kinds[id], initialScan));
+  const before = objects.map((node, id) => {
+    const initial = snapshot(node, kinds[id], initialScan);
+    const original = initial.entries ?? initial.members;
+    if (original) removals?.set(node, { original, cleared: false });
+    return initial;
+  });
 
   return () => {
     const live = objects.slice(0, firstNew);
@@ -1149,7 +1171,7 @@ export function snapshotGraph(objects: object[], only?: object): () => Collected
         const node = live[id];
         const now = snapshot(node, kinds[id], scan);
         if (now.length !== before[id].length) resizedArrays.add(id);
-        if (collectChanges(id, node, before[id], now, emit)) incompleteResizes.add(id);
+        if (collectChanges(id, node, before[id], now, emit, removals?.get(node))) incompleteResizes.add(id);
       }
     }
 

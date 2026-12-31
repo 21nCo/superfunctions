@@ -2493,15 +2493,22 @@ describe("local review round 18: carriers, start tags and nested collections", (
       const before = position === "after a safe attribute" ? ` ${safe}` : "";
       const tag = `<${element}${before} ${attribute}${position === "before a safe attribute" ? ` ${safe}` : ""}`;
       const input = `${content === "self-closing" ? `${tag}/>` : `${tag}>${content === "x" ? "x" : ""}</${element}>`} tail`;
+      const maskAttributes = credential.has(element) && (content === "empty" || content === "self-closing");
       for (const [, run] of carriers) {
         const out = run(input);
-        if (name === "safe") {
+        if (name === "safe" && maskAttributes) {
+          expect(out).toBe(input.replace(V, REDACTED).replace("keep1", REDACTED));
+        } else if (name === "safe") {
           // No credential attribute: the start tag and close tag stay, and only a credential element's content is masked.
           expect(out).toBe(credential.has(element) && content === "x" ? input.replace(">x<", `>${REDACTED}<`) : input);
         } else {
           expect(out).not.toContain("attr-value");
-          // What precedes the credential attribute (the element name, a safe attribute) stays as written.
-          expect(out.startsWith(`<${element}${before} ${name}=`)).toBe(true);
+          if (maskAttributes && before) {
+            expect(out.startsWith(`<${element}${before.replace("keep1", REDACTED)} ${name}=`)).toBe(true);
+          } else {
+            // What precedes the credential attribute (the element name, a safe attribute) stays as written.
+            expect(out.startsWith(`<${element}${before} ${name}=`)).toBe(true);
+          }
           if (content === "x") expect(out).not.toContain(">x<");
         }
         expect(run(out)).toBe(out);

@@ -27,6 +27,7 @@ jobs:
           - datafn-postgres
           - db-postgres
           - devfn-readiness-repeat
+          - docs-package-coverage
           - filefn-processing-container
           - iconfn-node20
           - mailfn-release
@@ -35,6 +36,7 @@ jobs:
           - reviewfn-release
           - searchfn-client-tests
           - searchfn-postgres
+          - secfn-keychain
           - storage-r2-minio
           - swift
           - uifn-browser

@@ -27,9 +27,7 @@ The DB adapter provides audit durability: `AuditService.write()` persists the ev
 > Run a SecFn server, store a secret and read it back with the runtime client.
 
 
-SecFn has three packages. `@secfn/server` stores encrypted secrets and serves the admin and runtime routes. `@secfn/runtime` reads secrets from a trusted process with a service token. `@secfn/core` holds the encryption, scanner and shared types; the server installs it for you.
-
-Use the scoped names: the unscoped `secfn` package on npm is an early release from before the current design.
+`@secfn/server` stores encrypted secrets and serves the admin and runtime routes. `@secfn/runtime` reads secrets from a trusted process with a service token. From version 0.0.6, `secfn` exports the same encryption, scanner and shared types as `@secfn/core`. Run `npx secfn --help` for the CLI.
 
 ## Install
 
@@ -123,7 +121,9 @@ For encryption without a server, `@secfn/core` exports `buildSecretAad`, `encryp
 
 SecFn stores application secrets encrypted in your own database and hands them to trusted processes. `@secfn/server` serves the admin and runtime routes and handles RBAC, service tokens, rate limiting and audit events. `@secfn/runtime` reads secrets with a service token. `@secfn/core` has the encryption and the secret scanner.
 
-**Status:** early. `@secfn/server` is 0.0.4, `@secfn/core` 0.0.5 and `@secfn/runtime` 0.0.2 on npm. Expect breaking changes between releases. Use the scoped names: the unscoped `secfn` 0.0.2 on npm and `secfn` 0.0.1 on PyPI are early releases from before the current design and don't have this API. There is no current Python client. `@secfn/keys` is not published yet.
+From version 0.0.6, use `npx secfn --help` to explore the CLI or `npm install secfn` to use the core API from `secfn`.
+
+SecFn is in early development. Expect breaking changes between releases. There is no current Python client. `@secfn/keys` is not published yet.
 
 Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md), then the [server](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md), [scope](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/scope-and-permissions.md) and [runtime](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/runtime.md) guides. Apply [schema and migrations](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md) before you use a real database.
 
@@ -234,6 +234,7 @@ Production storage, admin routes, runtime routes, RBAC services, rate limiting, 
 | `@secfn/server` | Adapter-backed vault, router, access, rate limiting, audit, and scanner. Also exports `./audit`. |
 | `@secfn/runtime` | Read-only secret and set client for trusted processes. |
 | `@secfn/keys` (not published yet) | WebCrypto-only ES256 signing key ring: compact JWS sign and verify, JWKS export, and staged `active`, `verify-only` and `retired` key rotation. Runs on Node and Cloudflare Workers. |
+| `@secfn/keychain` (not published yet) | Small key store for Node programs on the macOS Keychain, the Windows Credential Manager and the Linux Secret Service. Also exports `./testing`. |
 
 The server uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing. It does not publish a framework-specific adapter: pass requests to `router.handle(request)` from your framework.
 

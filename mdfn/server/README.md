@@ -11,7 +11,15 @@ validate both Markdown and the complete sidecar and run atomically. Update,
 restore, and editorial writes support idempotency through the `Idempotency-Key`
 header or request body; document creation does not. Delete atomically removes the
 document, revisions, receipts, and collaboration updates. Ephemeral mode must
-be selected explicitly and is intended only for memory-backed tests.
+be selected explicitly and is intended only for memory-backed tests. Custom
+ephemeral adapters require exact string equality or transactional support.
+
+A save checks the expected version and the document generation. On MySQL and
+other batch adapters without `RETURNING`, exactly one affected row confirms the
+update. Use a host adapter from `@superfunctions/db` 0.6.2 or a compatible
+newer release on MySQL. In a transaction, MdFn reads back the locked row and compares the
+generation exactly before writing the revision or idempotency receipt. If two
+saves target the same version, the losing request gets `409 MDFN_VERSION_CONFLICT`.
 
 The router exposes document and version CRUD, version restore, sidecar and
 audit reads, comment/reply/resolve, suggestion/decision, review transitions,

@@ -49,6 +49,10 @@ const POPUP = Object.freeze({
 const STICKY_HEADER = Object.freeze({
   Table: { header: 'header', property: '--uifn-table-header-rendered-size' },
 });
+// Scroll viewports: the part that scrolls and the custom scrollbars that stand for it.
+const SCROLL_VIEWPORT = Object.freeze({
+  ScrollArea: { viewport: 'viewport', scrollbar: 'scrollbar' },
+});
 const MENU_PRIMITIVES = new Set(['ContextMenu', 'Menu']);
 
 const binding = (installer, ready) => ({ installer, ready });
@@ -76,7 +80,23 @@ export function adapterDomBindingSpecs(primitive) {
     specs.push({ ...described('rangeGestureDomBinding', 'createUIFnRangeGestureAdapterBinding', RANGE_GESTURE[primitive.name]), driver: `uifn${primitive.name}GestureDriver` });
   }
   if (STICKY_HEADER[primitive.name]) specs.push(described('stickyHeaderDomBinding', 'createUIFnStickyHeaderAdapterBinding', STICKY_HEADER[primitive.name]));
+  if (SCROLL_VIEWPORT[primitive.name]) specs.push(described('scrollViewportDomBinding', 'createUIFnScrollViewportAdapterBinding', SCROLL_VIEWPORT[primitive.name]));
   return specs;
+}
+
+/** The primitives whose items take their own `onSelect`, which the adapters add to the menu's select event. */
+const ITEM_SELECT_PRIMITIVES = new Set(['ContextMenu', 'Menu', 'Menubar']);
+
+/** Whether a part is an item that takes `onSelect`; without a part, whether the primitive has such items. */
+export function hasItemSelect(primitive, part) {
+  return ITEM_SELECT_PRIMITIVES.has(primitive.name) && (part === undefined || part.id === 'item');
+}
+
+/** The core import and definition field for the items' `onSelect` handlers, or empty strings for none. */
+export function itemSelectSource(primitive) {
+  return hasItemSelect(primitive)
+    ? { coreImport: 'createMenuItemSelectHandlers, ', field: '\n  itemSelect: createMenuItemSelectHandlers,' }
+    : { coreImport: '', field: '' };
 }
 
 /** Installer kinds for a catalog primitive, in installation order. */

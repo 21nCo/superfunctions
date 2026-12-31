@@ -111,7 +111,7 @@ Behind a reverse proxy (Cloudflare, ALB), set `Trust-Forwarded-Headers` and ensu
 
 ## See also
 
-- [Quickstart › Hono](../quickstart/hono) — minimal version.
-- [Examples › Production](../examples/production) — full repo.
+- [Quickstart › Hono](https://filefn.com/docs/quickstart/hono) — minimal version.
+- [Examples › Production](https://filefn.com/docs/examples/production) — full repo.
 
-Generate/import the Drizzle table definitions in `./schema` and pass the namespace-imported table registry to `drizzle(..., { schema })`. SQL migrations alone are insufficient: the adapter also requires this runtime table registry. See [schema setup](/docs/adapters/db#schema-and-migrations); include every library sharing the adapter and use the same dialect and namespace.
+Generate/import the Drizzle table definitions in `./schema` and pass the namespace-imported table registry to `drizzle(..., { schema })`. SQL migrations alone are insufficient: the adapter also requires this runtime table registry. See [schema setup](https://filefn.com/docs/adapters/db#schema-and-migrations); include every library sharing the adapter and use the same dialect and namespace.
