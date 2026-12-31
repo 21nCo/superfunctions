@@ -119,10 +119,35 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     assert.equal(first?.title, "Database and migrations");
   });
 
+  await t.test("parenthesized prose still narrows the search", async () => {
+    for (const [query, title] of [
+      ["database (postgres)", "Database and migrations"],
+      ["AuthFn (OAuth)", "AuthFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+
+  await t.test("AuthFn ranks its own page before pages that use its name in code", async () => {
+    const [first] = await runtime.query({ query: "AuthFn", limit: 10 });
+    assert.equal(first?.path, "/docs/functions/authfn");
+  });
+
+  await t.test("every product name ranks its own primer first", async () => {
+    const primers = artifact.documents.filter(({ path }) => /^\/docs\/functions\/[^/]+$/.test(path));
+    for (const { title, path } of primers) {
+      const [first] = await runtime.query({ query: title, limit: 10 });
+      assert.equal(first?.path, path, title);
+    }
+    const [consolePage] = await runtime.query({ query: "Super Console", limit: 10 });
+    assert.equal(consolePage?.path, "/docs/super-console");
+  });
+
   await t.test("pasted call arguments are optional search terms", async () => {
     const names = await runtime.query({ query: "createServer()", limit: 10 });
     assert.ok(names.some(({ title }) => title === "FileFn"));
-    for (const query of ["createServer(options)", 'createServer(getOptions("x)"))']) {
+    for (const query of ["createServer(options)", "createServer (options)", 'createServer(getOptions("x)"))']) {
       const hits = await runtime.query({ query, limit: 10 });
       assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
     }

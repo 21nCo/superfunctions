@@ -23,7 +23,8 @@ function splitQuery(query: string, idsByIdentifier: Map<string, Set<string>>) {
     const end = index + name.length;
     const identifier = name.toLowerCase();
     const known = idsByIdentifier.has(identifier);
-    const callStart = known ? query.length - query.slice(end).trimStart().length : end;
+    const allowsCallSpace = known && /[_.]|^[a-z][a-z0-9]*[A-Z]/.test(name);
+    const callStart = allowsCallSpace ? query.length - query.slice(end).trimStart().length : end;
     const callEnd = endOfCall(query, callStart);
     const keepWhole = known && (callEnd !== undefined || /[_.]|[a-z][A-Z]/.test(name));
     if (!keepWhole && callEnd === undefined) continue;
@@ -104,18 +105,17 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
         }
         // Promote a bare name or explicit identifier, while retaining prose relevance for phrases.
         const preciseTerms = terms.length === 1 ? terms : [...identifiers];
-        const bareName = terms.length === 1 && !identifiers.size ? terms[0] : undefined;
-        const promoteTitles = bareName !== undefined && Array.from(idsByIdentifier.get(bareName) ?? [])
-          .some((id) => inScope(id) && documents.get(id)!.tags.includes(bareName));
+        const singleTerm = terms.length === 1 ? terms[0] : undefined;
         let scores = intersectMatches(indexed).map(([id, score]) => {
           const { tags, title } = documents.get(id)!;
           const exactNames = preciseTerms.filter((term) => identifiers.has(term)
             ? idsByIdentifier.get(term)?.has(id)
-            : tags.includes(term) || (promoteTitles && pipeline.run("title", title).some(({ value }) => value === term))).length;
+            : tags.includes(term)).length;
+          const titleMatch = singleTerm !== undefined && pipeline.run("title", title).some(({ value }) => value === singleTerm);
           const lexical = ranked.get(id);
           // Keep the lexical order within each tier of exact name matches.
           const relevance = lexical ?? score;
-          return [id, exactNames + (Number(lexical !== undefined) + relevance / (1 + relevance)) / 2] as const;
+          return [id, exactNames + Number(titleMatch) + (Number(lexical !== undefined) + relevance / (1 + relevance)) / 2] as const;
         });
 
         if (!scores.length) {
