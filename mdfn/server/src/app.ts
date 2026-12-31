@@ -9,14 +9,23 @@ export function mdfn(config: MdfnConfig = {}) {
     config,
     getSchema,
     createServer(options: MdfnServerOptions) {
-      // Inherit from options instead of copying them: a class instance keeps its methods on the prototype.
-      const runtime: MdfnServerConfig = Object.create(options, {
-        extensions: { value: config.extensions },
-        markdown: { value: config.markdown },
-        authorize: { value: (...args: Parameters<MdfnServerOptions["authorize"]>) => options.authorize(...args) },
-        resolvePrincipal: { value: options.resolvePrincipal?.bind(options) },
+      const server = createMdfnServer({
+        extensions: config.extensions,
+        markdown: config.markdown,
+        database: options.database,
+        authorize: (...args) => options.authorize(...args),
+        resolvePrincipal: options.resolvePrincipal?.bind(options),
+        basePath: options.basePath,
+        createId: options.createId,
+        createCollaborationGeneration: options.createCollaborationGeneration,
+        now: options.now,
+        maxCollaborationUpdateBytes: options.maxCollaborationUpdateBytes,
+        maxCollaborationBatchBytes: options.maxCollaborationBatchBytes,
+        maxCollaborationBatchUpdates: options.maxCollaborationBatchUpdates,
+        maxRequestBodyBytes: options.maxRequestBodyBytes,
+        maxTitleBytes: options.maxTitleBytes,
+        durability: options.durability,
       });
-      const server = createMdfnServer(runtime);
       return Object.assign(server, { getSchema });
     },
   };

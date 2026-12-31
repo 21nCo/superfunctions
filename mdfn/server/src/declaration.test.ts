@@ -71,7 +71,9 @@ it("creates, updates, restores and serves the same document through both setups"
 it("checks transaction support only at startup and preserves the legacy error", () => {
   const app = mdfn();
   expect(app.getSchema()).toEqual(getSchema());
-  const runtime = { database: memoryAdapter(), authorize: () => true };
+  const database = memoryAdapter();
+  database.capabilities.transactions = { ...database.capabilities.transactions, supported: false };
+  const runtime = { database, authorize: () => true };
   for (const start of [createMdfnServer, app.createServer]) {
     expect(() => start(runtime)).toThrow(expect.objectContaining({
       code: "MDFN_TRANSACTIONAL_DATABASE_REQUIRED",

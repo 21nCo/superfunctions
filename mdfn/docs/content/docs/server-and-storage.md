@@ -118,6 +118,6 @@ npx superfunctions generate-schema --config superfunctions.config.mjs --library 
 
 The command writes `superfunctions/mdfn-schema.ts` with the four MdFn table definitions. Use it in your host's migration setup.
 
-The generated Drizzle and Prisma schemas have no `onDelete: cascade`, so an app that deletes documents with its own SQL instead of MdFn's delete must first remove their rows from the collaboration update, receipt and version tables.
+The generated Drizzle schema has no `onDelete: cascade`. If your app deletes documents directly with SQL, first remove their rows from the collaboration update, receipt and version tables.
 
 Persist Markdown and the complete sidecar together. Writes validate them atomically. `listVersions` returns summaries and a continuation cursor; `getVersion` fetches full historical content, and `restoreVersion` requires the current expected version. Collaboration update storage is a separate protocol covered in [collaboration](/docs/collaboration).
