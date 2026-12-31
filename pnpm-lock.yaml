@@ -2642,6 +2642,9 @@ importers:
       '@superfunctions/db':
         specifier: 0.3.4
         version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.7)
+      '@superfunctions/middleware':
+        specifier: 0.4.2
+        version: link:../../packages/middleware
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
