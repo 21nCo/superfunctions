@@ -618,6 +618,24 @@ describe("Authorization echoes (SEC-75)", () => {
     },
   );
 
+  it.each([
+    ["header line", String.raw`Authorization: Basic \u0074est-cred-1`],
+    ["header line of its own", String.raw`Authorization: \u0074est-cred-1`],
+    ["fold", String.raw`Authorization: Bearer` + "\n " + String.raw`\u0074est-cred-1`],
+    ["cookie fold", "Cookie: a=b;\n sid=" + String.raw`\u0074est-cred-1`],
+  ])("remembers the decoded spelling of a credential written like the marker on a %s", (_name, line) => {
+    const replacement = String.raw`\u0074est-cred-1`;
+    const context = createRedactionContext({ marker: replacement });
+    context.clean(line);
+    expect(context.clean(`echo ${credential}`)).toBe(`echo ${replacement}`);
+  });
+
+  it("reads the next line of an escaped typed fold when the marker is a scheme and a blank", () => {
+    const context = createRedactionContext({ marker: "Digest " });
+    context.clean(JSON.stringify(`Authorization: string\n Digest \n ${credential}`));
+    expect(context.clean(`echo ${credential}`)).toBe("echo Digest ");
+  });
+
   it.each([`${credential} = rejected`, `'${credential}': rejected`])("preserves the credential on a declaration-shaped authorization fold %s", (folded) => {
     const line = JSON.stringify(`Authorization: string\n ${folded}`);
     hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`);

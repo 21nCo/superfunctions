@@ -1020,7 +1020,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   const learnCookies = (from: number, to: number, first: boolean) => {
     for (const { name, span, folded } of cookieValues(input, from, to, first, work, isBreak)) {
       const value = input.slice(span[0], span[1]);
-      if (folded && span[1] - span[0] === marker.length && markerEndAt(span[0], span[1]) === span[1]) continue;
+      if (folded && isMarker(span[0], span[1])) continue;
       if ((folded && !LITERALS.has(value)) || isCredentialCookie(name, value, fields)) add(span[0], span[1], true, false, false, true);
     }
   };
@@ -1225,6 +1225,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     while (view.origin[end] < sourceEnd) end += 1;
     return view.origin[end] === sourceEnd ? end : -1;
   };
+  /** Whether input[from, to) is the marker and reads the same decoded: one written with an escape may also spell a credential. */
+  const isMarker = (from: number, to: number): boolean => to - from === marker.length && markerEndAt(from, to) === to && input.startsWith(marker, from);
   /** A marker, or a delimited placeholder that precedes another word. */
   const replacementEnd = (from: number, to: number, allowPlaceholder: boolean): number => {
     const endsWord = (end: number) => end === to || headerBlank(input[end]);
@@ -1272,7 +1274,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let to = content;
     while (to < input.length && !isBreak(to)) to += 1;
     work.step(to - content + 1);
-    if (markerEndAt(content, to) === to && !(typed && isSchemeName(written.slice(content, to)))) return;
+    if (!typed && isMarker(content, to)) return;
     AUTH_SCHEME.lastIndex = content;
     const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : content;
     // The credential after a scheme (`Bearer "…"`), also one the engine does not know, may be quoted.
@@ -1344,9 +1346,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (to < lineTo && isBreak(to) && typeAlone(valueStart, to)) {
       const content = continuation(to);
       if (content >= 0) {
-        if (!declares(content)) learnFold(to, content, quotes, true);
-        // The first word there may itself be the credential, also when it reads as a declaration or spells a scheme.
-        learnContinuation(to, quotes, content);
+        const declared = declares(content);
+        if (!declared) learnFold(to, content, quotes, true);
+        // The first word there may itself be the credential, also when it spells a scheme or, after a one-word type,
+        // reads as a declaration.
+        if (!declared || wordAlone(valueStart, to)) learnContinuation(to, quotes, content);
       }
       return;
     }
@@ -1420,7 +1424,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         }
       }
       start = skipBlanks(replacement);
-      if (start === to) return false;
+      if (start === to) {
+        if (!isMarker(valueStart, replacement)) learnToken(valueStart, replacement, quotes, true, "");
+        return false;
+      }
       const word = wordEnd(start);
       const next = skipBlanks(word);
       const first = written.slice(start, word);
@@ -1458,6 +1465,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (start !== valueStart) {
       const skipped = replacementEnd(start, to, false);
       if (skipped >= 0) {
+        if (!isMarker(start, skipped)) learnToken(start, skipped, quotes, false, scheme);
         start = skipBlanks(skipped);
         afterReplacement = true;
       }
