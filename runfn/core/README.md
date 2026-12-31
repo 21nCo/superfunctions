@@ -11,20 +11,49 @@ npm install @runfn/core
 ## Quick start
 
 <!-- region:usage -->
-Install the [SSH adapter](../ssh/README.md) with `npm install @runfn/ssh`. You need a reachable Linux host, a dedicated SSH login and its matching local SSH identity, and an independently verified host fingerprint.
+Install the [SSH adapter](../ssh/README.md) with `npm install @runfn/ssh`. Use Node.js 20.19 or later and a reachable Linux host with a dedicated SSH login.
 
+Set `RUNFN_SSH_HOST` to the hostname or IP address, `RUNFN_SSH_PORT` to the port if it differs from 22, `RUNFN_SSH_USER` to your login, and `RUNFN_SSH_IDENTITY` to the absolute path of the local SSH private key. Keep that file private. Set `RUNFN_SSH_HOST_FINGERPRINT` to the independently verified `SHA256:…` fingerprint. On the server's trusted console, run `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub` for its Ed25519 host key, or ask the server administrator for the fingerprint of the host key it uses.
+
+Save this as `ssh-config.mjs` and reuse it in each example.
+
+<!-- example:ssh-config.mjs -->
+```js
+/** @param {string} name */
+function required(name) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Set ${name}.`);
+  return value;
+}
+
+export function sshConfig() {
+  const port = Number(process.env.RUNFN_SSH_PORT?.trim() || "22");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("Set RUNFN_SSH_PORT to a port from 1 to 65535.");
+  }
+  const hostKey = required("RUNFN_SSH_HOST_FINGERPRINT");
+  if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey)) {
+    throw new Error("Set RUNFN_SSH_HOST_FINGERPRINT to a verified SHA-256 fingerprint.");
+  }
+  return {
+    host: required("RUNFN_SSH_HOST"),
+    port,
+    user: required("RUNFN_SSH_USER"),
+    hostKey,
+    identity: { file: required("RUNFN_SSH_IDENTITY") },
+  };
+}
+```
+
+Save this as `quick-start.mjs` next to `ssh-config.mjs` and run `node quick-start.mjs`.
+
+<!-- example:quick-start.mjs -->
 ```js
 import { runfn } from "@runfn/core";
 import { ssh } from "@runfn/ssh";
+import { sshConfig } from "./ssh-config.mjs";
 
-const adapter = await ssh({
-  host: process.env.RUNFN_SSH_HOST,
-  user: process.env.RUNFN_SSH_USER,
-  hostKey: process.env.RUNFN_SSH_HOST_FINGERPRINT,
-  identity: { file: process.env.RUNFN_SSH_IDENTITY },
-  mode: "folder",
-  isolation: "none",
-});
+const adapter = await ssh({ ...sshConfig(), mode: "folder", isolation: "none" });
 try {
   const run = runfn({ providers: [adapter] });
   const output = await run.machines.use({
@@ -60,6 +89,67 @@ A create reply arriving after you stop its allocation by ID can still return a h
 Pass an argument array to run a command directly. The adapter may support a string for a shell command. Each call has a timeout and can receive an abort signal. `RunFnError.code` is stable across adapters. `RESULT_UNKNOWN` means the command may have run. `STOP_FAILED` means the provider did not confirm cleanup. Inspect the machine and its deadline before issuing anything again.
 
 `machine.files.write` and `machine.files.read` transfer bytes using workspace-relative paths. `copyIn` and `copyOut` transfer an entire directory on adapters that support archives. Paths must stay in the workspace and archives must contain ordinary files and directories. `copyOut` refuses a local target that already exists. If another program creates an empty folder at the target at the last moment, the copy can replace that folder on Unix. On Windows, the copy fails and leaves the folder in place. It never replaces a file or a folder with content.
+
+After `HOST_KEY_MISMATCH`, verify the current host fingerprint on the server's trusted console or with its administrator before changing the pin. After `AUTH_FAILED`, check `RUNFN_SSH_USER` and confirm that the server authorizes the public key for `RUNFN_SSH_IDENTITY`.
+
+Save this as `files.mjs` next to `ssh-config.mjs` and run `node files.mjs`. It creates a fresh local directory and prints where the downloaded copies landed.
+
+<!-- example:files.mjs -->
+```js
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { runfn } from "@runfn/core";
+import { ssh } from "@runfn/ssh";
+import { sshConfig } from "./ssh-config.mjs";
+
+const local = await mkdtemp(join(tmpdir(), "runfn-files-"));
+const source = join(local, "source");
+await mkdir(source);
+await writeFile(join(source, "note.txt"), "Hello from RunFn\n");
+
+const adapter = await ssh({ ...sshConfig(), mode: "folder", isolation: "none" });
+try {
+  const run = runfn({ providers: [adapter] });
+  await run.machines.use({ provider: "ssh", maxLifeMs: 120_000, leaseMs: 60_000 }, async (machine) => {
+    await machine.files.write("note.txt", await readFile(join(source, "note.txt")));
+    const bytes = await machine.files.read("note.txt");
+    await pipeline(bytes, createWriteStream(join(local, "note-back.txt")));
+
+    await machine.files.copyIn(source, "remote-folder"); // local source, remote target
+    await machine.files.copyOut("remote-folder", join(local, "folder-back")); // remote source, new local target
+  });
+  console.log(local);
+} finally {
+  await adapter.close();
+}
+```
+
+To stop a command while it is running, pass an `AbortController` signal to `exec` and call `abort()`. On the server, check that RunFn's command PATH includes Node.js with `env PATH=/usr/local/bin:/usr/bin:/bin node --version`. Save this as `stop-command.mjs` next to `ssh-config.mjs` and run `node stop-command.mjs`. The program waits for the command to produce output before aborting it and prints `aborted`.
+
+<!-- example:stop-command.mjs -->
+```js
+import { runfn } from "@runfn/core";
+import { ssh } from "@runfn/ssh";
+import { sshConfig } from "./ssh-config.mjs";
+
+const adapter = await ssh({ ...sshConfig(), mode: "folder", isolation: "none" });
+try {
+  const run = runfn({ providers: [adapter] });
+  await run.machines.use({ provider: "ssh", maxLifeMs: 120_000, leaseMs: 60_000 }, async (machine) => {
+    const controller = new AbortController();
+    const result = await machine.exec(
+      ["node", "-e", "console.log('started'); setTimeout(() => {}, 60_000)"],
+      { timeoutMs: 15_000, signal: controller.signal, onStdout: () => controller.abort() },
+    );
+    console.log(result.reason);
+  });
+} finally {
+  await adapter.close();
+}
+```
 <!-- endregion:operations -->
 
 ## Adapter capabilities
