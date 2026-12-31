@@ -228,7 +228,6 @@
   { "slug": "runfn-e2b", "path": "runfn/e2b", "name": "@runfn/e2b" },
   { "slug": "runfn-instabox", "path": "runfn/instabox", "name": "@runfn/instabox" },
   { "slug": "runfn-ssh", "path": "runfn/ssh", "name": "@runfn/ssh" },
-  { "slug": "runfn", "path": "runfn/bare", "name": "runfn", "kind": "bare", "core": "runfn-core" },
   { "slug": "watchfn-browser", "path": "watchfn/agents/browser", "name": "@watchfn/browser" },
   { "slug": "watchfn-core", "path": "watchfn/typescript", "name": "@watchfn/core" },
   { "slug": "watchfn", "path": "watchfn/bare", "name": "watchfn", "kind": "bare", "core": "watchfn-core" }
