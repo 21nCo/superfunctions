@@ -13,7 +13,21 @@ npm install @runfn/core
 <!-- region:usage -->
 Install the [SSH adapter](../ssh/README.md) with `npm install @runfn/ssh`. Use Node.js 20.19 or later and a reachable Linux host with a dedicated SSH login.
 
-Set `RUNFN_SSH_HOST` to the hostname or IP address, `RUNFN_SSH_PORT` to the port if it differs from 22, `RUNFN_SSH_USER` to your login, and `RUNFN_SSH_IDENTITY` to the absolute path of the local SSH private key. Keep that file private. Set `RUNFN_SSH_HOST_FINGERPRINT` to the independently verified `SHA256:…` fingerprint. On the server's trusted console, run `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub` for its Ed25519 host key, or ask the server administrator for the fingerprint of the host key it uses.
+On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
+
+If the configured host key file is already public, fingerprint it directly. If a private host key has no matching `.pub` file, derive and fingerprint its public key on the trusted console with `sudo ssh-keygen -y -f /path/to/active_host_key | ssh-keygen -l -E sha256 -f -`.
+
+Save your connection settings in `runfn-ssh.env` next to the example scripts, replacing the sample values. The port defaults to 22 if omitted.
+
+```dotenv
+RUNFN_SSH_HOST=server.example.com
+RUNFN_SSH_PORT=2222
+RUNFN_SSH_USER=runner
+RUNFN_SSH_IDENTITY="/home/alex/.ssh/runfn_ed25519"
+RUNFN_SSH_HOST_FINGERPRINT=SHA256:replace-with-verified-fingerprint
+```
+
+Use the full path to your local private key. Keep the quotes around the path because Node treats an unquoted `#` as a comment. Node does not expand `~` or `$HOME` in this file. Keep the private key in its own file. Values already set in the terminal win over the file. Keep `runfn-ssh.env` out of version control because it names your server and login.
 
 Save this as `ssh-config.mjs` and reuse it in each example.
 
@@ -45,7 +59,7 @@ export function sshConfig() {
 }
 ```
 
-Save this as `quick-start.mjs` next to `ssh-config.mjs` and run `node quick-start.mjs`.
+Save this as `quick-start.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env quick-start.mjs`.
 
 <!-- example:quick-start.mjs -->
 ```js
@@ -62,7 +76,8 @@ try {
     leaseMs: 60_000,
   }, async (machine) => {
     const result = await machine.exec(["printf", "%s", "Hello from RunFn"], { timeoutMs: 5_000 });
-    if (result.reason !== "exited" || result.exitCode !== 0) throw new Error("The command did not complete successfully.");
+    if (result.reason !== "exited" || result.exitCode !== 0)
+      throw new Error(`Command ${result.reason} (exit code ${result.exitCode ?? "unavailable"}). stderr: ${result.stderr || "(empty)"}`);
     return result.stdout;
   });
   console.log(output);
@@ -92,7 +107,13 @@ Pass an argument array to run a command directly. The adapter may support a stri
 
 After `HOST_KEY_MISMATCH`, verify the current host fingerprint on the server's trusted console or with its administrator before changing the pin. After `AUTH_FAILED`, check `RUNFN_SSH_USER` and confirm that the server authorizes the public key for `RUNFN_SSH_IDENTITY`.
 
-Save this as `files.mjs` next to `ssh-config.mjs` and run `node files.mjs`. It creates a fresh local directory and prints where the downloaded copies landed.
+If SSH refused the connection or did not answer in time, check the host and port in `runfn-ssh.env` (or their terminal overrides) and verify that SSH is running there.
+
+If `systemctl --user show default.target --property=LoadState --value` fails to print `loaded` as the dedicated login, ask the administrator to run `sudo systemctl start "user@$(id -u runner).service"` on the server, replacing `runner` with your SSH login. Rerun the check as the dedicated login and look for `loaded`.
+
+RunFn requires lingering, which keeps the user manager available after a restart. As the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
+
+Save this as `files.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env files.mjs`. It creates a fresh local directory and prints where the downloaded copies landed.
 
 <!-- example:files.mjs -->
 ```js
@@ -127,7 +148,7 @@ try {
 }
 ```
 
-To stop a command while it is running, pass an `AbortController` signal to `exec` and call `abort()`. On the server, check that RunFn's command PATH includes Node.js with `env PATH=/usr/local/bin:/usr/bin:/bin node --version`. Save this as `stop-command.mjs` next to `ssh-config.mjs` and run `node stop-command.mjs`. The program waits for the command to produce output before aborting it and prints `aborted`.
+To stop a command while it is running, pass an `AbortController` signal to `exec` and call `abort()`. On the server, check that RunFn's command PATH includes Node.js with `env PATH=/usr/local/bin:/usr/bin:/bin node --version`. Save this as `stop-command.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env stop-command.mjs`. The program waits for the command to produce output before aborting it and prints `aborted`.
 
 <!-- example:stop-command.mjs -->
 ```js

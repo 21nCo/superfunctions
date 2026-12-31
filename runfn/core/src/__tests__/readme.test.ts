@@ -1,5 +1,7 @@
-import { readFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
@@ -20,14 +22,18 @@ async function readExamples(name: string) {
     examples.set(filename, source);
   }
   expect(examples.size, `${name}/README.md examples`).toBeGreaterThan(0);
-  return examples;
+  return { readme, examples };
 }
 
 it("type-checks the Node examples in all five READMEs", async () => {
   const sources = new Map<string, string>();
   for (const name of packages) {
-    for (const [file, source] of await readExamples(name)) {
+    const { readme, examples } = await readExamples(name);
+    for (const [file, source] of examples) {
       sources.set(fileURLToPath(new URL(`${name}/${file}`, root)), source);
+      if (examples.has("ssh-config.mjs") && file !== "ssh-config.mjs" && file !== "app/server.mjs") {
+        expect(readme).toContain(`\`node --env-file=runfn-ssh.env ${file}\``);
+      }
     }
   }
   // Use the workspace entry points so the examples can be checked before building the adapters.
@@ -61,8 +67,8 @@ it("type-checks the Node examples in all five READMEs", async () => {
   expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, host)).toBe("");
 }, 20_000);
 
-it("runs the README quick start and stops its machine", async () => {
-  const examples = await readExamples("core");
+it("runs the README quick start with the settings file and stops its machine", async () => {
+  const { readme, examples } = await readExamples("core");
   const config = examples.get("ssh-config.mjs")!.replace(/^export /m, "");
   const quickStart = examples.get("quick-start.mjs")!.replace(/^import .*;\n/gm, "");
 
@@ -83,20 +89,30 @@ it("runs the README quick start and stops its machine", async () => {
   const log = vi.fn();
   const execute = new Function("runfn", "ssh", "process", "console",
     "return (async () => {\n" + config + quickStart + "\n})();");
-  const env = {
-    RUNFN_SSH_HOST: "example.test",
-    RUNFN_SSH_PORT: "4337",
-    RUNFN_SSH_USER: "test-user",
-    RUNFN_SSH_HOST_FINGERPRINT: "SHA256:" + "A".repeat(43),
-    RUNFN_SSH_IDENTITY: "/example/identity",
-  };
+  const settings = readme.match(/^```dotenv\n([\s\S]*?)^```$/m)?.[1];
+  const hostKey = "SHA256:" + "A".repeat(43);
+  const identityPath = "/home/alex/.ssh/team#1/runfn_ed25519";
+  expect(settings).toContain("SHA256:replace-with-verified-fingerprint");
+  const cwd = await mkdtemp(join(tmpdir(), "runfn-readme-"));
+  let env: Record<string, string>;
+  try {
+    await writeFile(join(cwd, "runfn-ssh.env"), settings!
+      .replace("SHA256:replace-with-verified-fingerprint", hostKey)
+      .replace("/home/alex/.ssh/runfn_ed25519", identityPath));
+    await writeFile(join(cwd, "quick-start.mjs"), "console.log(JSON.stringify(process.env));");
+    env = JSON.parse(execFileSync(process.execPath, ["--env-file=runfn-ssh.env", "quick-start.mjs"], {
+      cwd, env: { RUNFN_SSH_USER: "test-user" }, encoding: "utf8", timeout: 5_000,
+    }));
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
   await execute(runfn, ssh, { env }, { log });
   expect(ssh).toHaveBeenCalledWith({
-    host: env.RUNFN_SSH_HOST,
-    port: 4337,
-    user: env.RUNFN_SSH_USER,
-    hostKey: env.RUNFN_SSH_HOST_FINGERPRINT,
-    identity: { file: env.RUNFN_SSH_IDENTITY },
+    host: "server.example.com",
+    port: 2222,
+    user: "test-user",
+    hostKey,
+    identity: { file: identityPath },
     mode: "folder",
     isolation: "none",
   });

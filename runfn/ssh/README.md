@@ -6,7 +6,21 @@
 
 Use Node.js 20.19 or later and OpenSSH 8.5 or later on your computer. Install the SDK and the SSH adapter with `npm install @runfn/core @runfn/ssh`.
 
-Set `RUNFN_SSH_HOST` to the hostname or IP address, `RUNFN_SSH_PORT` to the port if it differs from 22, `RUNFN_SSH_USER` to your login, and `RUNFN_SSH_IDENTITY` to the absolute path of the local SSH private key. Keep that file private. Set `RUNFN_SSH_HOST_FINGERPRINT` to the independently verified `SHA256:…` fingerprint. On the server's trusted console, run `ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub` for its Ed25519 host key, or ask the server administrator for the fingerprint of the host key it uses.
+On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
+
+If the configured host key file is already public, fingerprint it directly. If a private host key has no matching `.pub` file, derive and fingerprint its public key on the trusted console with `sudo ssh-keygen -y -f /path/to/active_host_key | ssh-keygen -l -E sha256 -f -`.
+
+Save your connection settings in `runfn-ssh.env` next to the example scripts, replacing the sample values. The port defaults to 22 if omitted.
+
+```dotenv
+RUNFN_SSH_HOST=server.example.com
+RUNFN_SSH_PORT=2222
+RUNFN_SSH_USER=runner
+RUNFN_SSH_IDENTITY="/home/alex/.ssh/runfn_ed25519"
+RUNFN_SSH_HOST_FINGERPRINT=SHA256:replace-with-verified-fingerprint
+```
+
+Use the full path to your local private key. Keep the quotes around the path because Node treats an unquoted `#` as a comment. Node does not expand `~` or `$HOME` in this file. Keep the private key in its own file. Values already set in the terminal win over the file. Keep `runfn-ssh.env` out of version control because it names your server and login.
 
 Save this as `ssh-config.mjs` and reuse it in each example.
 
@@ -40,6 +54,8 @@ export function sshConfig() {
 
 The adapter also accepts explicitly trusted `known_hosts` lines and can use an explicit agent socket. After `HOST_KEY_MISMATCH`, verify the current host fingerprint on the server's trusted console or with its administrator before changing the pin. After `AUTH_FAILED`, check `RUNFN_SSH_USER` and confirm that the server authorizes the public key for `RUNFN_SSH_IDENTITY`.
 
+If SSH refused the connection or did not answer in time, check the host and port in `runfn-ssh.env` (or their terminal overrides) and verify that SSH is running there.
+
 ## Check the server
 
 Run these commands on the Linux server as the dedicated SSH login. RunFn names the prerequisite it could not verify with the `UNSUPPORTED` code.
@@ -47,10 +63,14 @@ Run these commands on the Linux server as the dedicated SSH login. RunFn names t
 | Requirement | Check |
 | --- | --- |
 | Node.js 20.19 or later on the SSH login's PATH | `node --version` |
-| cgroup v2 | `test -r /sys/fs/cgroup/cgroup.controllers && echo "cgroup v2 available"` |
+| cgroup v2 | `if test -r /sys/fs/cgroup/cgroup.controllers; then echo "cgroup v2 available"; else echo "no cgroup v2"; false; fi` |
 | Lingering enabled for the login | `loginctl show-user "$(id -u)" -p Linger --value` should print `yes`. |
 | systemd user manager available | `systemctl --user show default.target --property=LoadState --value` should print `loaded`. |
 | `flock` available | `flock --version` |
+
+If `systemctl --user show default.target --property=LoadState --value` fails to print `loaded` as the dedicated login, ask the administrator to run `sudo systemctl start "user@$(id -u runner).service"` on the server, replacing `runner` with your SSH login. Rerun the check as the dedicated login and look for `loaded`.
+
+RunFn requires lingering, which keeps the user manager available after a restart. As the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
 
 Commands and services start with `PATH=/usr/local/bin:/usr/bin:/bin`. Run `env PATH=/usr/local/bin:/usr/bin:/bin node --version` on the server to check that the examples can find Node.js there.
 
@@ -67,7 +87,7 @@ createServer((_request, response) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 ```
 
-Save this as `service.mjs` next to `ssh-config.mjs` and run `node service.mjs`. It copies the app, waits for the service to listen, and fetches it through a private forward.
+Save this as `service.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env service.mjs`. It copies the app, waits for the service to listen, and fetches it through a private forward.
 
 <!-- example:service.mjs -->
 ```js
