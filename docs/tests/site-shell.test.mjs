@@ -63,6 +63,8 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     ["rate limit", "@superfunctions/middleware"],
     ["@superfunctions/db", "@superfunctions/db"],
     ["oauth", "Requests, sign-in and errors"],
+    ["error", "Requests, sign-in and errors"],
+    ["log", "LogFn"],
     ["errors createErrorRegistry", "@superfunctions/errors"],
     ["how do I verify a webhook", "@superfunctions/webhooks"],
     ["how do we verify a webhook", "@superfunctions/webhooks"],
@@ -135,14 +137,25 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     assert.equal(first?.path, "/docs/functions/authfn");
   });
 
-  await t.test("every product name ranks its own primer first", async () => {
-    const primers = artifact.documents.filter(({ path }) => /^\/docs\/functions\/[^/]+$/.test(path));
-    for (const { title, path } of primers) {
+  await t.test("every product name ranks its own page first", async () => {
+    const products = artifact.documents.filter(({ path }) =>
+      path === "/docs" || path === "/docs/super-console" || /^\/docs\/functions\/[^/]+$/.test(path));
+    for (const { title, path } of products) {
       const [first] = await runtime.query({ query: title, limit: 10 });
       assert.equal(first?.path, path, title);
     }
-    const [consolePage] = await runtime.query({ query: "Super Console", limit: 10 });
-    assert.equal(consolePage?.path, "/docs/super-console");
+  });
+
+  await t.test("a prose hit does not prevent correcting a word alongside a product name", async () => {
+    for (const [query, title] of [
+      ["DataFn examples", "DataFn"],
+      ["AuthFn errors", "AuthFn"],
+      ["DataFn migrations", "DataFn"],
+      ["ApiFn examples", "ApiFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
   });
 
   await t.test("pasted call arguments are optional search terms", async () => {
@@ -151,6 +164,16 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     for (const query of ["createServer(options)", "createServer (options)", 'createServer(getOptions("x)"))']) {
       const hits = await runtime.query({ query, limit: 10 });
       assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
+    }
+  });
+
+  await t.test("matching pasted arguments rank the page with that call first", async () => {
+    for (const [query, title] of [
+      ["console.log(sms.id, sms.status);", "SendFn"],
+      ["app.createServer({ database, storage, ... })", "FileFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
     }
   });
 });

@@ -1,21 +1,26 @@
 import { redactSensitiveText, type DocsManifest, type DocsSearchArtifact } from "@docsfn/core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes } from "mdast";
+import { callSignature, endOfCall } from "../search-call.ts";
 
-function* callNames(name: string) {
+function* callNames(name: string, args?: string) {
   const full = name.toLowerCase();
   yield full;
   if (full.includes(".")) yield full.slice(full.lastIndexOf(".") + 1);
+  const signature = args && callSignature(full, args);
+  if (signature) yield signature;
 }
 
 function* codeIdentifiers(node: Nodes): Generator<string> {
   if (node.type === "inlineCode") {
     const match = /^((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)(\([^\r\n]*\))?$/.exec(node.value);
-    if (match?.[2]) yield* callNames(match[1]);
+    if (match?.[2]) yield* callNames(match[1], match[2]);
     else if (match) yield match[1].toLowerCase();
   } else if (node.type === "code") {
-    for (const [, name] of node.value.matchAll(/\b((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)\(/g)) {
-      yield* callNames(name);
+    for (const { 1: name, index } of node.value.matchAll(/\b((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)\(/g)) {
+      const start = index + name.length;
+      const end = endOfCall(node.value, start);
+      yield* callNames(name, end === undefined ? undefined : node.value.slice(start, end));
     }
   } else if ("children" in node) {
     for (const child of node.children) yield* codeIdentifiers(child);
