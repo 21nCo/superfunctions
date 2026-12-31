@@ -27,7 +27,7 @@ policy examples below target SecFn 0.0.6.
 ```sh
 npm init -y
 npm pkg set type=module
-npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.6.3 drizzle-orm@0.44.7 pg
+npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.6.2 drizzle-orm@0.44.7 pg
 npm install --save-dev @superfunctions/cli@0.2.4 typescript@5.9.3 drizzle-kit@0.31.11 @types/node@22 @types/pg
 ```
 
