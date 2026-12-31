@@ -81,7 +81,7 @@ From the core package directory, create a context for each report, log event or 
 import { createRedactionContext } from "./src/redaction/index.js";
 
 const context = createRedactionContext({
-  knownSecrets: [process.env.API_TOKEN!],
+  knownSecrets: process.env.API_TOKEN === undefined ? [] : [process.env.API_TOKEN],
   secretFields: ["X-Tenant-Ref"], // exact names whose values are credentials
   publicFields: ["password_policy"],
 });
