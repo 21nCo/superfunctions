@@ -27,7 +27,7 @@ The provider SDKs have Node.js limits of their own: `apns2` 14 needs Node.js 24,
 ```ts
 import { createSendFn } from '@sendfn/node';
 import { awsSesAdapter } from '@sendfn/node/adapters/aws-ses';
-import { memoryAdapter } from '@superfunctions/db/adapters';
+import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 
 const client = createSendFn({
   database: memoryAdapter(), // use a persistent adapter in production
@@ -38,13 +38,14 @@ const client = createSendFn({
   }),
 });
 
-await client.email({
+const sent = await client.email({
   userId: 'user-1',
   from: 'hello@example.com',
   to: 'ada@example.com',
   subject: 'Welcome',
   text: 'Hello Ada',
 });
+console.log(sent.status);
 ```
 
 ## Entries
