@@ -417,6 +417,7 @@ function authAndHeaderCases(): RedactionCase[] {
   const twoDotTokens = ["test.sample.value", "test.sample1.value"];
   const capWords = [fake("Test", "Marker."), fake("Test", "fixture.")];
   const hyphenTok = "tEst-MaRkEr";
+  const genTokens = [...genOnlyTokens, ...twoDotTokens, hyphenTok];
   const encodedShort = encodeURIComponent("?/=");
   const shortPwds = ["x", "xy", "xyz"];
   const shortEncoded = shortPwds.map((pw) => Buffer.from(`test-user:${pw}`).toString("base64"));
@@ -510,7 +511,29 @@ function authAndHeaderCases(): RedactionCase[] {
       genOnlyTokens.map((tok) => `Bearer ${tok}\necho ${tok}`), genOnlyTokens.map(ex), {
         options: { expected: genOnlyTokens.map(() => `Bearer ${MARK}\necho ${MARK}`) },
       }),
-    api80(320, "auth-scheme-generated-and-short-encoded-collect", "API-80 free-text auth scheme: both collectors capture Bearer tokens that look generated only as written", "apifn.collectThenScrub",
+    api80(320, "auth-scheme-generated-and-short-encoded-collect", "API-80 free-text auth scheme: both collectors capture generated Bearer, two-dot, capitalised, hyphenated and short encoded tokens", "apifn.collectThenScrub", [
+      ...genOnlyTokens.flatMap((tok) => bodyBoth(() => `Bearer ${tok}`, `echo ${tok}`)),
+      ...twoDotTokens.flatMap((tok) => bodyBoth(() => `sent Bearer ${tok} upstream\nseen ${tok} again`, `seen ${tok} again`)),
+      ...capWords.flatMap((val) => {
+        const line = `Login failed for ${PASS}: ${val} Try again.`;
+        return [...bodyBoth(() => line, `rejected ${val}`), ...bodyBoth(() => `Bearer ${val} ${line}`, `rejected ${val}`)];
+      }),
+      { request: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodeURIComponent("?/=")}right` },
+      { response: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodeURIComponent("?/=")}right` },
+      ...bodyBoth(() => `Bearer ${hyphenTok}\necho ${hyphenTok}`, hyphenTok),
+    ], [...genTokens.map(ex), ...capWords.map(ex), ex(encodeURIComponent("?/="))], {
+      options: {
+        complete: true,
+        echoed: [
+          ...genOnlyTokens.flatMap(() => Array(2).fill(`echo ${MARK}`)),
+          ...twoDotTokens.flatMap(() => Array(2).fill(`seen ${MARK} again`)),
+          ...capWords.flatMap(() => Array(4).fill(`rejected ${MARK}`)),
+          `left${MARK}right`, `left${MARK}right`,
+          MARK, MARK,
+        ],
+      },
+    }),
+    api80(320, "auth-scheme-generated-only-collect", "API-80 free-text auth scheme: both collectors capture Bearer tokens that look generated only as written", "apifn.collectThenScrub",
       genOnlyTokens.flatMap((tok) => bodyBoth(() => `Bearer ${tok}`, `echo ${tok}`)), genOnlyTokens.map(ex), {
         options: { complete: true, echoed: Array(genOnlyTokens.length * 2).fill(`echo ${MARK}`) },
       }),
@@ -571,7 +594,27 @@ function authAndHeaderCases(): RedactionCase[] {
         ],
       },
     }),
-    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics-collect", "API-80 free-text auth scheme: both collectors register short values only from confirmed fields", "apifn.collectThenScrub", [
+    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics-collect", "API-80 free-text auth scheme: both collectors confirm short values, keep metrics, diagnostic words and nested mapping unregistered", "apifn.collectThenScrub", [
+      ...bodyBoth(() => "Unexpected token: X", "X"),
+      ...bodyBoth(() => `${PASS}: X`, "X"),
+      ...bodyBoth(() => `<${PASS}>X</${PASS}>`, "X"),
+      ...bodyBoth(() => "max_tokens: 100\nstatus: ok", "Batch size: 100").map((e) => ({ ...e, emitValue: { size: 100, note: "Batch size: 100" } })),
+      ...diagWords.flatMap((w) => bodyBoth(() => JSON.stringify({ note: `Unexpected token: ${w}`, status: w }), w, JSON_CT)),
+      ...bodyBoth(() => "credentials:\n  service:\n    user: example", "service:"),
+    ], [], {
+      safe: ["Batch size: 100", "null", "expired", "undefined", "invalid", "service:"],
+      options: {
+        complete: true,
+        echoed: [
+          "X", "X", MARK, MARK, MARK, MARK,
+          "Batch size: 100", "Batch size: 100",
+          ...diagWords.flatMap((w) => [w, w]),
+          "service:", "service:",
+        ],
+      },
+      verify: (outs) => [6, 7].every((idx) => JSON.stringify((outs[idx] as Loose).emitted) === JSON.stringify({ size: 100, note: "Batch size: 100" })),
+    }),
+    api80(353, "auth-scheme-confirmed-short-values-collect", "API-80 free-text auth scheme: both collectors register short values only from confirmed fields", "apifn.collectThenScrub", [
       ...bodyBoth(() => "Unexpected token: X", "X"),
       ...bodyBoth(() => `${PASS}: X`, "X"),
       ...bodyBoth(() => `<${PASS}>X</${PASS}>`, "X"),
@@ -789,6 +832,13 @@ function standaloneDerivedCases(): RedactionCase[] {
       bodyBoth(() => hostBody, hostVal), [ex(hostVal)], {
         options: { complete: true, echoed: [MARK, MARK] },
       }),
+    api80(455, "standalone-derived-text-and-form-collect", "API-80 standalone derived pieces: both collectors capture hostname behind userinfo, marker-adjacent value, and form-decoded parts", "apifn.collectThenScrub", [
+      ...bodyBoth(() => hostBody, hostVal),
+      ...bodyBoth(() => markerAdjSource, wordVal),
+      ...[FORM, AMBIGUOUS].flatMap((ct) => bodyBoth(() => `ok=1&${PASS}=prefix+${PIECE}+suffix&echo=${PIECE}`, PIECE, ct)),
+    ], [ex(hostVal), ex(wordVal), ex(PIECE)], {
+      options: { complete: true, echoed: Array(8).fill(MARK) },
+    }),
     api80(462, "standalone-derived-double-equals", "API-80 standalone derived pieces: keeps first of two equals signs before masked value", "apifn.redactText",
       [`${PASS}==${PIECE}\nseen ${PIECE} again`], [ex(PIECE)], {
         options: { expected: [`${PASS}=${MARK}\nseen ${MARK} again`] },
@@ -828,6 +878,15 @@ function standaloneDerivedCases(): RedactionCase[] {
       [ex(PIECE)], {
         options: { complete: true, echoed: Array(4).fill(MARK) },
       }),
+    api80(492, "standalone-derived-dropped-json-and-numeric-collect", "API-80 standalone derived pieces: both collectors capture dropped JSON password, written numeric echoes, closing-tag part, and explicit text assignment", "apifn.collectThenScrub", [
+      ...bodyBoth(() => droppedPwdBody, PIECE, JSON_CT),
+      ...bodyBoth(() => droppedNumBody, written, JSON_CT),
+      ...bodyBoth(() => keptNumBody, written, JSON_CT),
+      ...bodyBoth(() => closingTagBody, PIECE, JSON_CT),
+      ...bodyBoth(() => explicitTextBody, plainPass, PLAIN),
+    ], [ex(PIECE), ex(written), ex(plainPass)], {
+      options: { complete: true, echoed: Array(10).fill(MARK) },
+    }),
     ...droppedNotes.map(([shape, note, expected]) => api80(492, `standalone-derived-dropped-json-note-${shape}`,
       `API-80 L492: masks an echo from a dropped JSON note containing ${shape}`, "apifn.redactBody",
       [`{"note":${JSON.stringify(note)},"note":"safe","echo":"${PIECE}"}`], [ex(PIECE)], {
@@ -835,14 +894,10 @@ function standaloneDerivedCases(): RedactionCase[] {
       })),
     ...derivedRows.flatMap(({ line, name, body, span, expected, contentType }) => {
       const title = `API-80 L${line}: ${name}`;
-      // Preserve the collector ID from the original coverage check for the first collector row.
-      const [collectorLine, collectorName] = line === 500
-        ? [492, "standalone-derived-dropped-json-and-numeric-collect"] as const
-        : [line, `standalone-derived-${name}-collect`] as const;
       return [
         api80(line, `standalone-derived-${name}-body`, `${title} in public redactBody`, "apifn.redactBody",
           [body], [ex(span)], { options: { contentType, expected: [expected] } }),
-        api80(collectorLine, collectorName, `${title} in both collectors`, "apifn.collectThenScrub",
+        api80(line, `standalone-derived-${name}-collect`, `${title} in both collectors`, "apifn.collectThenScrub",
           bodyBoth(() => body, span, contentType ?? JSON_CT), [ex(span)], {
             options: { complete: true, echoed: [MARK, MARK] },
           }),
