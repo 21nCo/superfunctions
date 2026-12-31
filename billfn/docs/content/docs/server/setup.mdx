@@ -166,6 +166,9 @@ from 15 to 1440 and starts counting when it creates the session. Use a short
 duration so a customer who changes their mind can try another price soon. They
 can follow the existing link or wait for it to expire.
 
+Reservations apply to checkouts created with the setting enabled. Let any Dodo
+links issued before enabling it expire or close them before rollout.
+
 While the reservation holds, a second request returns HTTP 409 with
 `BILLFN_CHECKOUT_NOT_AVAILABLE` and `details.reason: "checkout_open"`.
 `details.checkoutSessionId` identifies the reserved checkout and

@@ -3937,14 +3937,15 @@ function validateSingleOpenCheckout(ttlMs: number | undefined, now: Date, provid
         message: `checkout.singleOpenCheckout covers Dodo only and cannot be used with the provider ${uncovered}`
       });
     }
+    if (name !== 'dodo' && provider.provider !== 'dodo') continue;
     const expiry = provider.capabilities.checkoutExpiry;
-    if ((name === 'dodo' || provider.provider === 'dodo') && !expiry) {
+    if (!expiry) {
       throw createBillFnError({
         code: 'BILLFN_VALIDATION_ERROR',
         message: 'checkout.singleOpenCheckout requires a Dodo adapter that supports checkoutExpiry'
       });
     }
-    if (expiry && (ttlMs < expiry.minMs || ttlMs > expiry.maxMs || ttlMs % expiry.stepMs !== 0)) {
+    if (ttlMs < expiry.minMs || ttlMs > expiry.maxMs || ttlMs % expiry.stepMs !== 0) {
       throw createBillFnError({
         code: 'BILLFN_VALIDATION_ERROR',
         message: `checkout.singleOpenCheckout.ttlMs must be a multiple of ${expiry.stepMs} between ${expiry.minMs} and ${expiry.maxMs} for ${provider.provider}`

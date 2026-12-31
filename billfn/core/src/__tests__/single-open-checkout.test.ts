@@ -70,6 +70,7 @@ function setup({
   ttl = ttlMs,
   enabled = true,
   supportsExpiry = true,
+  appleExpiry,
   retriesPayment = false,
   otherProvider = false,
   price = monthly,
@@ -78,6 +79,7 @@ function setup({
   ttl?: number;
   enabled?: boolean;
   supportsExpiry?: boolean;
+  appleExpiry?: BillFnProviderAdapter['capabilities']['checkoutExpiry'];
   retriesPayment?: boolean;
   otherProvider?: boolean;
   price?: BillFnCatalog['plans'][number]['prices'][number];
@@ -128,7 +130,7 @@ function setup({
   const apple: BillFnProviderAdapter = {
     ...provider,
     provider: 'apple',
-    capabilities: { ...provider.capabilities, syncSubscription: true, checkoutTrialOverride: false, checkoutExpiry: undefined }
+    capabilities: { ...provider.capabilities, syncSubscription: true, checkoutTrialOverride: false, checkoutExpiry: appleExpiry }
   };
   function server() {
     const plans = price === monthly
@@ -806,6 +808,10 @@ describe('one open checkout per billing account', () => {
     expect(() => setup({ supportsExpiry: false })).toThrow(expect.objectContaining({
       code: 'BILLFN_VALIDATION_ERROR', message: expect.stringMatching(/Dodo.*checkoutExpiry/)
     }));
+  });
+
+  it('allows a Dodo lifetime outside the Apple adapter’s expiry range', () => {
+    expect(() => setup({ appleExpiry: { minMs: 60 * minute, maxMs: 120 * minute, stepMs: minute } })).not.toThrow();
   });
 
   it('allows other accounts and plan changes while an account has an open checkout', async () => {
