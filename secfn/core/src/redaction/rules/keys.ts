@@ -1378,6 +1378,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         const quote = quotes.single === null ? -1 : first.indexOf("'");
         if (quote > 0 && (endsAfter(input, start + quote) || input[next] === "=" || AUTH_PARAMS.test(first))) {
           learnToken(start, start + quote, quotes, true, false, false);
+        } else if (quotes.single !== null && input[next] === "'") {
+          // A quote after a blank can close the enclosing string after a schemeless credential.
+          learnToken(start, word, quotes, true, false, false);
         }
         if (TOKEN68.test(first) && !SCHEME_TOKEN.test(first)) {
           learnToken(start, to, quotes, true, false, false);
