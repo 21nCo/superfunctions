@@ -39,7 +39,7 @@ const fileFn = fileApp.createServer({
     },
     {
       name: "private-document",
-      contentTypes: ["application/pdf", "text/plain"],
+      contentTypes: ["application/pdf", "text/plain", "text/plain;charset=utf-8"],
       maxSizeBytes: 100 * 1024 * 1024,
       visibility: "private",
     },
@@ -60,6 +60,9 @@ export default {
   },
 };
 ```
+
+Use the `private-document` policy for text files. The policy accepts both
+`text/plain` and the `text/plain;charset=utf-8` type Bun can produce for a `File`.
 
 `filefn({ namespace, relatedPaging })` declares the schema (`files`, `fileVersions`,
 `uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`). Export the declaration from a

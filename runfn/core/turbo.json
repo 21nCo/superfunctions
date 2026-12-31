@@ -1,0 +1,57 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/runfn/bare/README.md",
+        "$TURBO_ROOT$/runfn/bare/index.d.ts",
+        "$TURBO_ROOT$/runfn/bare/package.json",
+        "$TURBO_ROOT$/runfn/e2b/README.md",
+        "$TURBO_ROOT$/runfn/e2b/package.json",
+        "$TURBO_ROOT$/runfn/e2b/src/**",
+        "$TURBO_ROOT$/runfn/instabox/README.md",
+        "$TURBO_ROOT$/runfn/instabox/package.json",
+        "$TURBO_ROOT$/runfn/instabox/src/**",
+        "$TURBO_ROOT$/runfn/ssh/README.md",
+        "$TURBO_ROOT$/runfn/ssh/package.json",
+        "$TURBO_ROOT$/runfn/ssh/src/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/runfn/bare/README.md",
+        "$TURBO_ROOT$/runfn/bare/index.d.ts",
+        "$TURBO_ROOT$/runfn/bare/package.json",
+        "$TURBO_ROOT$/runfn/e2b/README.md",
+        "$TURBO_ROOT$/runfn/e2b/package.json",
+        "$TURBO_ROOT$/runfn/e2b/src/**",
+        "$TURBO_ROOT$/runfn/instabox/README.md",
+        "$TURBO_ROOT$/runfn/instabox/package.json",
+        "$TURBO_ROOT$/runfn/instabox/src/**",
+        "$TURBO_ROOT$/runfn/ssh/README.md",
+        "$TURBO_ROOT$/runfn/ssh/package.json",
+        "$TURBO_ROOT$/runfn/ssh/src/**"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/runfn/bare/README.md",
+        "$TURBO_ROOT$/runfn/bare/index.d.ts",
+        "$TURBO_ROOT$/runfn/bare/package.json",
+        "$TURBO_ROOT$/runfn/e2b/README.md",
+        "$TURBO_ROOT$/runfn/e2b/package.json",
+        "$TURBO_ROOT$/runfn/e2b/src/**",
+        "$TURBO_ROOT$/runfn/instabox/README.md",
+        "$TURBO_ROOT$/runfn/instabox/package.json",
+        "$TURBO_ROOT$/runfn/instabox/src/**",
+        "$TURBO_ROOT$/runfn/ssh/README.md",
+        "$TURBO_ROOT$/runfn/ssh/package.json",
+        "$TURBO_ROOT$/runfn/ssh/src/**"
+      ]
+    }
+  }
+}

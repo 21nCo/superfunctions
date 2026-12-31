@@ -1,6 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.0.6
+
+- The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`. The server
+  uses `@secfn/core` 0.0.6 and `@superfunctions/middleware` 0.4.1. A rate-limit
+  store must return the documented result types.
+- A request without a customer gets only records that belong to no customer.
+  A workspace-scoped audit log shows only that workspace's events. A token for
+  a customer's workspace must name the customer.
+- The audit log records canonical workspace and environment information for
+  new events. After upgrading all servers, PostgreSQL hosts can optionally run
+  `migrations/0005_audit_event_environment.sql` to add environment IDs to
+  earlier events for secret sets that still exist.
+- Hosts can set IP policies for API keys and APIs, evaluate calls against key
+  status, scopes and IP policy, and forward decision events to LogFn.
+
+## 0.0.5
+
+We recommend this update to every server that holds secrets of more than one tenant.
 
 - Each request reads its own tenant's rows. A request without a tenant reads only
   rows stored without a tenant. A request with a token that belongs to a tenant

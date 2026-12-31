@@ -118,8 +118,19 @@ redactOAuthValue({ accessToken: "test-access-token", statusCode: 500 });
 
 The subpath exports only `redactOAuthValue`, `OAuthRedactionOptions` and
 `OAuthRedactedValue`, with `import`, `require` and type conditions. It is the
-same redaction the root entry exports for Node consumers. Strings longer than
-`maxStringLength` (default 2,048) are truncated after redaction.
+same redaction the root entry exports for Node consumers. The `maxStringLength`
+limit (default 2,048) bounds diagnostic strings. The free-text scan can use the
+full string to mask a recognized value that crosses the cut and keep the
+shortening mark.
+
+The free-text bracket scan can mask a whole multiline array or object,
+including single-quoted elements on new lines, when the earlier passes
+leave the opening bracket in place. Examples include `api.key=` and
+`"api key":`. Multiline values under `password`, `api_key`, `client_secret`,
+`auth_code`, or `authorization` can stay partly visible, including when the
+length limit cuts inside an `auth_code` list. Quoted option values that begin
+with a blank or punctuation after an escaped line break or tab can also stay
+visible.
 
 Package-local `npm test` resolves installed dependency exports, not sibling
 sources. Install the declared registry prerequisites before running release gates.

@@ -25,7 +25,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@secfn/core": "0.0.5",
+    "@secfn/core": "0.0.6",
     "@secfn/runtime": "0.0.2"
   },
   "devDependencies": {

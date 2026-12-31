@@ -90,4 +90,4 @@ if (renderable.source.mode === "url") {
 
 ## See also
 
-- [Recipes › Image uploads](./image-uploads) — same pattern, image-shaped.
+- [Recipes › Image uploads](https://filefn.com/docs/recipes/image-uploads) — same pattern, image-shaped.

@@ -63,7 +63,7 @@ const fileFn = createFileFn({
 
 ## Client wiring
 
-HEIC preprocessing is enabled by default, but you must supply a converter or `globalThis.heic2any`. Follow the [HEIC recipe](./heic-conversion) and handle conversion failures before uploading; the server processor only accepts supported image formats.
+HEIC preprocessing is enabled by default, but you must supply a converter or `globalThis.heic2any`. Follow the [HEIC recipe](https://filefn.com/docs/recipes/heic-conversion) and handle conversion failures before uploading; the server processor only accepts supported image formats.
 
 ```ts
 const handle = client.uploadFile({
@@ -110,5 +110,5 @@ For thumbnail-quality rendering in lists, use `intent: "thumbnail"`. `intent: "f
 
 ## See also
 
-- [Features › Processing](../features/processing).
-- [Render intents](../core-concepts/render-intents).
+- [Features › Processing](https://filefn.com/docs/features/processing).
+- [Render intents](https://filefn.com/docs/core-concepts/render-intents).

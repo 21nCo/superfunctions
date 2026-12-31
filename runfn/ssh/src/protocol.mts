@@ -1,3 +1,12 @@
+export const hostPrerequisites = {
+  HOST_LINUX_LOGIN: "The SSH host requires a dedicated non-root Linux login with systemd-safe paths.",
+  HOST_NODE_VERSION: "The SSH host requires Node.js 20.19 or later on the SSH login's PATH.",
+  HOST_CGROUP_V2: "The SSH host requires cgroup v2.",
+  HOST_LINGER: "The SSH login requires lingering to be enabled.",
+  HOST_USER_MANAGER: "The SSH host's systemd user manager is not running or is unavailable.",
+  HOST_FLOCK: "The SSH host requires flock on the SSH login's PATH.",
+} as const;
+
 export function isOperationId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(value);
 }

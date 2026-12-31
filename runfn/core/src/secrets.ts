@@ -11,6 +11,7 @@ function decodeJsonEscapes(value: string): string {
 
 export type SecretCheck = ((value: string, streaming?: boolean) => boolean) & {
   readonly pendingOutput?: (value: string) => number;
+  readonly replaceOutput?: (value: string) => string;
 };
 
 const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -113,17 +114,69 @@ function outputPrefixes(patterns: readonly { symbols: readonly string[]; leading
   };
 }
 
+const jsonTokens = /\\(?:u[\da-fA-F]{4}|["\\/bfnrt])|[\s\S]/g;
+const percentTokens = /%[0-7][\da-f]|[\s\S]/gi;
+const decodePercentAscii = (token: string) => String.fromCharCode(parseInt(token.slice(1), 16));
+
+/** Remove one layer of escapes and keep where each decoded character starts. */
+function decodeLayer(text: string, tokens: RegExp, decode: (token: string) => string) {
+  const offsets: number[] = [];
+  const decoded = text.replace(tokens, (token: string, start: number) => {
+    offsets.push(start);
+    return token.length === 1 ? token : decode(token);
+  });
+  return { decoded, offsets };
+}
+
+/** Move a cut inside an escape of any covered layer back to its start, so the rest decodes like the whole text. */
+function escapeStart(text: string, cut: number, { scanFromStart = false } = {}): number {
+  if (cut === text.length || !/(?:%5c|\\)/i.test(text)) return cut;
+  const nestedStarts = (layer: string) => {
+    const outer = decodeLayer(layer, jsonTokens, decodeJsonEscapes);
+    return decodeLayer(outer.decoded, jsonTokens, decodeJsonEscapes).offsets.map(offset => outer.offsets[offset]);
+  };
+  const percent = decodeLayer(text, percentTokens, decodePercentAscii);
+  // A percent sign can belong to an escape or to the value itself, so the cut has to fit both readings.
+  const readings = [nestedStarts(text), nestedStarts(percent.decoded).map(offset => percent.offsets[offset])];
+  // The longest supported spelling of one character is two JSON escape layers and one percent layer.
+  const earliest = Math.max(0, cut - 6 * 6 * 3);
+  const positions = readings.map(starts => starts.length - 1);
+  for (let before = -1; before !== cut;) {
+    before = cut;
+    for (const [reading, starts] of readings.entries()) {
+      while (positions[reading] > 0 && starts[positions[reading]] > cut) positions[reading]--;
+      cut = starts[positions[reading]];
+      if (cut < earliest) {
+        if (scanFromStart) return 0;
+        throw new Error("RunFn output has no safe escape boundary.");
+      }
+    }
+  }
+  return cut;
+}
+
+/** Remove one layer of escapes and measure the pending text in the original spelling. */
+function pendingLayer(
+  text: string, incomplete: number, tokens: RegExp, decode: (token: string) => string, pending: (text: string) => number,
+): number {
+  const { decoded, offsets } = decodeLayer(text.slice(0, text.length - incomplete), tokens, decode);
+  const hold = pending(decoded);
+  return hold ? text.length - offsets[decoded.length - hold] : incomplete;
+}
+
+/** The prefixes know one layer of JSON escapes, so removing one here covers a JSON text inside a JSON text. */
+function pendingNestedJson(text: string, prefixes: (text: string) => number): number {
+  if (!text.includes("\\")) return 0;
+  // An escape may be cut off at the end, also after the first half of a surrogate pair.
+  const tail = /(?<!\\)(?:\\\\)*((?:\\u[dD][89abAB][\da-fA-F]{2})?(?:\\(?:u[\da-fA-F]{0,3})?)?)$/.exec(text)?.[1] ?? "";
+  return pendingLayer(text, tail.length, jsonTokens, decodeJsonEscapes, prefixes);
+}
+
 function pendingEncodedJson(text: string, prefixes: (text: string) => number): number {
   const incomplete = text.match(/%[\da-f]?$/i)?.[0].length ?? 0;
-  const end = text.length - incomplete;
   if (!incomplete && !/(?:%5c|\\)/i.test(text)) return 0;
-  const offsets: number[] = [];
-  const decoded = text.slice(0, end).replace(/%[0-7][\da-f]|[\s\S]/gi, (token: string, start: number) => {
-    offsets.push(start);
-    return token.length === 1 ? token : String.fromCharCode(parseInt(token.slice(1), 16));
-  });
-  const hold = prefixes(decoded);
-  return hold ? text.length - offsets[decoded.length - hold] : incomplete;
+  return pendingLayer(text, incomplete, percentTokens, decodePercentAscii,
+    decoded => Math.max(prefixes(decoded), pendingNestedJson(decoded, prefixes)));
 }
 
 export function secretMatcher(secrets: readonly string[], logLines = false): SecretCheck {
@@ -158,7 +211,8 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
         : Array.from(token)));
       outputWindow = Math.max(outputWindow, spelling.length * 3);
     }
-    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, secret.length * 18);
+    // Two JSON layers can spell one character with 6 * 6 characters, and percent escapes triple that.
+    outputWindow = Math.max(outputWindow, base64.length * 3 + 12, secret.length * 108);
     literals.add(secret);
     // UTF-8 URL encoders replace lone surrogates, just as Buffer does.
     literals.add(bytes.toString("utf8"));
@@ -171,6 +225,7 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
   }
   for (const literal of literals) forms.add(literal);
   let prefixes: ((text: string) => number) | undefined;
+  let replaceable: RegExp | undefined;
   const check: SecretCheck = (value, streaming = false) => {
     const decoded = decodeEscapes(value);
     const formDecoded = decodeEscapes(value.replaceAll("+", " "));
@@ -180,7 +235,9 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
     }
     for (const candidate of json) {
       const jsonDecoded = decodeJsonEscapes(candidate);
-      for (const literal of literals) if (jsonDecoded.includes(literal)) return true;
+      // A JSON text inside a JSON text escapes the value twice. Deeper nesting is not covered.
+      const nestedDecoded = decodeJsonEscapes(jsonDecoded);
+      for (const literal of literals) if (jsonDecoded.includes(literal) || nestedDecoded.includes(literal)) return true;
     }
     if (jsonEscapes.size) {
       for (const candidate of json) {
@@ -204,10 +261,18 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
     return false;
   };
   return Object.assign(check, {
+    replaceOutput(value: string) {
+      replaceable ??= new RegExp([...new Set([...forms, ...[...literals].map(secret =>
+        encodeURIComponent(Buffer.from(secret).toString()))])]
+        .sort((left, right) => right.length - left.length)
+        .map(form => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+      return value.replace(replaceable, "[redacted]");
+    },
     pendingOutput(value: string) {
-      const tail = value.slice(-outputWindow);
+      const start = escapeStart(value, Math.max(0, value.length - outputWindow), { scanFromStart: !invalidUtf8 });
       // Invalid UTF-8 can decode to U+FFFD in more than one way.
-      if (invalidUtf8) return tail.length;
+      if (invalidUtf8) return value.length - start;
+      const tail = value.slice(start);
       if (!prefixes) {
         const patterns = [...forms].map(form => ({ symbols: Array.from(form), leading: 0 }));
         for (const symbols of jsonEscapes.values()) patterns.push({ symbols, leading: 0 });
@@ -219,7 +284,8 @@ export function secretMatcher(secrets: readonly string[], logLines = false): Sec
         }
         prefixes = outputPrefixes(patterns);
       }
-      return Math.max(prefixes(tail), pendingEncodedJson(tail, prefixes));
+      const hold = Math.max(prefixes(tail), pendingNestedJson(tail, prefixes), pendingEncodedJson(tail, prefixes));
+      return value.length - escapeStart(value, value.length - hold);
     },
   });
 }

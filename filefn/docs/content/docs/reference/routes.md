@@ -5,9 +5,9 @@ description: Every HTTP route filefn exposes — methods, paths, request shapes,
 
 # Routes
 
-The tables below list the kernel's routes, including the proxy download routes that the [client contract](/docs/api) leaves out. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
+The tables below list the kernel's routes, including the proxy download routes that the [client contract](https://filefn.com/docs/api) leaves out. Every route is mounted under whatever prefix you wire (commonly `/filefn`).
 
-For an interactive explorer, see the [API page](/docs/api/filefn).
+For an interactive explorer, see the [API page](https://filefn.com/docs/api/filefn).
 
 ## Upload sessions
 
@@ -47,7 +47,7 @@ A completion publishes in two steps. After storage finalization and its checks, 
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/files` | List files (filtered by principal / tenant). |
+| GET | `/` | List files (filtered by principal / tenant). For a `/filefn` mount, request `GET /filefn/`. |
 | GET | `/:fileId` | Get file metadata. |
 | DELETE | `/:fileId` | Delete file (and all versions / artifacts). Returns 409 `FILEFN_UPLOAD_COMPLETION_IN_PROGRESS`, deleting nothing, while an upload session of the file is `completing` or `publishing`; retry once it completes. A session whose completer crashed is finished by the session's next completion call (a `completing` one once its claim is older than `completionTimeoutSeconds`), or else by the expiry sweep once the session expires, so the wait is bounded by the session TTL. Other open sessions of the file are aborted first, each with a write conditional on its status, so a session a completion claims meanwhile also gets 409 instead of being torn down. |
 
@@ -124,6 +124,6 @@ A completion publishes in two steps. After storage finalization and its checks, 
 
 ## See also
 
-- [API explorer](/docs/api/filefn) — full interactive spec.
-- [Errors](./errors) — per-error reference.
-- [Envelopes](./envelopes) — request / response wrapper.
+- [API explorer](https://filefn.com/docs/api/filefn) — full interactive spec.
+- [Errors](https://filefn.com/docs/reference/errors) — per-error reference.
+- [Envelopes](https://filefn.com/docs/reference/envelopes) — request / response wrapper.

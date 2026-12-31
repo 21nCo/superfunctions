@@ -5,7 +5,7 @@ description: What dedup.enabled does in FileFn server 0.10.0.
 
 # Dedup
 
-In `@filefn/server` 0.10.0 `dedup.enabled` does not share stored copies: every upload keeps its own. See [Core Concepts › Deduplication](../core-concepts/dedup) for what that means for files that already share one.
+In `@filefn/server` 0.10.0 `dedup.enabled` does not share stored copies: every upload keeps its own. See [Core Concepts › Deduplication](https://filefn.com/docs/core-concepts/dedup) for what that means for files that already share one.
 
 ## With `dedup.enabled: true`
 

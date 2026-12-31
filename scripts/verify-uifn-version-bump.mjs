@@ -20,6 +20,7 @@ const CHECK_INPUTS = [
   "package-lock.json",
   "scripts/verify-uifn-version-bump.mjs",
   "scripts/verify-uifn-version-bump.test.mjs",
+  "scripts/turbo-inputs-guard.mjs",
   "scripts/verify-package-lockfiles.mjs",
   "scripts/git-binary.mjs",
   ".github/workflows/ci.yml",
@@ -179,7 +180,7 @@ function sortedJson(value) {
 
 /** Validates the declarations document against the stable packages (name -> path). */
 export function parseInputDeclarations(document, stable) {
-  const declarations = new Map([...stable.keys()].map((name) => [name, { inputs: [], references: [], excluded: [] }]));
+  const declarations = new Map([...stable.keys()].map((name) => [name, { inputs: [], references: [], excluded: [], versionOnlyInputs: [] }]));
   const errors = [];
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   if (document === null) return { declarations, errors };
@@ -196,16 +197,22 @@ export function parseInputDeclarations(document, stable) {
     }
     const declaration = declarations.get(name);
     for (const [kind, targets] of Object.entries(entry)) {
-      if (!(kind in declaration) || !isObject(targets)) {
+      if (!["inputs", "references", "excluded"].includes(kind) || !isObject(targets)) {
         errors.push(`${INPUTS_PATH}: ${name}.${kind} must be one of inputs, references or excluded, mapping paths to reasons`);
         continue;
       }
-      for (const [target, reason] of Object.entries(targets)) {
+      for (const [target, rule] of Object.entries(targets)) {
         const where = `${INPUTS_PATH}: ${name}.${kind} ${JSON.stringify(target)}`;
+        const versionOnly = kind === "inputs" && isObject(rule) && rule.compare === "version" && Object.keys(rule).length === 2;
+        const reason = versionOnly ? rule.reason : rule;
         if (typeof reason !== "string" || !reason.trim()) errors.push(`${where} needs a reason`);
         else if (!target || target === "." || target !== path.posix.normalize(target) || target.startsWith("../") || path.posix.isAbsolute(target) || target.endsWith("/")) errors.push(`${where} must be a normalized relative path`);
         else if (kind !== "excluded" && isWithin(target, packagePath)) errors.push(`${where} is inside ${packagePath}, which already counts`);
-        else declaration[kind].push(target);
+        else if (versionOnly && path.posix.basename(target) !== "package.json") errors.push(`${where} can compare by version only for a package.json file`);
+        else {
+          declaration[kind].push(target);
+          if (versionOnly) declaration.versionOnlyInputs.push(target);
+        }
       }
     }
   }
@@ -710,6 +717,16 @@ function readJsonAt(cwd, commit, file) {
   return text === null ? null : JSON.parse(text);
 }
 
+function readInputVersion(cwd, commit, file) {
+  try {
+    const version = readJsonAt(cwd, commit, file)?.version;
+    return parseSemver(version) ? version : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 /**
  * Stable packages at `commit` with their declarations, and where every graph package lives. The head
  * must have a stable list; an earlier commit is read leniently, so a missing or malformed graph or
@@ -778,7 +795,11 @@ function packageState(cwd, commit, pkg) {
   const scope = { packagePath: pkg.packagePath, inputs: pkg.inputs, excluded: pkg.excluded, options: classifyOptions(manifest) };
   // A file the packlist matches ships, tests included. package.json always packs, so it counts only through publishedManifest.
   const ownManifest = `${pkg.packagePath}/package.json`;
-  return { manifest, packageFiles, promoted, references, ships: (file) => present.has(file) && (promoted.has(file) || (file !== ownManifest && (packed(file) || pathKind(file, scope) === "shipped"))) };
+  return {
+    manifest, packageFiles, promoted, references,
+    ships: (file) => present.has(file) && (promoted.has(file) || (file !== ownManifest && (packed(file) || pathKind(file, scope) === "shipped"))),
+    versionOnly: (file) => pkg.versionOnlyInputs.includes(file) && !pkg.inputs.some((input) => input !== file && isWithin(file, input)),
+  };
 }
 
 function stateCache(cwd) {
@@ -830,7 +851,13 @@ function evaluateRange(cwd, from, to, entries, stateAt) {
       packagePath: headPath,
       baseManifest: readJsonAt(cwd, from, `${basePath}/package.json`),
       headManifest: readJsonAt(cwd, to, `${headPath}/package.json`),
-      shippedFiles: files.filter((file) => ends.some((state) => state.ships(file))),
+      shippedFiles: files.filter((file) => {
+        const shipping = ends.filter((state) => state.ships(file));
+        if (shipping.length === 0) return false;
+        if (shipping.some((state) => !state.versionOnly(file))) return true;
+        const before = readInputVersion(cwd, from, file);
+        return before === null || before !== readInputVersion(cwd, to, file);
+      }),
       headChangelog: readAt(cwd, to, `${headPath}/CHANGELOG.md`),
       stable: Boolean(head) && !head.demoted,
     });
@@ -899,9 +926,11 @@ export function reportSincePublished({ cwd = process.cwd(), head = "HEAD" }) {
       .sort((a, b) => compareSemver(b.version, a.version));
     if (tags.length === 0) return { name: pkg.name, packagePath: pkg.packagePath, tag: null };
     const tagCommit = resolveCommit(cwd, tags[0].tag);
-    // Published tags predate the declarations file, so the tag end uses the head's path and declarations, plus any inputs the tag declared.
+    // Tags can predate the declarations file. Fill in from the head, keeping any whole inputs declared at the tag.
     const earlier = loadPackages(cwd, tagCommit, { required: false }).packages.get(pkg.name);
-    const tagPackage = { ...pkg, inputs: [...new Set([...(earlier?.inputs ?? []), ...pkg.inputs])] };
+    const inputs = [...new Set([...(earlier?.inputs ?? []), ...pkg.inputs])];
+    const versionOnlyInputs = inputs.filter((file) => (earlier?.inputs.includes(file) ? earlier : pkg).versionOnlyInputs.includes(file));
+    const tagPackage = { ...pkg, inputs, versionOnlyInputs };
     const [result] = evaluateRange(cwd, tagCommit, headCommit, [{ name: pkg.name, base: tagPackage, head: pkg, basePath: pkg.packagePath, headPath: pkg.packagePath }], stateAt);
     return { ...result, tag: tags[0].tag };
   });

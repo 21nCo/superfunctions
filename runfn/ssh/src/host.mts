@@ -12,7 +12,7 @@ import { RunFnError, validateWorkspacePath } from "@runfn/core";
 import { createPeerValidator } from "./linux-peer.mts";
 import { transferFile, type FileOperation } from "./file-transfer.mts";
 import { checkDirectory, directoryChanged, linuxPathOnly, pinDirectory, sameDirectory } from "./directory.mts";
-import { isOperationId, mutatingRequests, workspaceApplyWireLimit } from "./protocol.mts";
+import { isOperationId, mutatingRequests, workspaceApplyWireLimit, type hostPrerequisites } from "./protocol.mts";
 import {
   maxServicePlanBytes, parseService, serviceDigest, serviceDirectory, serviceOperation, superviseAllocation,
 } from "./supervisor.mts";
@@ -158,20 +158,22 @@ async function underRoot<T>(id: string, run: (path: string, check: () => void) =
   finally { await parent.handle.close(); }
 }
 
+function missingPrerequisite(providerCode: keyof typeof hostPrerequisites): never {
+  throw new RunFnError("UNSUPPORTED", { providerCode });
+}
+
 async function probe() {
   if (process.platform !== "linux" || process.getuid?.() === 0 ||
     ![home, process.execPath, hostScript].every((path) => /^\/[A-Za-z0-9_./-]+$/.test(path))) {
-    throw new RunFnError("UNSUPPORTED");
+    missingPrerequisite("HOST_LINUX_LOGIN");
   }
-  try {
-    await readFile("/sys/fs/cgroup/cgroup.controllers");
-    const { stdout: linger } = await execute("loginctl", ["show-user", String(process.getuid!()), "-p", "Linger", "--value"], { timeout: 3000 });
-    if (linger.trim() !== "yes") throw new RunFnError("UNSUPPORTED");
-    await systemctl(["show", "default.target", "--property=LoadState", "--value"]);
-    await execute("flock", ["--version"], { timeout: 3000 });
-  } catch {
-    throw new RunFnError("UNSUPPORTED");
-  }
+  await readFile("/sys/fs/cgroup/cgroup.controllers").catch(() => missingPrerequisite("HOST_CGROUP_V2"));
+  await systemctl(["show", "default.target", "--property=LoadState", "--value"])
+    .catch(() => missingPrerequisite("HOST_USER_MANAGER"));
+  const { stdout: linger } = await execute("loginctl", ["show-user", String(process.getuid!()), "-p", "Linger", "--value"], { timeout: 3000 })
+    .catch(() => missingPrerequisite("HOST_LINGER"));
+  if (linger.trim() !== "yes") missingPrerequisite("HOST_LINGER");
+  await execute("flock", ["--version"], { timeout: 3000 }).catch(() => missingPrerequisite("HOST_FLOCK"));
   return { ready: true, maxLifeMs };
 }
 
@@ -952,7 +954,7 @@ try {
     process.exitCode = 1;
   } else {
     process.stdout.write(JSON.stringify({ ok: false, code: failure.code, mayHaveRun: failure.mayHaveRun,
-      ...(failure.providerCode === "DIRECTORY_CHANGED" && { providerCode: failure.providerCode }) }) + "\n");
+      ...((name === "probe" || failure.providerCode === "DIRECTORY_CHANGED") && { providerCode: failure.providerCode }) }) + "\n");
     if (["supervise", "expire", "expireLocked"].includes(name)) process.exitCode = 1;
   }
 }
