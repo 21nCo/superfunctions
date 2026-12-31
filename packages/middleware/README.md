@@ -170,8 +170,9 @@ await limiter.check({ key: 'account-123', action: 'export', requestId: 'request-
 
 The request that takes the count from below the mark to the mark or past it
 sends one `rate_limit.near` event (`RateLimitNearEvent`) through
-`observability`. The mark is `ratio` of the limit, rounded up: 80 here, and 0.8
-when you pass `{}`. It is off unless you set it, and `false` turns it off.
+`observability`. The mark is `ratio` times the limit, rounded up: 80 here. With
+`{}`, `ratio` is 0.8. The event is off unless you set `nearLimit`, and `false`
+turns it off.
 
 - The event has the limiter's `component`, the `requestId` of the call if you
   pass one, and `metadata` with `action`, `limit`, `count` and `windowMs`. It
