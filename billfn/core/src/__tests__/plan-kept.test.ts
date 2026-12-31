@@ -230,6 +230,43 @@ describe('a plan the provider already changed', () => {
     expect(await env.customer()).toMatchObject({ priceId: 'price_max', status: 'canceled', access: 'inactive' });
   });
 
+  it('drops the plan of a provider subscription that a resume replaced before the write', async () => {
+    const env = await subscriber();
+    env.beforeWrite(() => mutate(env, 'resume', { ...state(), providerSubscriptionId: 'sub_replacement', raw: {} }));
+    await plan(env, 'max', '03');
+
+    expect((await env.stored()).providerSubscriptionId).toBe('sub_replacement');
+    expect(await env.customer()).toMatchObject({ priceId: 'price_basic', plan: 'basic' });
+  });
+
+  it('keeps the price kind of the purchase when a late message names the same price after a catalog edit', async () => {
+    const catalog = catalogOf();
+    const env = await subscriber(false, true, undefined, catalog);
+    await pay(env, 'pay_change', '05');
+    catalog.plans[0]!.prices[0]!.kind = 'one_time';
+    await plan(env, 'basic', '03', '06');
+
+    expect((await env.stored()).metadata).toMatchObject({ billfnPriceKind: 'subscription' });
+  });
+
+  it('changes no plan through an import whose operator could not be recorded', async () => {
+    const env = await subscriber();
+    await plan(env, 'max', '03');
+    env.now = at('04.000');
+    env.verify = async () => { await pay(env, 'pay_change', '05'); env.now = at('06.000'); return state('basic'); };
+    const create = env.db.create.bind(env.db);
+    env.db.create = async (args) => {
+      if (args.model === 'billingEvents' && args.data.type === 'billfn.subscription.imported') throw new Error('Event write unavailable');
+      return create(args);
+    };
+    await expect(env.verifyBy['a repeated import']()).rejects.toThrow('Event write unavailable');
+    expect(await env.stored()).toMatchObject({ priceId: 'price_max' });
+
+    env.db.create = create;
+    expect((await env.verifyBy['a repeated import']()).ok).toBe(true);
+    expect(await env.customer()).toMatchObject({ priceId: 'price_basic', providerChargeId: 'pay_change' });
+  });
+
   it('finishes a late plan message whose entitlements could not be written', async () => {
     const env = await subscriber();
     await pay(env, 'pay_change', '05');
@@ -305,6 +342,32 @@ describe('6 payments have a time of their own', () => {
     env.now = at('13.000');
     expect(await refund(env, id)).toEqual({ status: 200, charge: 'pay_2' });
   });
+
+  it.each([['max', undefined], ['basic', 'price_basic']] as const)(
+    'names the price of a late payment to the refund approval only while the plan did not change after it (%s)', async (name, priceId) => {
+      const env = await subscriber();
+      await pay(env, ...prior);
+      await plan(env, name, '10');
+      await pay(env, 'pay_2', '09', '11');
+      env.now = at('13.000');
+      expect(await refund(env, 'pay_2')).toEqual({ status: 200, charge: 'pay_2' });
+
+      expect(env.approvals.at(-1)?.priceId).toBe(priceId);
+    });
+
+  it.each([['03', undefined], ['05', undefined], ['08', 'price_max']] as const)(
+    'names the price of a payment of :%s after a change through BillFn from :04 to :06 as %s', async (second, priceId) => {
+      const env = await subscriber();
+      env.now = at('04.000');
+      env.change = async () => { env.now = at('06.000'); return { operationStatus: 'applied', billingState: state('max') }; };
+      env.live = state('max');
+      await env.ask('max');
+      await pay(env, 'pay_2', second, '09');
+      env.now = at('13.000');
+      expect(await refund(env, 'pay_2')).toEqual({ status: 200, charge: 'pay_2' });
+
+      expect(env.approvals.at(-1)?.priceId).toBe(priceId);
+    });
 
   it.each(['refund.succeeded', 'dispute.lost'])('takes the access away through %s on the latest payment', async (type) => {
     const env = await lateSecondPayment();
@@ -484,6 +547,27 @@ describe('the first activation names a product the catalog gave to another use',
     expect(await env.customer()).toEqual({ priceId: `price_${expected}`, status: 'active', providerChargeId: 'pay_first', plan: expected, access: 'active' });
     expect(await env.db.findMany({ model: 'subscriptions', namespace: 'billfn', where: [] })).toHaveLength(1);
   });
+
+  it.each([['a scheduled change', 'subscription.renewed', undefined], ['a price id', 'subscription.plan_changed', 'price_squad']] as const)(
+    'does not let the checkout decide between two plans that still sell its product when %s names one', async (_name, type, priceId) => {
+      const env = await subscriber(false, false);
+      await env.db.updateMany({
+        model: 'checkoutSessions', namespace: 'billfn', where: [{ field: 'checkoutSessionId', operator: 'eq', value: (await env.checkout()).checkoutSessionId }],
+        data: { planKey: 'team', priceId: 'price_team', providerProductId: 'pdt_team' }
+      });
+      env.verify = async () => ({ ...state('team'), providerChargeId: 'pay_first' });
+      await env.verifyCheckout();
+      await plan(env, 'max', '03');
+      await plan(env, 'team', '04');
+      expect(await env.customer()).toMatchObject({ plan: 'max' });
+      env.now = at('05.000');
+      env.change = async () => ({ operationStatus: 'applied', billingState: state('max') });
+      if (!priceId) await env.billfn.changeSubscription({ subject, targetPriceId: 'price_squad', effectiveAt: 'next_renewal' });
+      env.now = at('10.000');
+      await env.deliver(state('team'), at('10'), type, { priceId });
+
+      expect(await env.customer()).toMatchObject({ priceId: 'price_squad', plan: 'squad' });
+    });
 
   it('does not let a checkout decide the plan when two hold the subscription, or after a change to the plan that sells the product now', async () => {
     const catalog = catalogOf();

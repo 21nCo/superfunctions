@@ -5086,8 +5086,10 @@ async function applyVerificationState(
     liveStateSuperseded = Boolean(baseSubscription && !input.occurredAt && supersededBefore &&
       (named?.tieLost || isProviderEventOlderThanSubscription(baseSubscription, supersededBefore)));
     if (baseSubscription && named && (order !== 'apply' || liveStateSuperseded)) {
-      // Inside a committed mutation's window the read decides the plan.
-      const written = await writeLateFacts(deps, input, baseSubscription, order === 'reconcile' ? { ...named, plan: null } : named);
+      // Inside a committed mutation's window the read decides the plan. A replaced provider subscription names none.
+      const { providerSubscriptionId: reference } = input.state;
+      const replaced = reference && baseSubscription.providerSubscriptionId && reference !== baseSubscription.providerSubscriptionId;
+      const written = await writeLateFacts(deps, input, baseSubscription, order === 'reconcile' || replaced ? { ...named, plan: null } : named);
       if (written) {
         baseSubscription = written;
         continue;
@@ -5435,10 +5437,14 @@ async function writeLateFacts(
   const providerChargeId = charge ?? current.providerChargeId;
   const moved = planKey !== current.planKey || priceId !== current.priceId;
   const paid = asRecord(current.metadata?.[CHARGE_PRICE_METADATA_KEY]);
+  // Like `chargePriceForWrite`: a price reported for a kept charge does not say which price that charge paid. Nor does the
+  // row's price for a new charge that is older than its plan, when the plan changed since the charge it replaces.
+  const unpriced = charge && charge !== current.providerChargeId
+    ? paid && paid.providerChargeId === current.providerChargeId && compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0
+    : moved && !charge && paid?.providerChargeId !== providerChargeId;
   const facts = {
-    [PRICE_KIND_METADATA_KEY]: plan?.price.kind ?? current.metadata?.[PRICE_KIND_METADATA_KEY],
-    // Like `chargePriceForWrite`: a price reported for a kept charge does not say which price that charge paid.
-    [CHARGE_PRICE_METADATA_KEY]: moved && providerChargeId && !charge && paid?.providerChargeId !== providerChargeId
+    [PRICE_KIND_METADATA_KEY]: (moved && plan?.price.kind) || current.metadata?.[PRICE_KIND_METADATA_KEY],
+    [CHARGE_PRICE_METADATA_KEY]: unpriced && providerChargeId
       ? { providerChargeId, reported: { planKey, priceId } } : current.metadata?.[CHARGE_PRICE_METADATA_KEY],
     ...factTimes(current, at, null, { plan: Boolean(plan), charge: Boolean(charge) })
   };
@@ -5446,7 +5452,9 @@ async function writeLateFacts(
     const updatedAt = nextSubscriptionUpdatedAt(deps.now(), current.updatedAt);
     const next = { ...current, planKey, priceId, providerChargeId, updatedAt, metadata: { ...current.metadata, ...facts } };
     Object.assign(next, withPendingReplacements(next.metadata, await recordDroppedReferences(deps, current, next, Boolean(input.committedAt))));
-    return await writeOrderedSubscription(deps, current, next) ? next : (await getSubscriptionById(deps, current.id)) ?? current;
+    // An import records its operator before the row shows its plan.
+    const wrote = await (input.importAudit ? updateSubscriptionAfterImportAudit(deps, current, next, input.importAudit) : writeOrderedSubscription(deps, current, next));
+    return wrote ? next : (await getSubscriptionById(deps, current.id)) ?? current;
   }
   // A delivery that failed after that write finishes here.
   if (charge && input.checkoutSession && !input.checkoutSession.expiresAt) {
@@ -9817,7 +9825,9 @@ async function resolveNamedPlan(
   const exact = sold && linked.every((other) => other.checkoutSessionId === sold.checkoutSessionId) &&
     products.every((product) => product === sold.providerProductId);
   const plan = exact && sold.planKey !== resolved?.plan.planKey && resolvePlan(deps.catalog, sold.planKey);
-  const price = plan && plan.prices.find((candidate) => candidate.priceId === sold.priceId && candidate.provider === provider);
+  // While the sold price still sells the product, the catalog did not move it and the message may mean another plan.
+  const price = plan && plan.prices.find((candidate) => candidate.priceId === sold.priceId && candidate.provider === provider &&
+    candidate.providerProductId !== sold.providerProductId);
   return price ? { plan, price } : resolved;
 }
 

@@ -6,7 +6,9 @@
   or refund that crosses the change no longer writes the old plan back, and a
   plan event that arrives late still changes the plan and the price. A payment
   event that arrives late still links its charge, so a refund goes to the
-  newest payment and one that names it is no longer answered with `409`. Two
+  newest payment and one that names it is no longer answered with `409`. When
+  the plan changed after that payment, `refunds.authorize` gets no price for it,
+  as when the events arrive in order. Two
   payments with the same time end with the same charge in either order. A
   repeated `verifyCheckout`, for example a success page opened again, keeps the
   newest charge and a completed checkout. A restore takes the plan from the
