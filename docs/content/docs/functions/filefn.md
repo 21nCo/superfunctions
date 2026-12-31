@@ -19,14 +19,14 @@ FileFn is a self-hosted file management kernel you mount inside your own backend
 ## Install
 
 ```sh
-npm install filefn @superfunctions/db@^0.4.4 @superfunctions/storage-local
+npm install filefn@0.8.4 @superfunctions/db@0.4.4 @superfunctions/storage-local
 ```
 
-`filefn` re-exports `@filefn/server`. The published 0.8.4 release depends on `@superfunctions/db` 0.4.4, so the `^0.4.4` range installs one shared copy. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production, and add `@filefn/client` for browser uploads or `@filefn/processing` for background transforms.
+`filefn` 0.8.4 re-exports `@filefn/server` 0.8.4, which uses `@superfunctions/db` 0.4.4. Install `@filefn/client@0.5.1` for the published browser client. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production.
 
 ## Smallest example
 
-Start a local FileFn server with an in-memory database and temporary directory, then list its configured policies:
+With Node.js 22 or later, save this as `example.mjs`. It creates a FileFn server with an in-memory database and a temporary directory, then lists its configured policies.
 
 ```js
 import { mkdtemp, rm } from "node:fs/promises";
@@ -63,7 +63,7 @@ try {
 }
 ```
 
-Expect HTTP 200 with the `public-image` policy metadata. For production, use a durable `@superfunctions/db` adapter, persistent object storage, and a real session resolver in `auth.resolveSession`.
+Run `node example.mjs`. Expect HTTP 200 with the `public-image` policy metadata. For production, use a durable `@superfunctions/db` adapter, persistent object storage, and a real session resolver in `auth.resolveSession`.
 
 ## Server setup
 

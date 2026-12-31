@@ -29,7 +29,7 @@ cp docs/content/docs/super-console/local-installation.mjs .
 sh docs/content/docs/super-console/start-local.sh
 ```
 
-Open [the local console](http://127.0.0.1:4178/sign-in). Sign in with `operator@example.test` and `test-password-for-local-console`. The Overview opens with no function modules. This setup uses the AuthFn session flow. Its shell exposes only the registry and overview to the signed-in local operator.
+Once the script is running, open `http://127.0.0.1:4178/sign-in` in your browser. Sign in with `operator@example.test` and `test-password-for-local-console`. The Overview opens with no function modules. This setup uses the AuthFn session flow. Its shell exposes only the registry and overview to the signed-in local operator.
 
 ## Connect your services
 
