@@ -25,6 +25,27 @@ test("verifies the IPv4 listener on a host without an IPv6 table", async () => {
   await assert.rejects(linuxListener(port, read("EACCES")), { code: "EACCES" });
 });
 
+test("verifies the loopback listener beside another user's listener on a separate address", async () => {
+  const littleEndian = endianness() === "LE";
+  const loopback = littleEndian ? "0100007F" : "7F000001";
+  const separateAddress = littleEndian ? "1500FEA9" : "A9FE0015";
+  const allocationUid = 1000;
+  const otherUid = 0;
+  const row = (address, uid, inode) => `0: ${address}:1F90 00000000:0000 0A 0 0 0 ${uid} 0 ${inode}\n`;
+  const unrelated = row(separateAddress, otherUid, 41);
+  const application = row(loopback, allocationUid, 42);
+  const listener = (ipv4, ipv6 = "") =>
+    linuxListener(port, async path => path.endsWith("tcp6") ? ipv6 : ipv4, allocationUid);
+
+  assert.equal(await listener(unrelated), undefined);
+  assert.equal(await listener(unrelated + application), "42");
+  assert.equal(await listener(application + unrelated), "42");
+  await assert.rejects(listener(application + row("00000000", otherUid, 43)));
+  await assert.rejects(listener(application + row(separateAddress, allocationUid, 43)));
+  await assert.rejects(listener(application + row(loopback, otherUid, 43)));
+  await assert.rejects(listener(application, row("0".repeat(32), otherUid, 43)));
+});
+
 const service = (generation, overrides = {}) => ({
   operationId: `test-operation-${generation}`,
   generation,

@@ -57,10 +57,12 @@ export function callerFields(request: Request): [string, string][] {
 /** A gateway whose host callbacks and backends record every request they are given. */
 export function createHarness(
   initial = placement('us-east-1', 1),
-  overrides: Partial<AuthFnCanonicalGatewayOptions<string>> = {}
+  overrides: Partial<AuthFnCanonicalGatewayOptions<string>> = {},
+  cellDirectory?: AuthFnCanonicalGatewayOptions<string>['placementDirectory']
 ) {
   const directory = createInMemoryAuthFnPlacementDirectory([initial]);
   const dispatched: Request[] = [];
+  const handled: Request[] = [];
   const resolved: Request[] = [];
   const cells = new Map(['us-east-1', 'eu-west-1'].map((regionId) => [
     regionId,
@@ -68,7 +70,7 @@ export function createHarness(
       routing: {
         mode: 'gateway',
         publicAuthority: AUTHORITY,
-        placementDirectory: directory,
+        placementDirectory: cellDirectory ?? directory,
         identityKeyForIdentifier: (identifier) => identifier,
         identityKeyForUserId: (userId) => userId,
         cell: {
@@ -94,7 +96,10 @@ export function createHarness(
     resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: regionId }),
     dispatch: async (regionId, request) => {
       dispatched.push(request.clone());
-      return cells.get(regionId)!(request, {}, async () => Response.json({ regionId, body: await request.text() }));
+      return cells.get(regionId)!(request, {}, async () => {
+        handled.push(request);
+        return Response.json({ regionId, body: await request.text() });
+      });
     },
     handleGlobal: (request) => {
       dispatched.push(request.clone());
@@ -109,5 +114,5 @@ export function createHarness(
   });
   const send = (path: string, headers: [string, string][], init: RequestInit = {}) =>
     gateway.handle(new Request(`${AUTHORITY}${path}`, { ...init, headers }));
-  return { directory, dispatched, resolved, send };
+  return { directory, dispatched, handled, resolved, send, handle: gateway.handle };
 }

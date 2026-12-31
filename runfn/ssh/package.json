@@ -1,6 +1,6 @@
 {
   "name": "@runfn/ssh",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenSSH adapter for RunFn machines on a trusted Linux host",
   "type": "module",
   "exports": {

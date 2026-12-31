@@ -1784,12 +1784,21 @@ importers:
       '@authfn/client':
         specifier: ^0.6.0
         version: link:../client
+      '@sveltejs/package':
+        specifier: ^2.5.8
+        version: 2.5.8(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.17
+      '@uifn/components-svelte':
+        specifier: 0.0.33
+        version: 0.0.33(svelte@5.59.2(@typescript-eslint/types@8.47.0))
       svelte:
         specifier: ^5.0.0
         version: 5.59.2(@typescript-eslint/types@8.47.0)
+      svelte-check:
+        specifier: 4.7.6
+        version: 4.7.6(picomatch@4.0.7)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)
       typescript:
         specifier: ^5.6.0
         version: 5.9.3
@@ -3296,6 +3305,9 @@ importers:
       tailwindcss:
         specifier: ^4.0.0
         version: 4.2.2
+      tsx:
+        specifier: 4.21.0
+        version: 4.21.0
       typescript:
         specifier: ^5.0.0
         version: 5.9.3

@@ -16,6 +16,26 @@ to exercise the actual migration, isolation, concurrent mutation, and rollback
 contracts; without it, those PostgreSQL tests are explicitly skipped, not evidence
 of database integration readiness.
 
+## Server setup
+
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. Export a SecFn declaration from its own module. The
+Superfunctions CLI can read its versioned schema without a database, network
+access, or a key.
+
+```ts
+// secfn-app.ts
+import { secfn } from "@secfn/server";
+
+export const secrets = secfn();
+```
+
+At runtime, import `secrets` and call `secrets.createServer({ database, encryption })`
+with your adapter and key configuration. See [schema and migrations](https://secfn.com/docs/migrations)
+for the CLI configuration. Existing apps can still use the deprecated
+`createSecFnServer({ database, ...options })` or pass `db` as an alias. If both
+names are supplied, they must refer to the same adapter.
+
 ## Example on PostgreSQL
 
 Start with an empty PostgreSQL 15+ database and export its connection URL as
@@ -32,8 +52,8 @@ npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.6.2 drizz
 npm install --save-dev @superfunctions/cli@0.2.4 typescript@5.9.3 drizzle-kit@0.31.11 @types/node@22 @types/pg
 ```
 
-Save this as `superfunctions.config.js`. The CLI reads the SecFn declaration
-from the example below and generates its Drizzle table definitions.
+Save this as `superfunctions.config.js`. The CLI finds the one-step server
+setup in the 0.0.6 example and generates its Drizzle table definitions.
 
 ```js
 import { defineConfig } from "@superfunctions/cli";
