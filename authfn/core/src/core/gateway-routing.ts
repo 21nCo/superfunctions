@@ -610,8 +610,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     identityKey: string,
     cacheMode: PlacementCacheMode,
     abandoned?: AbortSignal,
-    rejectUnreadable = false
+    oauthDeadline?: number
   ): Promise<AuthFnIdentityPlacement | null> {
+    const rejectUnreadable = oauthDeadline !== undefined;
     const cached = cache.get(identityKey);
     if (
       cacheMode !== 'bypass'
@@ -624,7 +625,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       return cached.placement;
     }
     const placement = await readDirectoryPlacement(options.placementDirectory, identityKey, rejectUnreadable);
-    if (abandoned?.aborted) return placement;
+    if (abandoned?.aborted || (oauthDeadline !== undefined && Date.now() >= oauthDeadline)) return placement;
     if (placement) cachePlacement(identityKey, placement);
     else cache.delete(identityKey);
     return placement;
@@ -637,7 +638,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
     abandoned?: AbortSignal
   ): Promise<AuthFnIdentityPlacement> {
     const existing = oauthEndpointOf(request)
-      ? await readOAuthRouting(request, (signal) => loadPlacement(identity.identityKey, cacheMode, signal, true))
+      ? await readOAuthRouting(request, (signal, deadline) => loadPlacement(identity.identityKey, cacheMode, signal, deadline))
       : await loadPlacement(identity.identityKey, cacheMode, abandoned);
     if (existing) return requireActivePlacement(existing);
     if (!identity.allowInitialPlacement) {
@@ -831,7 +832,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable', 'identity-mismatch'].includes(inactive)) {
         cancelBody(response.body);
         if (inactive === 'absent') {
-          const current = await readOAuthRouting(ingress, (signal) => loadPlacement(identity.identityKey, 'bypass', signal, true));
+          const current = await readOAuthRouting(ingress, (signal, deadline) => loadPlacement(identity.identityKey, 'bypass', signal, deadline));
           if (current) {
             requireActivePlacement(current);
             return fail(new AuthFnPlacementDirectoryUnavailableError());
@@ -1159,8 +1160,19 @@ async function boundedPlacementRead<T>(
   }
 }
 
-async function readOAuthRouting<T>(request: Request, read: (abandoned: AbortSignal) => Promise<T>): Promise<T> {
-  const result = await boundedPlacementRead(read, request.signal, Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS);
+async function readOAuthRouting<T>(
+  request: Request,
+  read: (abandoned: AbortSignal, deadline: number) => Promise<T>
+): Promise<T> {
+  const deadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
+  const result = await boundedPlacementRead(async (abandoned) => {
+    try {
+      return await read(abandoned, deadline);
+    } finally {
+      // A synchronous lookup can settle before the queued timeout callback runs.
+      if (Date.now() >= deadline) throw new AuthFnPlacementDirectoryUnavailableError();
+    }
+  }, request.signal, deadline);
   if (!result.settled) {
     throw result.reason === 'aborted' ? canceledBodyError() : new AuthFnPlacementDirectoryUnavailableError();
   }
@@ -2091,6 +2103,7 @@ async function readDirectoryPlacement(
   let placement: AuthFnIdentityPlacement | null;
   try {
     const record = rejectUnreadable ? await directory.get(identityKey, { rejectUnreadable }) : await directory.get(identityKey);
+    if (rejectUnreadable && record != null && !record) throw new AuthFnPlacementDirectoryUnavailableError();
     placement = record ? clonePlacement(record) : null;
   } catch {
     throw new AuthFnPlacementDirectoryUnavailableError();

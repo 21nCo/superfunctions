@@ -283,6 +283,43 @@ describe('gateway answers for sign-in requests', () => {
     expect(dispatched).toEqual([]);
   });
 
+  it.each([false, 0, ''])('rejects a falsy directory or index record (%j) before routing sign-in', async (record) => {
+    const directory = createInMemoryAuthFnPlacementDirectory();
+    vi.spyOn(directory, 'get').mockResolvedValue(record as never);
+    const viaDirectory = await setup({ oauthCredentialErrors: true, placementDirectory: directory });
+    const viaIndex = await setup(undefined, { locate: async () => record as never });
+
+    for (const { dispatched, post } of [viaDirectory, viaIndex]) {
+      for (const [path, body] of [[TOKEN, codeForm()], [REVOKE, `token=${REFRESH}`]]) {
+        const response = await post(path, body);
+        expect([response.status, await response.text()]).toEqual([503, JSON.stringify(UNAVAILABLE)]);
+      }
+      expect(dispatched).toEqual([]);
+    }
+  });
+
+  it('refuses a placement that settles after the deadline before the timeout callback runs', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+    try {
+      const directory = createInMemoryAuthFnPlacementDirectory([placement('eu-west-1', 1)]);
+      const get = vi.spyOn(directory, 'get').mockImplementationOnce(async () => {
+        // Move the clock without running timers, as when the lookup holds the event loop.
+        vi.setSystemTime(START + AUTHFN_BODY_READ_TIMEOUT_MS + 1);
+        return placement('eu-west-1', 1);
+      });
+      const { dispatched, post } = await setup({ oauthCredentialErrors: true, placementDirectory: directory });
+      const late = await post(TOKEN, codeForm());
+      expect([late.status, await late.json()]).toEqual([503, UNAVAILABLE]);
+      expect(dispatched).toEqual([]);
+
+      expect((await post(TOKEN, codeForm())).status).toBe(200);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('bounds a stalled placement read (retry=%s)', async (retry) => {
     vi.useFakeTimers();
     try {
