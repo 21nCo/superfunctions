@@ -44,6 +44,8 @@ describe('@authfn/svelte package entries', () => {
     expect(manifest.main).toBe(entry.default);
     expect(manifest.peerDependencies).toMatchObject({ '@authfn/client': expect.any(String), svelte: '^5.0.0' });
     expect(manifest.peerDependenciesMeta['@authfn/client']?.optional).toBeUndefined();
+    const rootJs = readFileSync(new URL(entry.default, buildRoot), 'utf8');
+    expect(rootJs).toMatch(/\/\/# sourceMappingURL=data:application\/json;base64,/);
 
     const rootTypes = readFileSync(new URL(entry.types, buildRoot), 'utf8');
     for (const name of [
