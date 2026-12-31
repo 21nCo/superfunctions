@@ -48,6 +48,7 @@ import {
   snapshotKvChange,
   updateKvRecordMerging,
 } from "../mutation/kv-merge.js";
+import { removeDeletedRecordGrants } from "../mutation/deleted-record-grants.js";
 import { stripReadonlyCapabilityFields } from "../mutation/execute.js";
 import {
   executeShare,
@@ -72,6 +73,8 @@ import {
   type DatafnCommitEventsConfig,
 } from "../commit-events.js";
 import { validateShareableOperationAccess } from "../../validation/authz.js";
+import { applyRelationInheritanceForUnshare } from "../relations/inheritance.js";
+import { lookForOlderTable } from "../migration/spv2.js";
 import type { DatafnPushRevision } from "@datafn/core";
 import {
   deferFailedShareCompensation,
@@ -1116,6 +1119,10 @@ export async function executePush(
             path: unshareResult.path,
           };
         }
+        await applyRelationInheritanceForUnshare({
+          db: targetDb, schema, namespace, parentResource: mut.resource, parentId: mut.scope === "resource" ? null : mut.id,
+          ...unshareResult, keepShared: true,
+        });
         if (!unshareResult.deleted) {
           return { ok: true, changes: [] };
         }
@@ -1283,6 +1290,13 @@ export async function executePush(
   for (const mutation of request.mutations) {
     const mut = mutation as any;
     let permissionDirectoryTaskId: string | null = null;
+    const removeGrantsAfterDelete = async (removed: boolean) => {
+      for (const taskId of mut.operation === "delete" ? await removeDeletedRecordGrants({ db, schema, resource: mut.resource, id: mut.id, removed, namespace, regionId: multiRegionRuntime?.regionId, logger }) : []) {
+        // The caller settles the last task.
+        if (permissionDirectoryTaskId) await reconcilePermissionDirectoryAfterSettlement();
+        permissionDirectoryTaskId = taskId;
+      }
+    };
     const reconcilePermissionDirectoryAfterSettlement = async (
       durableUnshare = false,
     ) => {
@@ -1320,7 +1334,7 @@ export async function executePush(
           // The database mutation and durable task have already committed.
           // Keep the client result stable and let scheduled draining retry.
           logger?.error("Push permission directory reconciliation deferred", {
-            error: String(error),
+            error: mut.operation === "delete" ? "not logged, as it can name the record" : String(error),
             operation: mut.operation,
             resource: mut.resource,
             taskId: permissionDirectoryTaskId,
@@ -1425,6 +1439,7 @@ export async function executePush(
       }
     }
 
+    await lookForOlderTable(db, schema, mut, namespace);
     const captureDeletes = !!commitEvents && commitEventsWriteMayDelete(schema, commitEvents, mut);
     const notificationTarget = isKvResource(mut.resource) &&
       (mut.operation === "share" || mut.operation === "unshare")
@@ -1603,6 +1618,7 @@ export async function executePush(
         replayStoredResult(mut, txReplay);
       } else if (mutationSucceeded) {
         noteBatchRevisions(mutationRecorded);
+        await removeGrantsAfterDelete(mutationRecorded.length > 0);
         await reconcilePermissionDirectoryAfterSettlement(true);
         await recordMutationSuccess(mut, mutationRevision, storedWithWrite);
       }
@@ -1711,6 +1727,7 @@ export async function executePush(
           changeTrackingFailed = true;
         }
 
+        await removeGrantsAfterDelete(changes.length > 0);
         await reconcilePermissionDirectoryAfterSettlement(true);
         if (changeTrackingFailed) {
           await recordMutationFailure(mut, "INTERNAL", "Change tracking failed", "$");

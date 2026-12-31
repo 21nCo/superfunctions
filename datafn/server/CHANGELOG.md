@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.10.3
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1 or later in 0.2.x. No schema change and no
+re-indexing. We recommend this update to every app with `shareable` types that
+lets its users delete records through sync.
+
+### Fixed
+
+- Deleting a record through sync removes the shares given on that record. Until
+  now these shares stayed, and a record that came back under the same ID was open
+  to the same people. The shares are removed right after the delete, also in the
+  older permission tables while they are in use. A delete through sync that finds
+  no record ends the shares that are left under the ID as well, but not those in
+  an older permission table.
+- Unsharing a parent through sync ends the access that its records inherit from
+  it, as an unshare by mutation does. Through sync, the access stays while
+  another share of the person still covers the parent.
+- Unsharing a parent also ends the access inherited further down, from a record
+  below it that no other share opens to the person. A folder that the person
+  made stays theirs, but the access they inherited through it to records of
+  others ends with the parent. While the server reads the older permission
+  tables, this reaches records below parents of the same type only.
+- Unsharing a parent ends the inherited access also when the ID of the parent
+  holds a colon, as the IDs that the client creates do.
+- Unsharing a record, or a whole type, for a person who has no share on it ends
+  what is left: a share in the older permission table, and the access inherited
+  from the record, from an earlier one with that ID or from the records of the
+  type. Access from a record that another share of the person still covers stays.
+- Unsharing also ends the person's shares in the older permission table when the
+  server reads that table but no longer writes to it, and those that the app
+  stored there under IDs of its own. When the server sees that the older table
+  exists but cannot read or clear it, the unshare fails instead of answering that
+  it is done. It also fails when the database does not let the server find out
+  whether that table exists, for example when rights are given table by table. A
+  database adapter without transactions can have ended the current share by then.
+- Unsharing a parent ends the inherited access of exactly this person, also in a
+  database that does not tell upper and lower case apart.
+- Where the inherited access is ended, the server gives the person nothing more
+  from the parent. A device that already has copies of the records inside can
+  keep them, also after a new clone. This is not new in 0.10.3.
+- When a permission table cannot be read or cleared, the delete goes through as
+  before. Shares that could not be removed stay, and the server logs a warning
+  that names the table.
+- The server has to read its permission tables and records from the main
+  database. Behind a read replica or a query cache, such as the one Cloudflare
+  Hyperdrive has on by default, the shares of a deleted record can stay, without
+  a warning.
+
 ## 0.10.2
 
 Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs

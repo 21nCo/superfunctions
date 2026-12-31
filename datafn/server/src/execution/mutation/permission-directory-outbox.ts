@@ -5,6 +5,7 @@ import type { DatafnLogger } from "../../logger.js";
 import type { DatafnMultiRegionRuntimeConfig } from "../../plugins/multi-region.js";
 import { ensureInternalTable } from "../internal-tables.js";
 import {
+  ERASE_GRANTS_OPERATION,
   syncDatafnPermissionGrantAfterCommit,
   type DatafnErasedPermissionGrant,
   type DatafnPermissionGrantSnapshot,
@@ -363,7 +364,8 @@ export async function drainPermissionDirectorySync(
       next_attempt_at: new Date(Date.now() + retryDelaySeconds * 1000).toISOString(),
     });
     logger?.error("Permission directory reconciliation deferred for retry", {
-      error: String(error),
+      // The error can name the record. For removed shares it is only in the task.
+      error: String(task.mutation).includes(`"operation":"${ERASE_GRANTS_OPERATION}"`) ? "see last_error of the task" : String(error),
       operation: "permission-directory-outbox",
       taskId,
     });

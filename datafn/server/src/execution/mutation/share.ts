@@ -14,6 +14,7 @@ import {
   getSpv2MigrationRuntimeConfig,
   mirrorGrantToLegacyV1,
   removeLegacyV1Grant,
+  removeLegacyV1Shares,
 } from "../migration/spv2.js";
 import {
   deleteDatafnPermissionGrant,
@@ -137,6 +138,19 @@ function getPermissionEntryId(
   principalId: string,
 ): string {
   return `${resourceType}:${resourceNs}:${resourceId ?? "*"}:${principalId}`;
+}
+
+/**
+ * Whether a row holds exactly these values. A database can find rows whose values differ in case or
+ * accents. The adapter hides the namespace column, whose name can be resourceNs: then the id of a
+ * share tells the namespace, if the server made it (see getPermissionEntryId).
+ */
+export function holdsExactly(row: object, values: Record<string, unknown>): boolean {
+  const { id, resourceType, resourceId, principalId } = row as Record<string, unknown>;
+  const [start, end] = [`${resourceType}:`, `:${resourceId ?? "*"}:${principalId}`];
+  const resourceNs = String(id).startsWith(start) && String(id).endsWith(end) && String(id).slice(start.length, -end.length);
+  const held: Record<string, unknown> = { ...(resourceNs && { resourceNs }), ...row };
+  return Object.entries(values).every(([field, value]) => !(field in held) || held[field] === value);
 }
 
 /** DATA-98: the outbox operation that removes erased grants' directory entries. */
@@ -829,7 +843,7 @@ export async function executeUnshare(
   logger?: DatafnLogger,
   multiRegionRuntime?: DatafnMultiRegionRuntimeConfig | null,
 ): Promise<
-  | { ok: true; deleted: boolean; changeId: string }
+  | { ok: true; deleted: boolean; changeId: string; principalId: string; olderShares: Record<string, unknown>[] }
   | { ok: false; code: string; message: string; path: string }
 > {
   const shareableConfig = getShareableConfig(resolvedCapabilities);
@@ -943,30 +957,19 @@ export async function executeUnshare(
     principalId: unsharePrincipalId,
   }, multiRegionRuntime ?? null);
 
-  if (!existingPermission) {
-    return {
-      ok: true,
-      deleted: false,
-      changeId,
-    };
-  }
-
-  await db.delete({
+  if (existingPermission) await db.delete({
     model: permissionsTable,
     where: [{ field: "id", operator: "eq", value: changeId }],
     namespace,
   });
-  await removeLegacyV1Grant({
-    db,
-    namespace,
-    resource: mutation.resource,
-    resourceId,
-    principalId: unsharePrincipalId,
-  });
+  // The older table can hold a share that the current one does not have.
+  const olderShares = await removeLegacyV1Shares(db, namespace, mutation, resourceId, unsharePrincipalId);
   return {
     ok: true,
-    deleted: true,
+    deleted: !!existingPermission,
     changeId,
+    principalId: unsharePrincipalId,
+    olderShares,
   };
 }
 
