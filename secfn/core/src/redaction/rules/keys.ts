@@ -1340,7 +1340,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (singleQuoted) work.step(quote - from + 1);
     const outer = inHeader;
     inHeader = outer && !(singleQuoted && quote < to);
-    const schemeAfterReplacement = learnCredential(valueStart, from, to, quotes);
+    const schemeAfterReplacement = learnCredential(valueStart, from, to, quotes, singleQuoted ? quote : -1);
     inHeader = outer;
     // An apostrophe can end an enclosing string or belong to the credential. Remember the prefix as well as the whole.
     if (singleQuoted && quote < to) learnCredential(valueStart, from, quote, quotes);
@@ -1385,7 +1385,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     return !AFTER_CLOSING_QUOTE.test(next) || quoteFollows(index);
   };
   /** Remembers the credential and reports whether a replacement was followed by a scheme with no credential yet. */
-  const learnCredential = (valueStart: number, from: number, to: number, quotes: Quotes): boolean => {
+  const learnCredential = (valueStart: number, from: number, to: number, quotes: Quotes, closingQuote = -1): boolean => {
     const wordEnd = (at: number): number => {
       let end = at;
       while (end < to && !headerBlank(input[end])) end += 1;
@@ -1399,6 +1399,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       return next;
     };
     let start = from;
+    let coveredQuote = -1;
     let scheme = valueStart >= 0 && from > valueStart ? written.slice(valueStart, from).trimEnd().toLowerCase() : "";
     const replacement = valueStart >= 0 ? replacementEnd(valueStart, to, true) : -1;
     let afterReplacement = replacement >= 0;
@@ -1442,6 +1443,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         }
         scheme = first.toLowerCase();
         start = next;
+      } else if (closingQuote > start && closingQuote < word && markerEndAt(start, closingQuote) !== closingQuote) {
+        // The separate capture up to the enclosing quote reads the same prefix of this lone word.
+        coveredQuote = closingQuote;
       }
     }
     if (start !== valueStart) {
@@ -1451,11 +1455,11 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         afterReplacement = true;
       }
     }
-    learnToken(start, to, quotes, start === valueStart, scheme, afterReplacement);
+    learnToken(start, to, quotes, start === valueStart, scheme, afterReplacement, coveredQuote);
     return false;
   };
   /** Remembers the credential at `start`; `whole` when it is the header's first word, which may be a lone scheme. */
-  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean, scheme: string, afterReplacement = false): void => {
+  const learnToken = (start: number, to: number, quotes: Quotes, whole: boolean, scheme: string, afterReplacement = false, coveredQuote = -1): void => {
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
     // Padding before a single quote that closes a string (`'… Authorization: Basic …='`) ends the credential there.
@@ -1475,7 +1479,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // A single quote can close the enclosing string or be part of the credential. Read the prefix of the credential
     // itself too, so an apostrophe in the scheme never stands in for the closing quote.
     const quote = quotes.single === null ? -1 : token.indexOf("'");
-    if (quote > 0) learnToken(start, start + quote, quotes, whole, scheme, afterReplacement);
+    if (quote > 0 && start + quote !== coveredQuote) learnToken(start, start + quote, quotes, whole, scheme, afterReplacement);
   };
   const run: Run = { from: 0, end: 0, added: [-1, -1], strings: { ends: new Set(), stray: -1 } };
   // The folded block last read in the current pass (see `Fold`).
