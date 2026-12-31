@@ -35,23 +35,35 @@ const fillPattern = (pattern: string, filler: number): string =>
 const fillPostgresText = (sql: Sql, text: SQL, filler: number): SQL => sql`regexp_replace(${text},
   E'([\\\\U00010000-\\\\U0010FFFF])', chr(${sql.raw(String(filler))}) || E'\\\\1', 'g')`;
 
-/** In UTF-8, the characters that take two UTF-16 units are those that start with one of these bytes. */
-const fillSqliteText = (sql: Sql, text: SQL, filler: number): SQL =>
-  ['F0', 'F1', 'F2', 'F3', 'F4'].reduce((filled, byte) => {
+function fillSqliteText(sql: Sql, platform: 'sqlite' | 'd1', text: SQL, filler: number): SQL {
+  const fill = sql.raw(`char(${filler})`);
+  // In UTF-8, the characters that take two UTF-16 units are those that start with one of these bytes.
+  const byLeadByte = ['F0', 'F1', 'F2', 'F3', 'F4'].reduce((filled, byte) => {
     const lead = sql.raw(`CAST(x'${byte}' AS TEXT)`);
-    return sql`replace(${filled}, ${lead}, char(${sql.raw(String(filler))}) || ${lead})`;
+    return sql`replace(${filled}, ${lead}, ${fill} || ${lead})`;
   }, text);
+  // D1 always stores UTF-8. A UTF-16 SQLite database has no such bytes, so there each character is read.
+  if (platform === 'd1') return byLeadByte;
+  return sql`CASE WHEN length(CAST('a' AS BLOB)) = 1 THEN ${byLeadByte} ELSE (
+    WITH RECURSIVE stored(t) AS (SELECT ${text}), each_char(i, c) AS (
+      SELECT 1, substr(t, 1, 1) FROM stored
+      UNION ALL SELECT i + 1, substr(t, i + 1, 1) FROM each_char, stored WHERE i < length(t)
+    ) SELECT group_concat(CASE WHEN unicode(c) > 65535 THEN ${fill} || c ELSE c END, '') FROM each_char
+  ) END`;
+}
 
 /**
  * The column's text with another character in place of NUL, where LIKE and GLOB stop
  * reading. replace() cannot search for NUL, but in JSON it is the text \u0000. Backslashes
- * step aside meanwhile, so that no other text looks like that escape.
+ * step aside meanwhile, so that no other text looks like that escape. The other character
+ * is also written as an escape: older SQLite versions refuse a raw one in JSON.
  */
 function sqliteTextWithoutNul(sql: Sql, column: unknown, [nul, backslash]: [number, number]): SQL {
   const [forNul, forBackslash] = [nul, backslash].map((code) => sql.raw(`char(${code})`));
+  const escapedForNul = sql.raw(`'\\u${nul.toString(16).padStart(4, '0')}'`);
   return sql`CASE WHEN instr(${column}, char(0)) > 0 THEN replace(json_extract(replace(json_quote(
     replace(replace(${column}, ${forBackslash}, ${forNul}), '\\', ${forBackslash})
-  ), '\\u0000', ${forNul}), '$'), ${forBackslash}, '\\') ELSE ${column} END`;
+  ), '\\u0000', ${escapedForNul}), '$'), ${forBackslash}, '\\') ELSE ${column} END`;
 }
 
 /**
@@ -98,7 +110,7 @@ export function likeSql(
       case 'sqlite': {
         const unused = standIns(field, pattern);
         const stored = sqliteTextWithoutNul(sql, column, unused);
-        const text = counts ? fillSqliteText(sql, stored, unused[0]) : stored;
+        const text = counts ? fillSqliteText(sql, platform === 'd1' ? 'd1' : 'sqlite', stored, unused[0]) : stored;
         const value = counts ? fillPattern(pattern, unused[0]) : pattern;
         const compiled = ignoreCase ? value : globPattern(value);
         if (platform === 'd1') assertD1LikePattern(operator, field, compiled);

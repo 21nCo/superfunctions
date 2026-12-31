@@ -301,8 +301,7 @@ const drafts = await adapter.findMany({
   accents, so a case-sensitive collation keeps `ilike` case-sensitive.
 - On PostgreSQL, every column that Drizzle returns as a string can be searched, such
   as `uuid`, `numeric` or a `date` in string mode, in the form a read returns.
-- On SQLite, the whole text counts, also after a NUL character. The database has to
-  use UTF-8, SQLite's default, for `_` to count an emoji as two.
+- On SQLite, the whole text counts, also after a NUL character.
 - `NULL` and values that are not read as a string match none of the four operators, so
   `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
   `connector: 'OR'` to include `NULL`.
