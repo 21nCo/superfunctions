@@ -4,139 +4,129 @@
  * with atomic-store, cache-store, and in-memory implementations.
  */
 
-import type { AtomicStoreAdapter, KVStoreAdapter } from "@superfunctions/db";
+import type { AtomicKVStoreAdapter, AtomicStoreAdapter, KVStoreAdapter } from "@superfunctions/db";
+import {
+  createInMemoryKVStore,
+  createRateLimiter,
+  type RateLimiter as SharedRateLimiter,
+} from "@superfunctions/middleware/rate-limit";
 
-/**
- * Rate limiter interface for checking request allowance.
- */
-export interface RateLimiter {
-  check(key: string, maxRequests: number, windowSeconds: number): Promise<{ allowed: boolean; remaining: number }>;
+interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
 }
 
-/**
- * Atomic-store-backed rate limiter using atomic INCR with TTL (RATE-002).
- * Key format: ratelimit:{endpoint}:{clientKey}:{windowId}
- */
-export class AtomicRateLimiter implements RateLimiter {
-  constructor(private atomicStore: AtomicStoreAdapter) {}
+export interface RateLimiter {
+  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult>;
+}
 
-  async check(key: string, maxRequests: number, windowSeconds: number): Promise<{ allowed: boolean; remaining: number }> {
-    const windowId = Math.floor(Date.now() / (windowSeconds * 1000));
-    const storeKey = `ratelimit:${key}:${windowId}`;
-    const count = (await this.atomicStore.incr({
-      key: storeKey,
-      by: 1,
-      ttlSeconds: windowSeconds,
-    })).value;
-    return {
-      allowed: count <= maxRequests,
-      remaining: Math.max(0, maxRequests - count),
-    };
+const sharedDefaults = { windowMs: 60_000, maxRequests: 0, keyPrefix: "ratelimit:" };
+
+// Counters are plain numbers at ratelimit:{endpoint}:{clientKey}:{windowId}.
+const storedCounter = {
+  ...sharedDefaults,
+  fixedWindowAlignment: "epoch",
+  epochCounterFormat: "compact",
+} as const;
+
+async function checkLimit(
+  limiter: SharedRateLimiter,
+  key: string,
+  maxRequests: number,
+  windowSeconds: number,
+  minimum = 0,
+): Promise<RateLimitResult> {
+  const limit = Math.max(minimum, Math.min(Math.floor(maxRequests), Number.MAX_SAFE_INTEGER) || 0);
+  const { allowed, remaining } = await limiter.check({
+    key,
+    limit,
+    windowSeconds,
+  });
+  return { allowed, remaining: allowed ? remaining + (maxRequests - limit) : remaining };
+}
+
+export class AtomicRateLimiter implements RateLimiter {
+  private limiter: SharedRateLimiter;
+
+  constructor(atomicStore: AtomicStoreAdapter) {
+    // check() at cost 1 needs only incr.
+    this.limiter = createRateLimiter({ ...storedCounter, atomicStore: atomicStore as AtomicKVStoreAdapter });
+  }
+
+  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
   }
 }
 
 export class CacheRateLimiter implements RateLimiter {
-  private locks = new Map<string, Promise<void>>();
+  private limiter: SharedRateLimiter;
 
-  constructor(private cacheStore: KVStoreAdapter) {}
-
-  async check(key: string, maxRequests: number, windowSeconds: number): Promise<{ allowed: boolean; remaining: number }> {
-    const windowId = Math.floor(Date.now() / (windowSeconds * 1000));
-    const storeKey = `ratelimit:${key}:${windowId}`;
-    return this.withLock(storeKey, async () => {
-      const current = Number(await this.cacheStore.get(storeKey) ?? "0");
-      const next = current + 1;
-      await this.cacheStore.set({
-        key: storeKey,
-        value: String(next),
-        ttlSeconds: windowSeconds,
-      });
-      return {
-        allowed: next <= maxRequests,
-        remaining: Math.max(0, maxRequests - next),
-      };
+  constructor(cacheStore: KVStoreAdapter) {
+    this.limiter = createRateLimiter({
+      ...storedCounter,
+      persistence: {
+        // Some caches answer undefined for a missing key, or the parsed number.
+        async get(key: string) {
+          const value: unknown = await cacheStore.get(key);
+          return value == null ? null : String(value);
+        },
+        set: (input: Parameters<KVStoreAdapter["set"]>[0]) => cacheStore.set(input),
+        delete: (key: string) => cacheStore.delete(key),
+      },
     });
   }
 
-  private async withLock<T>(key: string, work: () => Promise<T>): Promise<T> {
-    const previous = this.locks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const queued = previous.then(() => current);
-    this.locks.set(key, queued);
-    await previous;
-    try {
-      return await work();
-    } finally {
-      release();
-      if (this.locks.get(key) === queued) {
-        this.locks.delete(key);
-      }
-    }
+  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
   }
 }
 
-/**
- * In-memory sliding window rate limiter (RATE-003).
- * Uses a Map<string, { count, resetAt }> structure with lazy cleanup.
- * Single-process only — does NOT work across multiple processes.
- */
 export class MemoryRateLimiter implements RateLimiter {
-  private windows = new Map<string, { count: number; resetAt: number }>();
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private limiter: SharedRateLimiter;
+  private sweepTimer: ReturnType<typeof setInterval>;
 
   constructor(sweepIntervalMs = 60_000) {
-    // Periodic sweep to remove expired entries and prevent unbounded memory growth
-    this.sweepTimer = setInterval(() => this.sweep(), sweepIntervalMs);
-    // SRV-011: unref() so this timer doesn't keep the Node.js process alive
-    if (this.sweepTimer && typeof this.sweepTimer === "object" && "unref" in this.sweepTimer) {
-      (this.sweepTimer as NodeJS.Timeout).unref();
-    }
-  }
+    const store = createInMemoryKVStore();
+    const expiresAt = new Map<string, number>();
+    this.limiter = createRateLimiter({
+      ...sharedDefaults,
+      persistence: {
+        get: store.get,
+        delete: store.delete,
+        async set(input) {
+          await store.set(input);
+          if (input.ttlSeconds !== undefined) {
+            expiresAt.set(input.key, Date.now() + input.ttlSeconds * 1000);
+          }
+        },
+      },
+    });
 
-  async check(key: string, maxRequests: number, windowSeconds: number): Promise<{ allowed: boolean; remaining: number }> {
-    const now = Date.now();
-    const windowMs = windowSeconds * 1000;
-    const entry = this.windows.get(key);
-
-    if (!entry || now >= entry.resetAt) {
-      // Window expired or first request — start new window
-      this.windows.set(key, { count: 1, resetAt: now + windowMs });
-      return { allowed: true, remaining: maxRequests - 1 };
-    }
-
-    entry.count++;
-    return {
-      allowed: entry.count <= maxRequests,
-      remaining: Math.max(0, maxRequests - entry.count),
-    };
-  }
-
-  /** Remove all expired window entries */
-  private sweep(): void {
-    const now = Date.now();
-    for (const [key, entry] of this.windows) {
-      if (now >= entry.resetAt) {
-        this.windows.delete(key);
+    // The shared store expires entries on read. Sweep idle keys too so they
+    // don't accumulate after their clients stop making requests.
+    this.sweepTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [key, deadline] of expiresAt) {
+        if (now >= deadline) {
+          void store.delete(key);
+          expiresAt.delete(key);
+        }
       }
+    }, sweepIntervalMs);
+    if (typeof this.sweepTimer === "object" && "unref" in this.sweepTimer) {
+      this.sweepTimer.unref();
     }
   }
 
-  /**
-   * Stop the periodic sweep timer.
-   *
-   * LOW-034: **Must be called** when the limiter is no longer needed (e.g. on server
-   * shutdown) to allow the Node.js event loop to exit cleanly. Failing to call
-   * `destroy()` will keep the process alive indefinitely if the sweep timer was
-   * created without `.unref()` (older environments).
-   */
+  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+    // A window without a duration is over at once, so every hit is its first.
+    if (windowSeconds <= 0) return Promise.resolve({ allowed: true, remaining: maxRequests - 1 });
+    // Local mode has always admitted the first hit of a new window.
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds, 1);
+  }
+
   destroy(): void {
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer);
-      this.sweepTimer = null;
-    }
+    clearInterval(this.sweepTimer);
   }
 }
 

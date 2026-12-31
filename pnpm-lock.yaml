@@ -972,7 +972,7 @@ importers:
         specifier: 0.1.2
         version: link:../../packages/http-openapi
       '@superfunctions/middleware':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../../packages/middleware
       '@superfunctions/oauth-storage':
         specifier: 0.1.2
@@ -2642,6 +2642,9 @@ importers:
       '@superfunctions/db':
         specifier: 0.3.4
         version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.7)
+      '@superfunctions/middleware':
+        specifier: 0.4.2
+        version: link:../../packages/middleware
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
@@ -2803,6 +2806,9 @@ importers:
       '@superfunctions/http':
         specifier: 0.3.1
         version: link:../../packages/http
+      '@superfunctions/middleware':
+        specifier: 0.4.2
+        version: link:../../packages/middleware
       '@superfunctions/observability':
         specifier: 0.0.4
         version: link:../../packages/observability
@@ -3591,7 +3597,7 @@ importers:
   filefn/bare:
     dependencies:
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../server
 
   filefn/client:
@@ -3658,7 +3664,7 @@ importers:
         specifier: 0.4.2
         version: 0.4.2
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../server
       '@superfunctions/db':
         specifier: 0.4.0
@@ -3864,7 +3870,7 @@ importers:
         specifier: 0.4.4
         version: link:..
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../../server
       '@superfunctions/db':
         specifier: 0.2.0
@@ -3901,7 +3907,7 @@ importers:
         specifier: 0.2.0
         version: 0.2.0
       '@superfunctions/middleware':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../../packages/middleware
       '@superfunctions/observability':
         specifier: 0.0.4
@@ -8375,7 +8381,7 @@ importers:
   secfn/admin:
     dependencies:
       '@secfn/server':
-        specifier: 0.0.6
+        specifier: 0.0.7
         version: link:../server
       '@superfunctions/admin':
         specifier: 0.1.9
@@ -8616,7 +8622,7 @@ importers:
         specifier: 0.2.0
         version: 0.2.0
       '@superfunctions/middleware':
-        specifier: 0.4.1
+        specifier: 0.4.2
         version: link:../../packages/middleware
     devDependencies:
       '@superfunctions/db':
