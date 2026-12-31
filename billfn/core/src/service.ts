@@ -8311,7 +8311,7 @@ export async function resolveDodoOwnershipEvidence(
     (bySubscription && (bySubscription.provider !== provider || bySubscription.providerSubscriptionId !== providerSubscriptionId)) ||
     (byCharge && (byCharge.provider !== provider || byCharge.providerChargeId !== providerChargeId)) ||
     isImportPending(bySubscription) || isImportPending(byCharge) ||
-    (byCharge && providerSubscriptionId && byCharge.providerSubscriptionId !== providerSubscriptionId) ||
+    (byCharge?.providerSubscriptionId && providerSubscriptionId && byCharge.providerSubscriptionId !== providerSubscriptionId) ||
     (bySubscription && byCharge && bySubscription.id !== byCharge.id)
   ) {
     return null;
@@ -8338,20 +8338,17 @@ export async function resolveDodoOwnershipEvidence(
   }
   const raw = state.raw ?? {};
   const nativeCheckoutId = readString(raw, 'checkout_session_id');
-  const hint = input.checkoutReferenceId ?? readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id');
   const recordedCheckout = await findRecordedDodoCheckout(deps, state, nativeCheckoutId);
-  const checkoutSession = recordedCheckout ?? (!nativeCheckoutId && hint
-    ? await findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, hint)
-    : null);
+  const checkoutSession = recordedCheckout ?? (nativeCheckoutId ? null : await findHintedDodoCheckout(deps, [
+    input.checkoutReferenceId,
+    readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id')
+  ]));
   if (
     !checkoutSession || checkoutSession.provider !== provider ||
     (billingAccountId !== undefined && billingAccountId !== checkoutSession.billingAccountId) ||
     (checkoutSession.providerSubscriptionId && checkoutSession.providerSubscriptionId !== providerSubscriptionId) ||
     (selection && (selection.planKey !== checkoutSession.planKey || selection.priceId !== checkoutSession.priceId))
   ) {
-    return null;
-  }
-  if (!recordedCheckout && hint !== checkoutSession.checkoutSessionId && hint !== checkoutSession.providerCheckoutId) {
     return null;
   }
   const { providerCheckoutId, providerSubscriptionId: storedSubscriptionId } = checkoutSession;
@@ -8406,6 +8403,20 @@ async function findRecordedDodoCheckout(
   // A checkout stored under another session contradicts the session Dodo names. Only a payment link has none.
   const { providerCheckoutId } = found;
   return nativeCheckoutId && providerCheckoutId && !providerCheckoutId.startsWith('pay_') ? null : found;
+}
+
+/**
+ * The first checkout a lookup hint names exactly. A restore supplies its purchase reference, which can be a
+ * subscription ID that names no checkout, so the hint in the provider's record is tried after it. Neither is proof.
+ */
+async function findHintedDodoCheckout(deps: OwnershipEvidenceDeps, hints: Array<string | null | undefined>) {
+  for (const hint of hints) {
+    const found = hint ? await findCheckoutSessionByProviderRef(deps, 'dodo', undefined, undefined, hint) : null;
+    if (found && (found.checkoutSessionId === hint || found.providerCheckoutId === hint)) {
+      return found;
+    }
+  }
+  return null;
 }
 
 async function hasVerifiedImport(deps: OwnershipEvidenceDeps, subscription: BillFnSubscription) {
