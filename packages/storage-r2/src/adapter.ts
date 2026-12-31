@@ -197,13 +197,23 @@ function hasUnclearCharacter(characters: string): boolean {
   return XML_FORBIDDEN.test(characters) || /[\r\uFFFD]/.test(characters);
 }
 
-/** True when text outside CDATA has no single reading. Stricter than `decodeXml`, which also takes `&#X41;`. */
-function isUnreadable(raw: string): boolean {
+/** True when a "&" starts no valid reference. Stricter than `decodeXml`, which also takes `&#X41;`. */
+function hasUnknownReference(raw: string): boolean {
   const withoutReferences = raw.replace(XML_REFERENCE, (reference) => {
     const character = decodeXml(reference);
     return character === reference || XML_FORBIDDEN.test(character) ? reference : '';
   });
-  return withoutReferences.includes('&') || raw.includes(']]>') || hasUnclearCharacter(raw);
+  return withoutReferences.includes('&');
+}
+
+/** True when text outside CDATA has no single reading. */
+function isUnreadable(raw: string): boolean {
+  return hasUnknownReference(raw) || raw.includes(']]>') || hasUnclearCharacter(raw);
+}
+
+/** True when an attribute of an opening tag cannot be read. `]]>` and a carriage return are allowed there. */
+function hasUnreadableAttribute(openTag: string): boolean {
+  return hasUnknownReference(openTag) || hasUnclearCharacter(openTag.replaceAll('\r', ' '));
 }
 
 /** True when XML does not allow this comment, processing instruction or DOCTYPE inside an element. */
@@ -286,7 +296,7 @@ function readS3Document(xml: string): S3Document {
     const opening = XML_OPEN_TAG.exec(xml);
     if (!opening) return -1;
     const [, tag, name, selfClosing] = opening;
-    const element: XmlElement = { tag, name, text: '', hasChildren: false, unreadable: false };
+    const element: XmlElement = { tag, name, text: '', hasChildren: false, unreadable: hasUnreadableAttribute(opening[0]) };
     names.add(name);
     if (parent) parent.hasChildren = true;
     if (ownerClosed && (!parent || name === 'Error')) single = false;
@@ -556,7 +566,8 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
       return named !== undefined && named !== bucket;
     });
     // A code without one reading confirms nothing, so no name in the answer counts, nor a missing one beside it.
-    const isCodeUnclear = document.identifier('Code') === null &&
+    // Without any code, the error claims nothing and may say what it names.
+    const isCodeUnclear = code !== undefined && document.identifier('Code') === null &&
       ['Key', 'UploadId', 'Bucket', 'BucketName'].some((name) => document.identifier(name) !== undefined);
     // Without a name, only a plain code speaks for the object or upload of this request.
     const isPlainCode = code === undefined || decodeXml(XML_PLAIN_CODE.exec(text)?.[1] ?? '') === code;

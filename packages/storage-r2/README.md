@@ -153,8 +153,9 @@ has fewer keys than the limit.
   `R2RequestError` when there is none) and whose `statusCode` is the HTTP
   status. Its `Key` and `UploadId` are the object and upload the response
   names: `undefined` when it names none, `null` when that is not certain (it
-  cannot be read, the response names another bucket, or it names none and its
-  code is not plain text). Network failures and aborts are rethrown as `fetch` raised them.
+  cannot be read, the response names another bucket, the response names
+  something but its code cannot be read, or it names none and its code is not
+  plain text). Network failures and aborts are rethrown as `fetch` raised them.
   After a `statObject` HEAD returns 404, the adapter makes one ranged GET.
   A confirmed object miss includes `Key`. A 2xx or 416 response triggers
   one more HEAD for metadata. Any other probe result preserves

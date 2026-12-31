@@ -28,6 +28,12 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'a prefixed tag', fields: '<s3:UploadId>test-upload</s3:UploadId>', UploadId: 'test-upload' },
   { label: 'an attribute with ">" in double quotes', fields: '<UploadId note="a>b">test-upload</UploadId>', UploadId: 'test-upload' },
   { label: 'an attribute with ">" in single quotes', fields: `<UploadId note='a>"b'>test-upload</UploadId>`, UploadId: 'test-upload' },
+  ...['a & b', 'a&AMP;b', '&nbsp;', '&#X41;', '&#0;', 'a\uFFFDb'].flatMap((value) => [
+    { label: `a Key with the unreadable attribute ${JSON.stringify(value)}`, fields: `<Key note="${value}">test-key</Key><UploadId>test-upload</UploadId>`, Key: null, UploadId: 'test-upload' },
+    { label: `an UploadId with the unreadable attribute ${JSON.stringify(value)}`, fields: `<Key>test-key</Key><UploadId ok="1" note='${value}'>test-upload</UploadId>`, Key: 'test-key', UploadId: null },
+  ]),
+  { label: 'attributes with known references', fields: `<Key note="a&amp;b&#38;&#x41;">test-key</Key><UploadId\r\nnote='&lt;]]>&quot;'>test-upload</UploadId>`, Key: 'test-key', UploadId: 'test-upload' },
+  { label: 'an unreadable attribute of another field', fields: '<Message note="a & b">test</Message><Key>test-key</Key>', Key: 'test-key' },
   { label: 'the same value twice', fields: '<UploadId>test-upload</UploadId><UploadId>test-upload</UploadId>', UploadId: 'test-upload' },
   { label: 'different values', fields: '<UploadId>test-upload</UploadId><UploadId>test-other</UploadId>', UploadId: null },
   { label: 'a value and an empty one', fields: '<UploadId>test-upload</UploadId><UploadId/>', UploadId: null },
@@ -176,6 +182,11 @@ describe('S3 error fields', () => {
       expect(error.$metadata).toEqual({ httpStatusCode: 404, requestId: undefined });
     }
   );
+
+  it.each(['<Code/>', '<Code></Code>', '<Code><![CDATA[]]></Code>'])('keeps readable identifiers beside the empty code %s', async (code) => {
+    expect(await abortError(`<Error>${code}<Key>test-key</Key><UploadId>test-upload</UploadId></Error>`))
+      .toMatchObject({ name: 'R2RequestError', Key: 'test-key', UploadId: 'test-upload' });
+  });
 
   it.each(['', 'not found', '<!doctype html><html><br>Not found</html>'])('gives no code for an answer that is not S3 XML: %j', async (body) => {
     expect((await abortError(body)).name).toBe('R2RequestError');
