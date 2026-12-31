@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { isIP } from "node:net";
+import { connect, isIP } from "node:net";
 import { devNull, tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, sep, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -33,6 +33,37 @@ const userName = /^[a-zA-Z_][a-zA-Z0-9._-]*$/;
 const fingerprint = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const run = promisify(execFile);
 const minimumVersion = "8.5";
+
+const endpointReasons = {
+  refused: "refused the connection",
+  timeout: "did not answer in time",
+  noKeys: "did not provide usable host keys",
+  unreachable: "could not be reached",
+};
+
+export function endpointMessage(host: string, port: number, reason: keyof typeof endpointReasons): string {
+  const address = isIP(host) === 6 ? `[${host}]` : host;
+  return `SSH at ${address}:${port} ${endpointReasons[reason]}.`;
+}
+
+// ssh-keyscan can exit without saying whether the port refused the connection, was silent,
+// or answered without a key. This follow-up uses only TCP and takes no part in verification.
+function scanFailure(host: string, port: number): Promise<SshError> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port, signal: AbortSignal.timeout(5000) });
+    const finish = (reason: keyof typeof endpointReasons) => {
+      socket.destroy();
+      resolve(new SshError("PROVIDER_UNAVAILABLE", endpointMessage(host, port, reason)));
+    };
+    socket.once("data", () => finish("noKeys"));
+    socket.once("end", () => finish("noKeys"));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED") finish("refused");
+      else if (error.code === "ETIMEDOUT" || error.code === "ABORT_ERR") finish("timeout");
+      else finish("unreachable");
+    });
+  });
+}
 
 export class SshError extends Error {
   readonly code: "UNSUPPORTED" | "HOST_KEY_MISMATCH" | "PROVIDER_UNAVAILABLE";
@@ -103,19 +134,26 @@ async function knownHostsText(
   try {
     ({ stdout } = await run(program, ["-T", "5", "-p", String(port), host], { env, timeout: 7000, maxBuffer: 64 * 1024 }));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (failure.code === "ENOENT") {
       throw new SshError("UNSUPPORTED", "Install ssh-keyscan from the OpenSSH client package.");
     }
-    throw new SshError("PROVIDER_UNAVAILABLE", "The SSH host did not provide public keys.");
+    if (failure.killed && failure.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      throw new SshError("PROVIDER_UNAVAILABLE", endpointMessage(host, port, "timeout"));
+    }
+    throw await scanFailure(host, port);
   }
   const matched = [];
+  let hasKey = false;
   const lookup = port === 22 ? host : `[${host}]:${port}`;
   for (const line of stdout.split("\n")) {
     const [, algorithm, encoded] = line.trim().split(/\s+/);
     if (!algorithm || !/^[A-Za-z0-9._@-]+$/.test(algorithm) || !encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) continue;
+    hasKey = true;
     const value = createHash("sha256").update(Buffer.from(encoded, "base64")).digest("base64").replace(/=+$/, "");
     if (fingerprints.includes("SHA256:" + value)) matched.push(`${lookup} ${algorithm} ${encoded}`);
   }
+  if (!hasKey) throw await scanFailure(host, port);
   if (!matched.length) throw new SshError("HOST_KEY_MISMATCH", "The SSH host key did not match.");
   return matched.join("\n") + "\n";
 }
