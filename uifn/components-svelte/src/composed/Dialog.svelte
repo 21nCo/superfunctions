@@ -1,6 +1,7 @@
 <script lang="ts" module>
-  import type { Snippet } from 'svelte';
-  import type { ComposedRecipeProps } from './items.js';
+  import type { ComponentProps, Snippet } from 'svelte';
+  import type { DialogPortalProps } from '@uifn/svelte/dialog';
+  import type { ComposedRecipeProps, ComposedTriggerProps } from './items.js';
 
   export interface ComposedDialogProps extends ComposedRecipeProps {
     /** The dialog's heading; it also names the dialog. */
@@ -10,6 +11,9 @@
     open?: boolean;
     /** Content of a trigger button that opens the dialog; leave it out to open the dialog only through `open`. */
     trigger?: string | Snippet;
+    /** Spread the props on your own button or link. Takes precedence over trigger. */
+    triggerControl?: Snippet<[ComposedTriggerProps]>;
+    container?: DialogPortalProps['container'];
     /** Accessible name for a trigger without text, such as an icon. */
     triggerLabel?: string;
     /** Accessible name of the close button; `false` leaves the button out. */
@@ -26,12 +30,15 @@
 
 <script lang="ts">
   import { Dialog } from '../generated/dialog/index.js';
+  import TooltipTrigger from './TooltipTrigger.svelte';
 
   let {
     title,
     description,
     open = $bindable(),
     trigger,
+    triggerControl,
+    container,
     triggerLabel,
     closeLabel = 'Close',
     size,
@@ -45,6 +52,7 @@
   }: ComposedDialogProps = $props();
 
   const recipe = $derived({ size, variant, density });
+  let root = $state<HTMLElement | SVGElement | null>();
 
   function handleOpenChange(next: boolean): void {
     open = next;
@@ -52,8 +60,14 @@
   }
 </script>
 
-<Dialog.Root {...rest} {...recipe} open={open ?? false} onOpenChange={handleOpenChange}>
-  {#if trigger !== undefined}
+<Dialog.Root {...rest} {...recipe} bind:ref={root} open={open ?? false} onOpenChange={handleOpenChange}>
+  {#if triggerControl}
+    <Dialog.Trigger aria-label={triggerLabel}>
+      {#snippet render(payload: ComponentProps<typeof TooltipTrigger>['payload'])}
+        <TooltipTrigger {payload} {root} {triggerControl} />
+      {/snippet}
+    </Dialog.Trigger>
+  {:else if trigger !== undefined}
     <Dialog.Trigger {...recipe} type="button" aria-label={triggerLabel}>
       {#if typeof trigger === 'function'}
         {@render trigger()}
@@ -62,7 +76,7 @@
       {/if}
     </Dialog.Trigger>
   {/if}
-  <Dialog.Portal {...recipe}>
+  <Dialog.Portal {...recipe} {container}>
     <Dialog.Backdrop {...recipe} />
     <Dialog.Positioner {...recipe}>
       <Dialog.Content {...recipe} class={className}>

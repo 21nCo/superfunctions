@@ -389,6 +389,209 @@ describe.each(addressKeyEmitters)("address keys and values of XML attributes in 
   });
 });
 
+describe.each(addressKeyEmitters)("finished address keys in a %s", (emitter, emit) => {
+  const signed = "https://test-user:test-pass@";
+  const site = "files.example.test";
+  const dotted = "192.0.2.1";
+  const attributes = (...values: string[]) => values.map((value) => xml("password", `a="${value}"`)).join("");
+  const numberKey = (host: string, outerHost = "ÉXAMPLE.test") =>
+    `https://${outerHost}/a//test-user:test-pass@${host}/`;
+
+  it.each([
+    ["decimal", "3221225985"],
+    ["hexadecimal", "0xc0000201"],
+    ["octal", "030000001001"],
+    ["short", "192.0.513"],
+    ["encoded dot", "192%2e0.513"],
+  ])("masks a numeric address written in %s", (_form, number) => {
+    const input = { data: attributes("//éxample.test/a//", dotted), [numberKey(number)]: 1 };
+    const once = emit(input);
+    expect(once).toEqual({ data: attributes(REDACTED, REDACTED), [REDACTED]: 1 });
+    expect(emit(once)).toEqual(once);
+  });
+
+  it.each([
+    ["namespaced names", "admin", { "role:Admin": true, "group:Admin": false }],
+    ["comment", "test-value", { "// uses TEST-VALUE here": 1 }],
+    ["drive path", "test-value", { "C:\\TEST-VALUE\\x": 1 }],
+    ["number after an at sign in a path", "1.0.0.5", { "https://cdn.test/pkg@1.5/app.js": 1 }],
+    ["malformed slashless address", "test-value", { "https:uses TEST-VALUE here": 1 }],
+  ] as const)("keeps the keys unchanged for a %s", (_label, password, members) => {
+    expect(emit({ password, ...members })).toEqual({ password: REDACTED, ...members });
+  });
+
+  it.each(["postgres://", "mongodb+srv://", "https:/", "https:", "https:\\\\", "//", "\\\\"])(
+    "checks known values in a key beginning with %j", (prefix) => {
+      const key = `${prefix}${site}/TEST-VALUE`;
+      expect(emit({ password: "test-value", [key]: 1 })).toEqual({ password: REDACTED, [REDACTED]: 1 });
+    },
+  );
+
+  it("checks a scheme-relative key whose host was already masked", () => {
+    const registry = createCredentialRegistry();
+    registry.add(site);
+    registry.add("test-value");
+    expect(emit({ [`//${site}/TEST-VALUE`]: 1 }, { registry })).toEqual({ [REDACTED]: 1 });
+  });
+
+  it.each(["ÉXAMPLE.test", "éxample.test"])("matches a dotted address from a password after %s", (outerHost) => {
+    const input = { data: attributes("//éxample.test/a//"), password: dotted, [numberKey("3221225985", outerHost)]: 1 };
+    const once = emit(input);
+    expect(once).toEqual({ data: attributes(REDACTED), password: REDACTED, [REDACTED]: 1 });
+    expect(emit(once)).toEqual(once);
+  });
+
+  it.each([
+    ["ÉXAMPLE.test", "ÉX\tAB", REDACTED],
+    ["éxample.test", "éx\tab", REDACTED],
+  ])("checks the finished spelling of a tab-split path after %s", (outerHost, path, expected) => {
+    const key = `https://${outerHost}/a//test-user:test-pass@files.test/${path}`;
+    expect(emit({ data: attributes("//éxample.test/a//", "éxab"), [key]: 1 }))
+      .toEqual({ data: attributes(REDACTED, REDACTED), [expected]: 1 });
+  });
+
+  it.each([
+    ["dotted", numberKey(dotted), REDACTED],
+    ["lowercase outer host", numberKey("3221225985", "éxample.test"), REDACTED],
+    ["signed", signed + "3221225985/", REDACTED],
+    ["unsigned", "https://3221225985/", REDACTED],
+    ["path segment", signed + site + "/3221225985/", `https://[REDACTED]@${site}/3221225985/`],
+  ])("checks numeric hosts in a %s address", (_form, key, expected) => {
+    expect(emit({ data: attributes("//éxample.test/a//", dotted), [key]: 1 }))
+      .toEqual({ data: attributes(REDACTED, REDACTED), [expected]: 1 });
+  });
+
+  it.each([
+    ["path with É", "test-écho-value", signed + site + "/before/Test-Écho-Value/after",
+      `https://[REDACTED]@${site}/before/[REDACTED]É[REDACTED]/after`],
+    ["host with É", "test-écho-value", signed + "TEST-ÉCHO-VALUE.example.test/Path",
+      "https://[REDACTED]@[REDACTED]É[REDACTED].example.test/Path"],
+    ["path with İ", "test-İcho-value", signed + site + "/İ-before/Test-İcho-Value/after",
+      `https://[REDACTED]@${site}/İ-before/[REDACTED]İ[REDACTED]/after`],
+    ["lowercase spelling of İ", "test-İcho-value", signed + site + "/before/Test-i\u0307cho-Value/after",
+      `https://[REDACTED]@${site}/before/[REDACTED]/after`],
+    ["ASCII path", "test-echo-value", signed + site + "/before/Test-Echo-Value/after",
+      `https://[REDACTED]@${site}/before/[REDACTED]/after`],
+    ["supplementary letter", "test-𐐨cho", signed + site + "/Test-𐐀cho", `https://[REDACTED]@${site}/[REDACTED]𐐀cho`],
+    ["surrogate boundary", "\uDC00éabc", signed + site + "/before/\u{10400}éABC/after",
+      `https://[REDACTED]@${site}/before/\uD801[REDACTED]/after`],
+    ["encoded on output", "éèêë", `https:/test-user:test-pass@${site}/ÉÈÊË/after`],
+    ["encoded on input", "éèêë", signed + site + "/%C3%89%C3%88%C3%8A%C3%8B/after"],
+    ["encoded with inner sign-in data", "éèêë@", `https:/test-user:test-pass@${site}/ÉÈÊË@=DELTA/after`],
+  ])("checks a %s for a known value", (_form, known, key, expected = REDACTED) => {
+    const once = emit({ data: attributes(known), [key]: 1 });
+    expect(once).toEqual({ data: attributes(REDACTED), [expected]: 1 });
+    expect(emit(once)).toEqual(once);
+  });
+
+  it.each([
+    ["configured name", ["test-first-value", "éèêë"], signed + site + "/test-first-value/test-other-value#ÉÈÊË-part", ["ÉÈÊË-part"]],
+    ["built-in name", [".example", "éèêëtoken"], signed + site + "/ÉÈÊËTOKENtest-other-value/.EXAMPLE", [],
+      emitter === "JSON body" ? "https://[REDACTED]@files[REDACTED].test/ÉÈÊË[REDACTED][REDACTED]/[REDACTED]" : REDACTED],
+    ["name after sign-in masking", ["éèêë"], signed + site + "/ÉÈÊË", [`https://[REDACTED]@${site}/ÉÈÊË`]],
+  ] as const)("keeps the credential value masked for a %s", (_form, known, key, redactHeaders, expected = REDACTED) => {
+    const input = { password: "test-other-value", data: attributes(...known), [key]: 1 };
+    expect(emit(input, { redactHeaders })).toEqual({
+      password: REDACTED, data: attributes(...known.map(() => REDACTED)),
+      [expected]: REDACTED,
+    });
+  });
+
+  it.each([
+    ["known host suffix", ["demoσ", "test-suffix"], "next=https:/DemoΣ;TEST-SUFFIX/end"],
+    ["escaped host and suffix", ["demoσ", "demoς;test-suffix"], "next=https%3A/DemoΣ;TEST-SUFFIX/end"],
+    ["host continuation", ["demoσ", "part;test-suffix"], "next=https:/DemoΣ-Part;TEST-SUFFIX/end"],
+    ["encoded soft hyphen", ["demoσ", "test-suffix"], "next=https:/DemoΣ;TEST-SUF%C2%ADFIX/end"],
+    ["raw soft hyphen", ["demoσ", "test-suffix"], "next=https:/DemoΣ;TEST-SUF\u00adFIX/end"],
+    ["suffix after final sigma", ["DEMOΣ", "test-é-tail"], "go/https://demoσ;TEST-É-TAIL/end"],
+    ["soft hyphen after a host label", ["TAILΣ", "deMoΣ"], "a;b=https:/TAiL%CE%A3.x9;dE\u00adMOΣ;m=1/end"],
+    ["tab in sign-in data", ["demoσ", "test-pass@DemoΣ;test-tail"], "next=https:/test-user:test-pa%09ss@DemoΣ;test-tail/end"],
+    ["fullwidth letter", ["DemoΣ", "test-Ｆlag"], "go/https:/demoσ;TEST-ＦLAG/end"],
+    ["fullwidth semicolon", ["test-prefix"], "next=https%3A/Site；TEST-PREFIX;m=1/end"],
+    ["unkeyed final sigma", ["demoσ"], "go/https://DemoΣ;m=1/end"],
+    ["keyed final sigma", ["demoσ"], "next=https:/DemoΣ;m=1/end"],
+    ["short value after Kelvin sign", ["demo"], "path/KDEMO/end"],
+  ] as const)("compares a %s against the registry", (_form, values, path) => {
+    const registry = createCredentialRegistry();
+    for (const value of values) registry.add(value);
+    const input = { [`https://outer.example.test/${path}`]: 1 };
+    expect(emit(input, { registry })).toEqual({ [REDACTED]: 1 });
+  });
+
+  it.each([
+    ["inner sign-in data", ["test-path", "test-name@hosté"],
+      site + "/test-pathhttp:test-inner-value:TEST-NAME@HOSTÉ/after", [],
+      `https://[REDACTED]@${site}/[REDACTED]http:[REDACTED]@[REDACTED]É/after`],
+    ["host after an at sign", ["TeSt/ÉèÊë@ÉTAt"], "files.test/ÉÈÊË@état", ["ÉÈÊË@état"],
+      "https://[REDACTED]@état"],
+  ] as const)("keeps a key that is already masked in part: %s", (_form, values, suffix, redactHeaders, expected) => {
+    const input = { data: attributes(...values), [signed + suffix]: 1 };
+    expect(emit(input, { redactHeaders })).toEqual({ data: attributes(...values.map(() => REDACTED)), [expected]: 1 });
+  });
+
+  it("keeps a masked host-path member masked", () => {
+    const registry = createCredentialRegistry();
+    registry.add("demoσ");
+    registry.add("example.test/test-secret");
+    const input = { [signed + "DemoΣ-x.EXAMPLE.test/test-secret/end"]: 1 };
+    expect(emit(input, { registry })).toEqual({ [REDACTED]: REDACTED });
+  });
+
+  it("keeps the numbering of keys that are already masked", () => {
+    const data = attributes("test-first-value", "test-second-value", "test-echo-value");
+    const prefix = "https://outer.example.test/signatu//inner.example.test";
+    const options = { redactHeaders: [`${REDACTED} (2)`] };
+    expect(emit({
+      data, [prefix + "test-first-value"]: 1, [prefix + "test-second-value"]: 2, "test-echo-value": 3,
+    }, options)).toEqual({
+      data: attributes(REDACTED, REDACTED, REDACTED), [REDACTED]: 1, [`${REDACTED} (3)`]: 2, [`${REDACTED} (4)`]: 3,
+    });
+  });
+
+  it("numbers new masks around existing names and preserves every member", () => {
+    const input = {
+      data: attributes("//éxample.test/a//", dotted),
+      [REDACTED]: 0,
+      [numberKey("3221225985")]: 1,
+      [numberKey("0xc0000201")]: 2,
+      [`${REDACTED} (3)`]: 3,
+      [numberKey("192.0.513")]: 4,
+    };
+    const options = { redactHeaders: ["https://ÉXAMPLE.test/a//[REDACTED]@0xc0000201/", `${REDACTED} (2)`] };
+    const once = emit(input, options);
+    expect(once).toEqual({
+      data: attributes(REDACTED, REDACTED), [REDACTED]: 0,
+      [`${REDACTED} (4)`]: 1, [`${REDACTED} (5)`]: REDACTED, [`${REDACTED} (3)`]: 3,
+      [`${REDACTED} (6)`]: 4,
+    });
+    expect(emit(once, options)).toEqual(once);
+  });
+
+  it("checks registry values and preserves the rest of the result", () => {
+    const registry = createCredentialRegistry();
+    registry.add("test-Écho-value");
+    registry.add("demo");
+    const visible = `https://[REDACTED]@${site}/test-public-value`;
+    const input = {
+      data: attributes("éèêëîïôx"),
+      [signed + site + "/TEST-éCHO-VALUE"]: 1,
+      [signed + site + "/ÉÈÊËÎÏÔxdemo/end"]: 2,
+      [signed + site + "/test-public-value"]: 3,
+      "TEST-éCHO-VALUE": 4,
+    };
+    const once = emit(input, { registry });
+    expect(once).toEqual({
+      data: attributes(REDACTED), [REDACTED]: 1, [`${REDACTED} (2)`]: 2, [visible]: 3, "TEST-éCHO-VALUE": 4,
+    });
+    expect(emit(once, { registry })).toEqual(once);
+  });
+});
+
+it("checks a JSON body key against a credential found in a text member", () => {
+  const input = { message: "password=test-memo-value", "https://files.example.test/TEST-MEMO-VALUE": 7 };
+  expect(JSON.parse(redactBody(JSON.stringify(input))!)).toEqual({ message: `password=${REDACTED}`, [REDACTED]: 7 });
+});
+
 describe("names inside comments, CDATA sections and processing instructions", () => {
   const label = fake("label");
   const literals = [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<?note ", "?>"]];

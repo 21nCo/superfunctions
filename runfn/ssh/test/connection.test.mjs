@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
@@ -13,6 +14,45 @@ import { createSshConnection } from "../dist/connection.mjs";
 import { openSshForward } from "../dist/forward.mjs";
 
 const run = promisify(execFile);
+
+test("reports why a fingerprint scan yielded no keys", {
+  skip: process.platform === "win32" && "The made-up programs are shell scripts",
+  timeout: 20_000,
+}, async (t) => {
+  const { target } = await programFixture(t);
+  const scanner = join(tmpdir(), "runfn-no-keys-");
+  const directory = await mkdtemp(scanner);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sshKeyscanPath = join(directory, "ssh-keyscan");
+  await writeFile(sshKeyscanPath, "#!/bin/sh\nprintf 'test raw output\\n' >&2\nexit 1\n", { mode: 0o700 });
+  const host = "127.0.0.1";
+  const settings = { ...target, host, sshKeyscanPath };
+
+  async function check(port, message) {
+    await assert.rejects(createSshConnection({ ...settings, port }), {
+      code: "PROVIDER_UNAVAILABLE",
+      message: `SSH at ${host}:${port} ${message}.`,
+    });
+  }
+
+  await check(await localPort(), "refused the connection");
+  for (const [answer, message] of [
+    [true, "did not provide usable host keys"],
+    [false, "did not answer in time"],
+  ]) {
+    const server = createServer((socket) => {
+      socket.on("error", () => socket.destroy());
+      if (answer) socket.end("This is not an SSH key.\n");
+    });
+    server.listen(0, host);
+    await once(server, "listening");
+    try {
+      await check(server.address().port, message);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});
 
 async function localPort() {
   const server = createServer();
@@ -190,4 +230,129 @@ test("reports an unavailable or old SSH client before asking the server for a ke
   await assert.rejects(createSshConnection(target), { code: "UNSUPPORTED" });
   await writeFile(join(directory, "ssh"), "#!/bin/sh\nprintf 'OpenSSH_7.9\\n' >&2\n", { mode: 0o700 });
   await assert.rejects(createSshConnection(target), { code: "UNSUPPORTED" });
+});
+
+/** Made-up OpenSSH programs that record each start, with one set first in PATH and one set in a trusted folder. */
+async function programFixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), "runfn-ssh-programs-"));
+  const original = process.env.PATH;
+  t.after(async () => {
+    if (original === undefined) delete process.env.PATH;
+    else process.env.PATH = original;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const log = join(directory, "starts.log");
+  const key = Buffer.from("test host key").toString("base64");
+  const folders = { path: join(directory, "path"), trusted: join(directory, "trusted") };
+  for (const [name, folder] of Object.entries(folders)) {
+    await mkdir(folder);
+    await writeFile(join(folder, "ssh"), `#!/bin/sh
+start=open
+for argument; do
+  case "$argument" in -V) start=version ;; -O) start=close ;; esac
+done
+printf '%s %s %s\\n' "$start" ${name} "$PATH" >> '${log}'
+if [ "$start" = version ]; then printf 'OpenSSH_9.9\\n' >&2; fi
+`, { mode: 0o700 });
+    await writeFile(join(folder, "ssh-keyscan"), `#!/bin/sh
+printf '%s %s %s\\n' keyscan ${name} "$PATH" >> '${log}'
+printf '%s\\n' 'localhost ssh-ed25519 ${key}'
+`, { mode: 0o700 });
+  }
+  process.env.PATH = folders.path;
+  const fingerprint = createHash("sha256").update("test host key").digest("base64").replace(/=+$/, "");
+  return {
+    folders,
+    target: {
+      host: "localhost", user: "test-user", hostKey: ["SHA256:" + fingerprint],
+      identity: { file: join(directory, "test-identity") }, keepConnection: true,
+    },
+    starts: async () => (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
+  };
+}
+
+const programSettings = {
+  sshPath: ({ trusted }) => join(trusted, "ssh"),
+  sshKeyscanPath: ({ trusted }) => join(trusted, "ssh-keyscan"),
+  searchPath: ({ trusted }) => [trusted, "/usr/bin"].join(delimiter),
+};
+
+for (const { names, ssh, keyscan } of [
+  { names: [], ssh: "path", keyscan: "path" },
+  { names: ["sshPath"], ssh: "trusted", keyscan: "path" },
+  { names: ["sshKeyscanPath"], ssh: "path", keyscan: "trusted" },
+  { names: ["searchPath"], ssh: "trusted", keyscan: "trusted" },
+  { names: ["sshPath", "sshKeyscanPath", "searchPath"], ssh: "trusted", keyscan: "trusted" },
+]) {
+  test(`takes the programs of all four starts from the given places (${names.join(", ") || "no setting"})`, {
+    skip: process.platform === "win32" && "The made-up programs are shell scripts",
+  }, async (t) => {
+    const { folders, target, starts } = await programFixture(t);
+    const settings = Object.fromEntries(names.map((name) => [name, programSettings[name](folders)]));
+    const connection = await createSshConnection({ ...target, ...settings });
+    t.after(() => connection.close());
+    assert.equal((await command(connection, ["true"])).code, 0);
+    await connection.close();
+    const path = settings.searchPath ?? folders.path;
+    assert.deepEqual(await starts(), [
+      `version ${ssh} ${path}`, `keyscan ${keyscan} ${path}`, `open ${ssh} ${path}`, `close ${ssh} ${path}`,
+    ]);
+  });
+}
+
+test("refuses a program or search folder that is not absolute before starting anything", async (t) => {
+  const { target, starts } = await programFixture(t);
+  for (const settings of [
+    { sshPath: "ssh" }, { sshPath: "./bin/ssh" }, { sshPath: "" }, { sshPath: null },
+    { sshKeyscanPath: "ssh-keyscan" }, { sshKeyscanPath: "../ssh-keyscan" },
+    { searchPath: "" }, { searchPath: "bin" }, { searchPath: ["/usr/bin", "node_modules/.bin"].join(delimiter) },
+    // An empty entry means the current folder.
+    { searchPath: "/usr/bin" + delimiter }, { searchPath: ["/usr/bin", "", "/bin"].join(delimiter) },
+    { searchPath: ["/usr/bin"] },
+    ...(process.platform === "win32" ? [
+      { sshPath: "\\tools\\ssh.exe" }, { sshKeyscanPath: "/tools/ssh-keyscan.exe" }, { searchPath: "\\tools" },
+    ] : []),
+  ]) {
+    await assert.rejects(createSshConnection({ ...target, ...settings }),
+      { name: "TypeError", message: /absolute/ }, JSON.stringify(settings));
+  }
+  assert.deepEqual(await starts(), []);
+});
+
+test("looks a program up only in the folders of the search path", async (t) => {
+  const { folders, target, starts } = await programFixture(t);
+  const empty = join(folders.trusted, "empty");
+  await mkdir(join(empty, "ssh"), { recursive: true });
+  await assert.rejects(createSshConnection({ ...target, searchPath: empty }), { code: "UNSUPPORTED" });
+  assert.deepEqual(await starts(), []);
+  if (process.platform === "win32") return;
+  const connection = await createSshConnection({ ...target, searchPath: [empty, folders.trusted].join(delimiter) });
+  t.after(() => connection.close());
+  const child = connection.open(["true"]);
+  await once(child, "close");
+  // By name, Windows would start a program of the current folder first.
+  assert.equal(child.spawnfile, join(folders.trusted, "ssh"));
+});
+
+test("resolves a symlink before a parent segment in the search path", {
+  skip: process.platform === "win32" && "The made-up programs are shell scripts",
+}, async (t) => {
+  const { folders, target, starts } = await programFixture(t);
+  const child = join(folders.trusted, "child");
+  const link = join(folders.path, "link");
+  await mkdir(child);
+  await symlink(child, link);
+  const searchPath = `${link}/..`;
+  const connection = await createSshConnection({ ...target, searchPath });
+  t.after(() => connection.close());
+  assert.deepEqual(await starts(), [`version trusted ${searchPath}`, `keyscan trusted ${searchPath}`]);
+});
+
+test("reports a missing program at the given path like a missing program", {
+  skip: process.platform === "win32" && "The made-up programs are shell scripts",
+}, async (t) => {
+  const { folders, target } = await programFixture(t);
+  const missing = join(folders.trusted, "missing");
+  await assert.rejects(createSshConnection({ ...target, sshPath: missing }), { code: "UNSUPPORTED", message: /OpenSSH client/ });
+  await assert.rejects(createSshConnection({ ...target, sshKeyscanPath: missing }), { code: "UNSUPPORTED", message: /ssh-keyscan/ });
 });

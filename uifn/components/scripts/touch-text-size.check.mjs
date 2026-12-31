@@ -58,7 +58,7 @@ for (const [component, part, element] of [...textParts, ['date-picker', 'input',
   test(`${component}.${part} is at least 16px in every size`, () => {
     assert.equal(touchSize(field(component, part, element)), SIZES.md);
     for (const name of ['sm', 'md', 'lg']) {
-      const expected = part === 'root' ? SIZES[name] : SIZES.md;
+      const expected = part === 'root' || `${component}.${part}` === 'select.native' ? SIZES[name] : SIZES.md;
       assert.equal(touchSize(field(component, part, element, { size: name })), expected, name);
     }
   });

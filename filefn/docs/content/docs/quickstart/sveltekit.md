@@ -37,7 +37,7 @@ export const fileFn = createFileFn({
 });
 ```
 
-`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](../core-concepts/security)).
+`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](https://filefn.com/docs/core-concepts/security)).
 
 ## Catch-all route
 
@@ -143,9 +143,9 @@ export function createFilefnClient(signedIn: LocalSession, readSession: () => Lo
 }
 ```
 
-`offline.enabled` activates the OPFS-staged offline pipeline, scoped to that user — uploads started offline survive page reloads and replay on reconnect. Replays need the authenticated server from [Connect SvelteKit auth](#connect-sveltekit-auth): the `auth: { required: false }` server above refuses every replay (`401`), because an anonymous caller gets no idempotent replay. See [Core Concepts › Offline](../core-concepts/offline).
+`offline.enabled` activates the OPFS-staged offline pipeline, scoped to that user — uploads started offline survive page reloads and replay on reconnect. Replays need the authenticated server from [Connect SvelteKit auth](#connect-sveltekit-auth): the `auth: { required: false }` server above refuses every replay (`401`), because an anonymous caller gets no idempotent replay. See [Core Concepts › Offline](https://filefn.com/docs/core-concepts/offline).
 
 ## Next steps
 
-- [Frameworks › SvelteKit](../frameworks/sveltekit) — production wiring with hooks, typed cookies, and rate limiting.
-- [Recipes › OPFS offline](../recipes/opfs-offline)
+- [Frameworks › SvelteKit](https://filefn.com/docs/frameworks/sveltekit) — production wiring with hooks, typed cookies, and rate limiting.
+- [Recipes › OPFS offline](https://filefn.com/docs/recipes/opfs-offline)

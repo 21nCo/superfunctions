@@ -5,7 +5,7 @@ description: Provide FileFn source and generated documentation context to coding
 
 # Codex
 
-Give your agent the [short index or full context](./llms-txt) through its supported URL or file context interface. Prefer inspected installed versions and repository source over guessed APIs.
+Give your agent the [short index or full context](https://filefn.com/docs/ai-resources/llms-txt) through its supported URL or file context interface. Prefer inspected installed versions and repository source over guessed APIs.
 
 Suggested repository instructions:
 

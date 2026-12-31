@@ -1,19 +1,18 @@
 # yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
-# Hosted cubic review settings. cubic bills every changed line of each completed
-# review, so it reviews a PR once when it opens and once more, incrementally,
-# when the PR's owner (or its Linear loop) asks for an end review after the fix
-# rounds (`@cubic-dev-ai incremental review`), not on every push. An incremental
-# review needs an earlier completed review; a PR without one needs
-# `@cubic-dev-ai review this PR` instead. 21n/pr-finish requests that once for a
-# hand-made PR cubic skipped as a draft or over the line cap; the loop never does. It skips test
-# files and test folders, snapshots, fixture data and test data, generated output
-# (generated bare-package READMEs included), lockfiles and changelogs, and release and
-# sync PRs. Product code, docs and READMEs outside test folders stay reviewed.
+# Hosted cubic review settings. cubic does not review this repository's pull
+# requests: the monthly allowance of reviewed lines goes to the other products
+# (owner decision, December 30, 2026). A `@cubic-dev-ai` review comment would still
+# start a review and use that allowance, so don't post one here. The other settings
+# apply only to such a review, or if automatic reviews are turned on again.
+# cubic reads this file from the default branch only.
 version: 1
 
 reviews:
-  # No review of each push (cubic still reviews its own auto-fix pushes): the end
-  # review covers the fix rounds.
+  # No automatic reviews (see above). To turn them on again, also remove the '**'
+  # title pattern below.
+  enabled: false
+  # With automatic reviews on: no review of each push (cubic still reviews its own
+  # auto-fix pushes).
   incremental_commits: false
   ignore:
     # Larger PRs (reviewable added plus removed lines) get no automatic review; a
@@ -22,6 +21,10 @@ reviews:
     # Release bumps and ports of already-reviewed code from super-functions.next.
     # A comment can still request a review.
     pr_titles:
+      # Every title: the monthly allowance goes to the other products (owner decision,
+      # December 30, 2026). 21n/pr-finish reads this list, not `enabled`, and then requests no
+      # full review. '**' because cubic doesn't document whether '*' matches a slash in a title.
+      - '**'
       # Titles match as globs (? is any one character)
       - 'chore?release): *'
       - 'release?*): *'

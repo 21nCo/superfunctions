@@ -77,6 +77,7 @@ export interface Context {
   registry: CredentialRegistry;
   capture?: Capture; /** The text pass's own edits over exactly this text, in its coordinates (redactBodyIn's both readings). */ edits?: { text: string; out: Array<[number, number, string]> };
   captureEmittedTextOnly?: true;
+  memberCapture?: Capture;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -931,20 +932,22 @@ export function walkJson(root: unknown, ctx: Context, redactLeaf = redactTextIn)
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
   const texts: string[] = [];
   const ctx = contextOf(options);
-  const out = walkJson(value, ctx, (text, own) => (texts.push(text), redactJsonLeaf(text, own)));
-  return maskNestedValue(out, texts, ctx.names);
+  const members = new Registry(ctx.names);
+  const out = walkJson(value, { ...ctx, memberCapture: members.collecting().capture }, (text, own) => (texts.push(text), redactJsonLeaf(text, own)));
+  return maskNestedValue(out, texts, ctx.names, [ctx.registry, members]);
 }
 
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged but for letter case and percent-encoding, or as a URL with the same href (serialization: a host's case, a default port, an escaped query character), stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */ const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (((norm: (t: string) => string) => norm(input[k]) !== norm(output[k]))((t) => safe(() => decodeURIComponent(t), t).toLowerCase()) && ((href) => href === undefined || href !== safe(() => new URL(output[k]).href, undefined))(safe(() => new URL(input[k]).href, undefined))) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
 
 /** @internal Shared with report-redaction.ts. */
-export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn, wholeKey = (_key: string): boolean => false): string {
+export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn, wholeKey = (_key: string): boolean => false, known?: CredentialRegistry[]): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
     // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), a URL that does not parse, or a scan past its bound, withholds the body. The second reading finds that URL.
     const [scan, local] = [dropScan(body, ctx.names), new Registry()];
     const derived = new Registry([...ctx.names]);
+    known?.push(local, derived);
     let refused = scan.incomplete;
     const capture = derived.collecting().capture;
     const dropped: Capture = { ...capture, found: (key, values, kind) => {
@@ -1013,9 +1016,10 @@ export function redactBody(body: string | undefined, options: RedactionOptions &
   const [ctx, contentType] = [contextOf(options), options.contentType];
   const texts: string[] = [];
   let xml: ReturnType<typeof xmlEvidence> | null = null;
+  const known = [ctx.registry];
   const out = redactBodyIn(body, ctx, contentType, (text, own) => (texts.push(text), redactJsonLeaf(text, own)),
-    (key) => /[@%]/.test(key) && isXmlAddress(key, (xml === null ? (xml = xmlEvidence(texts, ctx.names)) : xml)?.registry));
-  return maskNestedBody(body, out, isFormBody(body, contentType) === true, ctx.names);
+    (key) => /[@%]/.test(key) && isXmlAddress(key, (xml === null ? (xml = xmlEvidence(texts, ctx.names)) : xml)?.registry), known);
+  return maskNestedBody(body, out, isFormBody(body, contentType) === true, ctx.names, known);
 }
 
 // ---------------------------------------------------------------------------

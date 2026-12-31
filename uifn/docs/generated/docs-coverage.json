@@ -5,9 +5,9 @@
   "registryVersion": "0.0.1",
   "primitiveCount": 69,
   "requiredSectionCount": 897,
-  "mappedFieldCount": 12415,
+  "mappedFieldCount": 12427,
   "sampleCount": 414,
-  "definitionSha256": "c5cb9c2f44fc7bb7e70649f6e8e68adbde1c5edfc0bc38045d21334c80579883",
+  "definitionSha256": "08af2b1359256312afb3df788fc0542fee4945a6ad6ba6150651cdec518db0e4",
   "generatorSha256": "90335f194aec7c30c6550ee026564b0d3dc70f7771c407b14c662155887f754e",
   "pages": [
     {
@@ -5911,8 +5911,8 @@
         "checkbox-solid-package",
         "checkbox-solid-source"
       ],
-      "markdownSha256": "77c3542e33758a99daeac9dabdf9e87a7175d36728c168eb72604206b22fabd6",
-      "htmlSha256": "607d95c0a69382de565698903d25f7a0d7a29f8b4c7ef52bb22ad02e28b0cd32"
+      "markdownSha256": "979019cb28b5be5e35f036858595521e4e3332b5d1bc8553e519dea4f7000cd2",
+      "htmlSha256": "9d6e16d2a3d09a0c6311be8214563db7e4d1ea32b02fe944ed1cb9c520f3f0eb"
     },
     {
       "primitive": "checkbox-group",
@@ -6695,8 +6695,8 @@
         "checkbox-group-solid-package",
         "checkbox-group-solid-source"
       ],
-      "markdownSha256": "7b032fa14d4a5aa2daf9075ec230d8f5b041cce349d1cad8e148c3c20e2e878a",
-      "htmlSha256": "5bbbd85795011426adb19d3279ed99ce96a65e5ce962a57d2fe19fdfbf23a36d"
+      "markdownSha256": "b0631190f183ddbf70f6147e54c2d9e32ccf24e003f0dd60b1bdb66683418ad5",
+      "htmlSha256": "fa0c6271ac4cdd7d9f1805845b0b5e1aa74dc86b6f7777570e893814c46b63d0"
     },
     {
       "primitive": "clipboard",
@@ -9875,8 +9875,8 @@
         "combobox-solid-package",
         "combobox-solid-source"
       ],
-      "markdownSha256": "3a740fe9a656bd9fcaa2bb350c8622a598f62c0f18095ffc58cfaeb2d4242563",
-      "htmlSha256": "f58e0e8683a1c7f9ff641bc928fd6cfcc84a1f7683234e923b3cc4a6f48f029a"
+      "markdownSha256": "c002825c220031ac6445d3fc6a1da2b23ea4292b1d855649dac797a542ba582e",
+      "htmlSha256": "5c15a25d93bcd92839d0e73bbb831ffdd995eb6cb122e00e227e0ebd896e9c6d"
     },
     {
       "primitive": "context-menu",
@@ -10538,6 +10538,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[4].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -10694,7 +10710,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 195,
+      "fieldCount": 199,
       "sampleIds": [
         "context-menu-react-package",
         "context-menu-react-source",
@@ -10703,8 +10719,8 @@
         "context-menu-solid-package",
         "context-menu-solid-source"
       ],
-      "markdownSha256": "a04a7bbec03da18e4b08debf9f7aa61ac44dbac36343e6c92e26ab90f890a827",
-      "htmlSha256": "9e97a0940669bdf9985904672a26c2bbad4c53c8f5318180925f8e6a3acaa75d"
+      "markdownSha256": "edf5b30f9f3470f7c4935a1c77b62c861e520584dd9a4e34b56e3c73f7519e28",
+      "htmlSha256": "b10ef26f8b7afd2059639707b18d117d20ae5e404f6ed7d239bbc794c686efa4"
     },
     {
       "primitive": "date-input",
@@ -21103,8 +21119,8 @@
         "input-solid-package",
         "input-solid-source"
       ],
-      "markdownSha256": "8dbd45f66ddc3eaa2965f7ad5a2db0ebf76f466274330686287306d3c55431e9",
-      "htmlSha256": "1239f806055f4332fb7f70e9ac0e62905cfbeba261ec6c8bae841ca477869d49"
+      "markdownSha256": "a2680d4b62456ddb4f5654a2251d9552fdfab0cbcfa8ceeeb7940ad319770f6b",
+      "htmlSha256": "0a08c373d661d9a91b56eb9165e53e2ee72142d70adcade533fee8fd48ad8365"
     },
     {
       "primitive": "listbox",
@@ -21979,8 +21995,8 @@
         "listbox-solid-package",
         "listbox-solid-source"
       ],
-      "markdownSha256": "74d7f55f507049c40b8637d8792e296e8805f528523c3bd97148624b36671e5c",
-      "htmlSha256": "085104db8bea046543f601705e8e1e51889c49ebb66d37d9df830dcba791aad5"
+      "markdownSha256": "dcf9c1740660adb696cf975dbb6e19290c507f5003544d1f87443459be846736",
+      "htmlSha256": "a016e1587d9d4fed15bf2b802fe0a6375341a4b0d38b24571e56ad3fe17ad816"
     },
     {
       "primitive": "marquee",
@@ -23278,6 +23294,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[5].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[5].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -23434,7 +23466,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 199,
+      "fieldCount": 203,
       "sampleIds": [
         "menu-react-package",
         "menu-react-source",
@@ -23443,8 +23475,8 @@
         "menu-solid-package",
         "menu-solid-source"
       ],
-      "markdownSha256": "b71ac5d0441a866edbb505e865f0ffcfcd520af6c505ce370a6d87f3eef3a325",
-      "htmlSha256": "820ee5d99e632e44bee3120ca6626fe04b1bcd5b927cc98d6683ee563352a432"
+      "markdownSha256": "fb219c617eb3de8b279152b6d0af66ae26a718a73e744946b63d17dbe1c86d77",
+      "htmlSha256": "5daed9181931a9817dd210ed50c92bda301e6f6eeb089edce42ea9d356b8c904"
     },
     {
       "primitive": "menubar",
@@ -24058,6 +24090,22 @@
           "section": "state-actions-parts"
         },
         {
+          "field": "inputs[4].name",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].reactive",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].required",
+          "section": "state-actions-parts"
+        },
+        {
+          "field": "inputs[4].type",
+          "section": "state-actions-parts"
+        },
+        {
           "field": "name",
           "section": "overview"
         },
@@ -24222,7 +24270,7 @@
           "section": "known-constraints"
         }
       ],
-      "fieldCount": 185,
+      "fieldCount": 189,
       "sampleIds": [
         "menubar-react-package",
         "menubar-react-source",
@@ -24231,8 +24279,8 @@
         "menubar-solid-package",
         "menubar-solid-source"
       ],
-      "markdownSha256": "7a9a1c470118030c7c51982ec9fabffe4cd4502d2907ce1812cf97a59872c11a",
-      "htmlSha256": "a6f0b234eb575496a7580484c143fdaf3a23fd0cec4f312297d40fefc7ee3a79"
+      "markdownSha256": "2fa13a2b1e4687b43e8fc9166da1b935cdc61e20d9ee86426781ffb2b1f7a95c",
+      "htmlSha256": "22e3aec056c2507e4bcd060345c4dfb336c1f8a5d9fcf90dc1c7ca35f15ad26d"
     },
     {
       "primitive": "meter",
@@ -32011,8 +32059,8 @@
         "radio-group-solid-package",
         "radio-group-solid-source"
       ],
-      "markdownSha256": "fd8a9ab29f4e569461eb8f021b053d97a4a6d7b96f44f875d4332f349f35c34c",
-      "htmlSha256": "52e81f760e49141a2c08b47898f3d02a64bd0aff33ec72bc90218670b29a8ea3"
+      "markdownSha256": "1f0aaffd4148f903b75581e840ddcfbd5851dd2858977fe036fc97cdff0b5a33",
+      "htmlSha256": "aa8cd792924005b7501bd02880df4254d5030f1e76f0b3227bfe84b1b5121730"
     },
     {
       "primitive": "rating-group",
@@ -34359,8 +34407,8 @@
         "segment-group-solid-package",
         "segment-group-solid-source"
       ],
-      "markdownSha256": "d6d8b23852b57b8da8b51a8ac6caab4c4f9fe1c0670024696190559a836e6a9c",
-      "htmlSha256": "69550d46c83e10c2c82fbc00a1a340632a6929f0594574a4011a0aea39f656b4"
+      "markdownSha256": "a114ce10239fa68ec48833c135022ea6a9580e0e687fdcde61d8c165becfae1f",
+      "htmlSha256": "20f1e8cf3f15819ac06582adb2cbe132c25afe1bac3ec67fe624fcb17d88f0a9"
     },
     {
       "primitive": "select",
@@ -35335,8 +35383,8 @@
         "select-solid-package",
         "select-solid-source"
       ],
-      "markdownSha256": "7ea4b36f3fb2f1f6d887391aff151312a3900040cb8109cb0c760fc6e989c223",
-      "htmlSha256": "6b7c3937b956ba3cec0f70c6dc7a05dcdc7308fdfd716efd81c7c5edf6cc2ad7"
+      "markdownSha256": "217734e47d613ea3efb60f5c3a8c7b0abf1c6e7507bd46bb76ae35a7a1d09d5b",
+      "htmlSha256": "27f533db679b637f120685a6d5aee1c6736dbe001f6b6750d1c38fa4f4ec99ae"
     },
     {
       "primitive": "separator",
@@ -39795,8 +39843,8 @@
         "switch-solid-package",
         "switch-solid-source"
       ],
-      "markdownSha256": "9dcd2af13ec907e6e2fb62fd6fafacbf74bab334744108844afef9f32bc99ca9",
-      "htmlSha256": "22e4079bfa37aee0623edb68929aa9bd03f20e65c1bf22c969cbe5bafd66bce9"
+      "markdownSha256": "26490e6954bf191589d63cef80777e978658878dbf96e45e6bc297894a1f5622",
+      "htmlSha256": "648dce22a5ca2cd318da747bbac612fff24939a0cc1663593ba68b55ee22c1bd"
     },
     {
       "primitive": "tabs",
@@ -40543,8 +40591,8 @@
         "tabs-solid-package",
         "tabs-solid-source"
       ],
-      "markdownSha256": "f262d5a7630e58d1bdddb65e3a390f23ece25fdac18651a4ad5fcea6bd7a8138",
-      "htmlSha256": "f0831b2d5469879598b131b91dd0f6afa1e5d0742b5208bcb3c37a13e91aa35d"
+      "markdownSha256": "57f2fa5cfd89f02ec71be457c73134281fe2b398f123c816be1b892557c06fec",
+      "htmlSha256": "94820ed35d37a489f048c59b8b671af18e1486dbad75fe90d7e5d05aeb126761"
     },
     {
       "primitive": "tags-input",
@@ -44475,8 +44523,8 @@
         "toggle-group-solid-package",
         "toggle-group-solid-source"
       ],
-      "markdownSha256": "385b3fd65ecb67efc2c7753321102cdeb03775e87ab5065156ff535c1d37f84f",
-      "htmlSha256": "2f89c9a3663022d0747c363cbbeffcd86e115cb35dca0d0e8fde091c901679ec"
+      "markdownSha256": "7b19a6c930f665f3b1b2bcc6b8c56292d8cc1b7d47c826e7bc9066fe135abf86",
+      "htmlSha256": "e3feb2bd7097ab4226ba871576023bf3a2e14cb0b08fe94b7c0ee1b3360c8ea3"
     },
     {
       "primitive": "toolbar",
@@ -45987,8 +46035,8 @@
         "tooltip-solid-package",
         "tooltip-solid-source"
       ],
-      "markdownSha256": "ea7a2bb1a545491df39f46b0812d0696e8e3fbe1dee4328322f622abd3dd1aed",
-      "htmlSha256": "198004da767b38804b2b5ab93380d33c1e904e832fb00286c5253212dc1fbb17"
+      "markdownSha256": "04ec1aa9a94348de35cc0426e69bed5e0b43dba8bee5792ae0e1e79320d47a19",
+      "htmlSha256": "761edbaf01e2e06404f8710cfdb7b67803186574902b8ef6a65531ba5b6adabc"
     },
     {
       "primitive": "tour",
@@ -48267,8 +48315,8 @@
         "badge-solid-package",
         "badge-solid-source"
       ],
-      "markdownSha256": "eb327c5a7aa61a15f51f19950d65ba4c2d19b0585e8abf72a5e0bc1440385390",
-      "htmlSha256": "b22dbcca7da405ced17bc83bc9a8d1b55f12c9e917f63edb256acf17f018354e"
+      "markdownSha256": "5279ea0ba998c1b585b54fbf13b9ab7ee1d7f76711e25f003ce2efd38a1835ce",
+      "htmlSha256": "7ded23210f97e3eda5f58aa18cda9fc3f4562f1fb11a7d7d4fbf20613e766de5"
     },
     {
       "primitive": "breadcrumb",
@@ -50447,8 +50495,8 @@
         "command-solid-package",
         "command-solid-source"
       ],
-      "markdownSha256": "6bfc10cc2602566a89e10ab269db6045cfce4a51a59fadd67b4c29937da1f290",
-      "htmlSha256": "d1ebb817f1e4ec700a9212d0f593c16b2ea944c0a63c8ca6556dd4fe1ded510e"
+      "markdownSha256": "6846822e60c7daed92eab4031f2a03de7ff0a2354d82ce8e5011985487515f4d",
+      "htmlSha256": "9856d46a3ee202f40d6f921724621852060c8e8fb4b0634a9826aa33fe86eab0"
     },
     {
       "primitive": "input-group",

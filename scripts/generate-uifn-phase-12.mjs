@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { adapterDomBindingsSource } from './uifn-adapter-dom-bindings.mjs';
+import { adapterDomBindingsSource, hasItemSelect, itemSelectSource } from './uifn-adapter-dom-bindings.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,7 +81,13 @@ function definitionModule(primitive) {
     ? `createController: create${name}Controller as never,`
     : `contract: ${name}Contract as never,`;
   const domBindings = adapterDomBindingsSource(primitive);
+  const itemSelect = itemSelectSource(primitive);
   const svelteBinding = SVELTE_DOM_BINDINGS[name];
+  // Controllers can expose reset even without an installer. Native text fields reset through their part action.
+  const needsMount = interactive || domBindings.field || svelteBinding || primitive.anatomy.some((part) => part.id === 'portal');
+  const definitionType = needsMount ? 'SvelteGeneratedDefinition' : 'SveltePrimitiveDefinition';
+  const mountImport = needsMount ? "import { svelteDomMount } from '../../internal/dom-mount.js';\n" : '';
+  const mountField = needsMount ? '\n  domMount: svelteDomMount,' : '';
   const svelteBindingImport = svelteBinding ? `import { ${svelteBinding.name} } from '../../internal/${svelteBinding.module}';\n` : '';
   const svelteBindingField = svelteBinding ? `\n  domBindings: [${svelteBinding.name}],` : '';
   // Svelte-only focus work that must wait for the DOM commit, imported only by the primitive that needs it.
@@ -90,10 +96,11 @@ function definitionModule(primitive) {
   const commitFocusField = commitFocus ? `\n  commitFocus: ${commitFocus.name},` : '';
   const fieldRole = SVELTE_FIELD_ROLES[name];
   const fieldRoleField = fieldRole ? `\n  fieldRole: '${fieldRole}',` : '';
-  return `import { ${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
-${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
-export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
+  const formResetField = name === 'SegmentGroup' ? "\n  formResetPart: 'hiddenInput'," : '';
+  return `import { ${itemSelect.coreImport}${runtimeImport}, type ${input} } from '@uifn/core/primitives/${primitive.id}';
+import type { ${definitionType} } from '../../internal/compound.js';
+${mountImport}${domBindings.importLine}${svelteBindingImport}${commitFocusImport}
+export const ${name}Definition: ${definitionType}<${input}> = {
   name: '${name}',
   family: '${primitive.behaviorFamily}',
   kind: '${primitive.implementationKind}',
@@ -109,7 +116,7 @@ export const ${name}Definition: SveltePrimitiveDefinition<${input}> = {
     ...(primitive.name === 'Button' ? ['href', 'download'] : []),
   ])},
   contextKey: Symbol('uifn.${name}'),
-  ${runtimeField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}
+  ${runtimeField}${itemSelect.field}${mountField}${domBindings.field}${svelteBindingField}${commitFocusField}${fieldRoleField}${formResetField}
 };
 `;
 }
@@ -152,13 +159,16 @@ function rootComponent(primitive) {
   const callbackNames = bindings.flatMap(({ callback }) => callback ? [callback] : []);
   const nativeInput = primitive.implementationKind === 'typed-static-contract'
     && primitive.controlledModel?.changeEvents?.includes('NATIVE_CHANGE')
-    && element === 'input';
+    && (element === 'input' || element === 'textarea');
   if (name === 'Button') return buttonRootComponent();
+  const rootInputs = nativeInput ? `Omit<${input}, 'value'> & { value?: ${input}['value'] | null }` : input;
   const adapterOnlyBindings = primitive.name === 'FileUpload'
     ? ` & { files?: Parameters<NonNullable<${input}['onFilesChange']>>[0] }`
     : '';
+  const nativeElement = element === 'textarea' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
   const destructured = [
     ...valueNames.map((value) => `${value} = $bindable()`),
+    ...(nativeInput ? [`${valueNames[0]}: given`] : []),
     ...callbackNames,
     ...(nativeInput ? ['oninput'] : []),
     'children',
@@ -170,13 +180,23 @@ function rootComponent(primitive) {
     ${value} = next;
     ${callback}?.(next);
   };`).join('\n');
-  const nativeHandler = nativeInput ? `  const handleInput = (event: Event) => {
-    ${valueNames[0]} = (event.currentTarget as HTMLInputElement).value as typeof ${valueNames[0]};
-    (oninput as ((event: Event) => void) | null | undefined)?.(event);
-  };` : '';
+  // `value` also holds an edit the app does not take; `given` is only what the app gives. An Input keeps such an edit over
+  // the app's value until the app gives another one, and a Textarea shows the app's value on its next update.
+  const nativeValue = element === 'textarea' ? 'given ?? undefined' : `given == null ? undefined : ${valueNames[0]}`;
+  const nativeHandler = nativeInput ? `  const typedText = new SvelteTypedText();
+  const handleInput = (event: Event) => {
+    const field = event.currentTarget as ${nativeElement};
+    typedText.record(field, given);
+    ${valueNames[0]} = field.value as typeof ${valueNames[0]};
+    typedText.follow(given);
+    callInputHandler(event, { ...rest, oninput });
+    typedText.follow(given);
+    if (typedText.isCleared) emptyTextField(field, typedText);
+  };
+  $effect.pre(() => typedText.follow(given));` : '';
   const runtimeEntries = [
     '...rest',
-    ...valueNames,
+    ...(nativeInput ? [`${valueNames[0]}: ${nativeValue}`] : valueNames),
     ...bindings.filter(({ callback }) => callback).map(({ value, callback }) => `${callback}: handle${pascal(value)}Change`),
     ...(nativeInput ? ['oninput: handleInput'] : []),
   ];
@@ -185,9 +205,9 @@ function rootComponent(primitive) {
   import type { ${input} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitiveRoot from '../../internal/PrimitiveRoot.svelte';
   import type { SveltePrimitiveRootProps } from '../../internal/compound.js';
-${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
+${earlyEdit.importLine}${nativeInput ? "  import { callInputHandler, emptyTextField } from '../../internal/props.js';\n  import { SvelteTypedText } from '../../internal/typed-text.js';\n" : ''}  import { ${name}Definition } from './definition.js';
 
-  type Props = SveltePrimitiveRootProps<${input}, '${element}'>${adapterOnlyBindings};
+  type Props = SveltePrimitiveRootProps<${rootInputs}, '${element}'>${adapterOnlyBindings};
   let { ${destructured.join(', ')} }: Props = $props();
 ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   const runtimeProps = $derived({ ${runtimeEntries.join(', ')} });
@@ -199,7 +219,7 @@ ${handlers}${handlers && nativeHandler ? '\n' : ''}${nativeHandler}
   props={runtimeProps}
   {children}
   {render}
-  bind:ref${earlyEdit.prop}
+  bind:ref${earlyEdit.prop}${nativeInput ? '\n  {typedText}' : ''}
 />
 `;
 }
@@ -215,22 +235,26 @@ function partComponent(primitive, part) {
   // only that part imports, so other primitives don't bundle it.
   const nativeSelect = element === 'select';
   const earlyEdit = earlyEditSource(primitive, part);
+  const itemSelect = hasItemSelect(primitive, part);
   return `<script lang="ts">
-  import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
+${itemSelect ? "  import { getContext } from 'svelte';\n" : ''}  import type { ${coreTypeImport} } from '@uifn/core/primitives/${primitive.id}';
   import PrimitivePart from '../../internal/PrimitivePart.svelte';
-  import type { SveltePrimitivePartProps } from '../../internal/compound.js';
+  import type { ${itemSelect ? 'SvelteItemSelectProps, SveltePrimitiveBridge, ' : ''}SveltePrimitivePartProps } from '../../internal/compound.js';
 ${nativeSelect ? "  import { svelteNativeSelectBehavior } from '../../internal/native-select.js';\n" : ''}${earlyEdit.importLine}  import { ${name}Definition } from './definition.js';
 
-  type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>;
+  type Props = SveltePrimitivePartProps<${partsType}['${part.id}'], '${element}', ${many}>${itemSelect ? ' & SvelteItemSelectProps' : ''};
   let {
-    value,
+    value,${itemSelect ? '\n    onSelect,' : ''}
     forceMount = false,
     container,
     children,
     render,
     ref = $bindable(null),
     ...rest
-  }: Props = $props();
+  }: Props = $props();${itemSelect ? `
+
+  const handlers = getContext<SveltePrimitiveBridge<any> | undefined>(${name}Definition.contextKey)?.itemSelect;
+  $effect(() => (onSelect ? handlers?.add(value, onSelect) : undefined));` : ''}
 </script>
 
 <PrimitivePart

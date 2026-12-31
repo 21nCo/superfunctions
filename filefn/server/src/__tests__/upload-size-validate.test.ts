@@ -48,7 +48,7 @@ describe('Completion Size Validation', () => {
       storageUploadId: 'uid',
       ownerId: 'user_1',
       tenantId: null,
-      completionVersionId: 'ver_1',
+      completionVersionId: 'ver_00000000000000000001',
     };
     
     mockDb.findMany.mockResolvedValue([{ partNumber: 1, etag: 'e1' }]);
