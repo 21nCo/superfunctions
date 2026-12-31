@@ -618,6 +618,21 @@ describe("Instabox streaming exec", () => {
     expect(chunks.join("")).toBe("before [redacted] after");
   });
 
+  it("withholds a percent-encoded nested escape split across SSE events", async () => {
+    const key = ["test-secret", "instabox"].join("-");
+    const frames = ["safe ", ...("%5c%5cu0074" + key.slice(1))]
+      .map(data => frame("stdout", { data })).join("");
+    const { adapter } = setup((call, next) => call.url.pathname === execPath
+      ? sse(frames + exit()) : next(), { apiKey: key });
+    const { id } = await adapter.create(request);
+    const chunks: string[] = [];
+    await expect(adapter.exec!(id, {
+      command: ["printf"], timeoutMs: 5_000, signal: AbortSignal.timeout(5_000),
+      onStdout: (bytes) => chunks.push(Buffer.from(bytes).toString()),
+    })).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(chunks.join("")).toBe("safe ");
+  });
+
   it.each(["partial line", "multiple data lines"])("cancels an oversized event with %s", async (shape) => {
     const cancel = vi.fn();
     const payload = "a".repeat(1024 * 1024);
