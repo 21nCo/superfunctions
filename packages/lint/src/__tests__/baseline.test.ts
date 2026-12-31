@@ -787,24 +787,56 @@ describe('changed files and exception evidence', () => {
 
   const incomplete = 'Updating the lint baseline requires a complete Git checkout.';
 
-  it('refuses to recreate a tracked baseline after an unstaged deletion', async () => {
-    const baseline = '.superfunctions/saved counts.json';
-    const path = join(cwd, baseline);
-    await write(source, 'legacy();');
-    await lint({ ...allow, baseline });
+  it.each(['direct', 'linked parent', 'alternate case', 'nested project', 'literal pathspec environment',
+    ...(process.platform === 'darwin' ? ['decomposed path'] : []),
+  ])('refuses to recreate a tracked baseline after an unstaged deletion (%s)', async kind => {
+    const baseline = kind === 'decomposed path' ? '.superfunctions/savé counts.json'
+      : kind === 'linked parent' ? '.superfunctions/settings/saved counts.json' : '.superfunctions/saved counts.json';
+    const directory = kind === 'nested project' ? 'app' : '.';
+    const root = join(cwd, directory);
+    const indexed = join(directory, baseline);
+    const path = join(cwd, indexed);
+    if (kind === 'nested project') {
+      await installFixture(directory);
+      await write(join(directory, 'superfunctions.config.json'), await readFile(join(cwd, 'superfunctions.config.json'), 'utf8'));
+      await write(source, 'legacy();');
+      await lint({ ...allow, baseline });
+    }
+    if (kind === 'alternate case') git('config', 'core.ignoreCase', 'true');
+    if (kind === 'decomposed path') git('config', 'core.precomposeUnicode', 'true');
+    await write(join(directory, source), 'legacy();');
+    await lint({ ...allow, baseline }, [pack], root);
     const saved = await readFile(path, 'utf8');
     commit('Save tracked lint allowances');
-    await rm(path);
-    await write(source, 'modern();');
-    await write('src/new.ts', 'legacy();');
+    let rootSaved: string | undefined;
+    if (kind === 'nested project') {
+      await write(source, 'legacy(); legacy();');
+      expect(await lint({ ...allow, baseline })).toMatchObject({ didUpdate: true });
+      rootSaved = await readFile(join(cwd, baseline), 'utf8');
+    }
+    if (kind === 'linked parent') await rm(dirname(path), { recursive: true });
+    else await rm(path);
+    await write(join(directory, source), 'modern();');
+    await write(join(directory, 'src/new.ts'), 'legacy();');
+    let selected = baseline;
+    if (kind === 'linked parent') {
+      await symlink('.superfunctions', join(root, 'linked'), 'dir');
+      selected = 'linked/settings/saved counts.json';
+    }
+    if (kind === 'alternate case') selected = '.superfunctions/Saved counts.json';
+    if (kind === 'decomposed path') selected = baseline.normalize('NFD');
+    if (kind === 'literal pathspec environment') vi.stubEnv('GIT_LITERAL_PATHSPECS', '1');
 
+    const repo = git('rev-parse', '--show-toplevel');
+    const restore = `git -C '${repo.replaceAll("'", "'\\''")}' --literal-pathspecs restore -- '${indexed}'`;
     for (const flags of [allow, confirm, { updateBaseline: true }]) {
-      await expect(lint({ ...flags, baseline })).rejects.toThrow(
-        "The saved lint baseline is missing. Run git restore -- ':(literal).superfunctions/saved counts.json' to recover it.");
+      await expect(lint({ ...flags, baseline: selected }, [pack], root)).rejects.toThrow(
+        `The saved lint baseline is missing. Run ${restore} to recover it.`);
       await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     }
-    git('restore', '--', `:(literal)${baseline}`);
+    execFileSync('sh', ['-c', restore], { cwd });
     expect(await readFile(path, 'utf8')).toBe(saved);
+    if (rootSaved !== undefined) expect(await readFile(join(cwd, baseline), 'utf8')).toBe(rootSaved);
   });
 
   it.each(['source', 'baseline', 'skip-worktree'])('refuses all updates when Git skips the %s', async omitted => {

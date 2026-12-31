@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { contains, relativePath } from './severity.js';
 
@@ -35,6 +35,16 @@ function uniqueUnicodePaths(files: Iterable<string>) {
   return paths;
 }
 
+async function physicalPathWithMissingTail(file: string): Promise<string> {
+  try {
+    return await physicalPath(file);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    return join(await physicalPathWithMissingTail(dirname(file)), basename(file));
+  }
+}
+
 export async function requireCompleteCheckout(cwd: string, missingBaseline?: string) {
   const options = { env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 };
   const root = await exec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd })
@@ -43,27 +53,44 @@ export async function requireCompleteCheckout(cwd: string, missingBaseline?: str
       if (error.code === 'ENOENT' || (error.code === 128 && error.stderr.includes('not a git repository'))) return;
       throw error;
     });
+  if (root === undefined) return;
+  const baselinePaths = missingBaseline === undefined ? [] : [
+    join(await physicalPath(cwd), relativePath(cwd, missingBaseline)),
+    await physicalPathWithMissingTail(missingBaseline),
+  ];
   const incomplete = new Error('Updating the lint baseline requires a complete Git checkout.');
+  let recovery: { directory: string; path: string } | undefined;
   async function check(directory: string, prefix: string[] = []) {
-    const { stdout } = await exec('git', [...prefix, 'ls-files', '-t', '--stage', '-z'], { ...options, cwd: directory });
+    const git = (...args: string[]) => exec('git', [...prefix, ...args], { ...options, cwd: directory });
+    const { stdout } = await git('ls-files', '-t', '--stage', '-z');
+    const config = async (name: string) => (await git('config', '--type=bool', '--default', 'false', '--get', name)).stdout.trim() === 'true';
+    const [ignoreCase, precompose] = baselinePaths.length ? await Promise.all([
+      config('core.ignoreCase'), process.platform === 'darwin' && config('core.precomposeUnicode'),
+    ]) : [];
+    const spelling = (path: string) => {
+      const normalized = precompose ? path.normalize('NFC') : path;
+      return ignoreCase ? normalized.toLowerCase() : normalized;
+    };
+    const expected = new Set(baselinePaths.map(spelling));
     for (const entry of stdout.split('\0')) {
       if (entry.startsWith('S ')) throw incomplete;
-      if (entry.slice(2, 9) !== '160000 ') continue;
-      const submodule = join(directory, entry.slice(entry.indexOf('\t') + 1));
-      if (!await fileStat(join(submodule, '.git'))) throw incomplete;
-      await check(submodule, ['--git-dir=.git', '--work-tree=.']);
+      const isSubmodule = entry.slice(2, 9) === '160000 ';
+      if (!entry || (!isSubmodule && !expected.size)) continue;
+      const path = entry.slice(entry.indexOf('\t') + 1);
+      const absolute = join(directory, path);
+      if (isSubmodule) {
+        if (!await fileStat(join(absolute, '.git'))) throw incomplete;
+        await check(absolute, ['--git-dir=.git', '--work-tree=.']);
+      } else if (expected.has(spelling(absolute))) {
+        recovery ??= { directory, path };
+      }
     }
   }
-  if (root === undefined) return;
-  await check(root);
-  if (missingBaseline !== undefined) {
-    const path = relativePath(cwd, missingBaseline);
-    const pathspec = `:(literal)${path}`;
-    const { stdout } = await exec('git', ['ls-files', '-z', '--', pathspec], { ...options, cwd });
-    if (stdout.split('\0').includes(path)) {
-      const quoted = `'${pathspec.replaceAll("'", "'\\''")}'`;
-      throw new Error(`The saved lint baseline is missing. Run git restore -- ${quoted} to recover it.`);
-    }
+  await check(await physicalPath(root));
+  if (recovery) {
+    const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+    const restore = `git -C ${quote(recovery.directory)} --literal-pathspecs restore -- ${quote(recovery.path)}`;
+    throw new Error(`The saved lint baseline is missing. Run ${restore} to recover it.`);
   }
 }
 
