@@ -9,17 +9,31 @@ export function escapeLikeWildcards(value: string): string {
   return value.replace(/[\\!%_]/g, '!$&');
 }
 
+/** `column LIKE pattern` for a pattern whose literal text went through `escapeLikeWildcards`. */
+export function escapedLikeSql<T>(
+  sql: (strings: TemplateStringsArray, ...values: unknown[]) => T,
+  column: unknown,
+  pattern: string,
+): T {
+  return sql`${column} LIKE ${pattern} ESCAPE '!'`;
+}
+
 const icontainsPattern = (value: string) => `%${escapeLikeWildcards(value)}%`;
 
 /** Cloudflare D1 refuses a LIKE pattern over 50 bytes, far below SQLite's own limit. */
 const D1_MAX_PATTERN_BYTES = 50;
 
-/** Report a value whose pattern D1 would refuse, before the query runs. */
-export function assertD1IcontainsValue(field: string, value: string | symbol): void {
-  if (typeof value === 'string' && new TextEncoder().encode(icontainsPattern(value)).length > D1_MAX_PATTERN_BYTES) {
-    const problem = `icontains on ${field} is too long for D1, which limits a LIKE pattern to ${D1_MAX_PATTERN_BYTES} bytes`;
+/** Report a LIKE pattern that D1 would refuse, before the query runs. */
+export function assertD1LikePattern(operator: string, field: string, pattern: string): void {
+  if (new TextEncoder().encode(pattern).length > D1_MAX_PATTERN_BYTES) {
+    const problem = `${operator} on ${field} is too long for D1, which limits a LIKE pattern to ${D1_MAX_PATTERN_BYTES} bytes`;
     throw new SchemaValidationError(problem, [problem]);
   }
+}
+
+/** Report an `icontains` value whose pattern D1 would refuse, before the query runs. */
+export function assertD1IcontainsValue(field: string, value: string | symbol): void {
+  if (typeof value === 'string') assertD1LikePattern('icontains', field, icontainsPattern(value));
 }
 
 /**

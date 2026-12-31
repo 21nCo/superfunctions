@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunFnError } from "../errors.js";
 import { execute, quoteArgs, type ExecCommand, type ExecutionContext } from "../execution.js";
-import { secretMatcher } from "../secrets.js";
+import { secretMatcher, type SecretCheck } from "../secrets.js";
 
 function setup(exec: ExecutionContext["exec"] = async () => ({ exitCode: 0 })) {
   return {
@@ -21,7 +21,30 @@ function pending<T>() {
   return { promise, resolve, reject };
 }
 
+const percentEscaped = (text: string) => [...Buffer.from(text)].map(byte => "%" + byte.toString(16)).join("");
+const unicodeEscaped = (text: string) =>
+  text.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+
 const options = { timeoutMs: 1_000 };
+const exhaustiveSplitTimeoutMs = 30_000;
+
+/** Scan each distinct text once: the exhaustive split tests repeat the same texts at every cut. */
+function rememberingMatcher(secrets: readonly string[]): SecretCheck {
+  const matcher = secretMatcher(secrets);
+  const remember = <T>(scan: (text: string) => T) => {
+    const answers = new Map<string, T>();
+    return (text: string) => {
+      if (!answers.has(text)) answers.set(text, scan(text));
+      return answers.get(text)!;
+    };
+  };
+  const whole = remember(text => matcher(text));
+  const streamed = remember(text => matcher(text, true));
+  return Object.assign((text: string, streaming = false) => (streaming ? streamed : whole)(text), {
+    replaceOutput: matcher.replaceOutput,
+    pendingOutput: remember(text => matcher.pendingOutput!(text)),
+  });
+}
 
 describe("execute", () => {
   it("streams complete UTF-8 characters before exit and caps each captured stream", async () => {
@@ -376,12 +399,15 @@ describe("execution cancellation", () => {
     expect(onStdout.mock.calls).toEqual([["safe text\n"]]);
   });
 
-  it.each(["literal", "percent", "base64", "JSON lower", "JSON upper", "JSON mixed", "JSON quotes", "JSON DEL", "JSON ASCII", "encoded JSON"] as const)(
+  it.each(["literal", "percent", "base64", "JSON lower", "JSON upper", "JSON mixed", "JSON quotes", "JSON DEL", "JSON ASCII", "encoded JSON",
+    "JSON twice lower", "JSON twice upper", "JSON twice quotes", "JSON twice ASCII", "JSON twice raw", "JSON twice outer Unicode",
+    "JSON twice surrogate", "encoded JSON twice", "JSON twice full", "percent JSON twice full"] as const)(
     "withholds the %s credential split at every position on either stream", async (form) => {
       const key = form === "JSON DEL" ? "test-\x7f-fixture" :
-        form.startsWith("JSON") && form !== "JSON ASCII" ? 'test-"café-🙂"' : "test-provider-key";
-      const matcher = secretMatcher([key]);
-      const escaped = [...Buffer.from(key)].map(byte => "%" + byte.toString(16)).join("");
+        form.includes("JSON twice") && form !== "JSON twice ASCII" ? 'test-"café\\🙂"' :
+        form.startsWith("JSON") && !form.endsWith("ASCII") ? 'test-"café-🙂"' : "test-provider-key";
+      const matcher = rememberingMatcher([key]);
+      const escaped = percentEscaped(key);
       const spelling = {
         literal: key, percent: escaped, base64: Buffer.from(key).toString("base64"),
         "JSON lower": 'test-\\"caf\\u00e9-\\ud83d\\ude42\\"',
@@ -391,14 +417,24 @@ describe("execution cancellation", () => {
         "JSON DEL": "test-\\u007F-fixture",
         "JSON ASCII": "\\u0074est-provid\\u0065r-ke\\u0079",
         "encoded JSON": encodeURIComponent("\\u0074est-provid\\u0065r-ke\\u0079"),
+        "JSON twice lower": String.raw`test-\\\"caf\\u00e9\\\\\\ud83d\\ude42\\\"`,
+        "JSON twice upper": String.raw`test-\\\"caf\\u00E9\\\\\\uD83D\\uDE42\\\"`,
+        "JSON twice quotes": String.raw`test-\\u0022caf\\u00E9\\u005C\\uD83D\\uDE42\\u0022`,
+        "JSON twice ASCII": String.raw`\\u0074est-provid\\u0065r-ke\\u0079`,
+        "JSON twice raw": JSON.stringify(JSON.stringify(key).slice(1, -1)).slice(1, -1),
+        "JSON twice outer Unicode": String.raw`test-\u005C\u0022caf\u005cu00e9\u005c\u005C\u005cud83d\u005CuDE42\u005c"`,
+        "JSON twice surrogate": String.raw`test-\\u0022caf\u00e9\\\\\ud83d\ude42\\u0022`,
+        "JSON twice full": unicodeEscaped(unicodeEscaped(key)),
+        "percent JSON twice full": percentEscaped(unicodeEscaped(unicodeEscaped(key))),
+        "encoded JSON twice": encodeURIComponent(String.raw`test-\\\"caf\\u00E9\\\\\\uD83D\\uDE42\\\"`),
       };
-      const encoded = spelling[form];
+      const encoded = Buffer.from(spelling[form]);
       for (const stream of ["onStdout", "onStderr"] as const) {
         for (let cut = 0; cut < encoded.length; cut++) {
           const onOutput = vi.fn();
           const context = setup(async (adapter) => {
-            adapter[stream]?.(Buffer.from(encoded.slice(0, cut)));
-            adapter[stream]?.(Buffer.from(encoded.slice(cut)));
+            adapter[stream]?.(encoded.subarray(0, cut));
+            adapter[stream]?.(encoded.subarray(cut));
             return { exitCode: 0 };
           });
           context.containsSecret = matcher;
@@ -408,7 +444,85 @@ describe("execution cancellation", () => {
         }
       }
     },
+    exhaustiveSplitTimeoutMs,
   );
+
+  it.each([
+    ["🙂test&key", String.raw`\"C:\\\\\ud83d\ude42test\\u0026key\"`],
+    ["test-key", encodeURIComponent(String.raw`C:\u005c\u005c\u005cu0074est-key`)],
+  ])("never emits all of %s after an escaped backslash when output arrives character by character", async (key, output) => {
+    const matcher = secretMatcher([key]);
+    expect(matcher(output)).toBe(true);
+    const onStdout = vi.fn();
+    const context = setup(async (adapter) => {
+      for (const character of output) adapter.onStdout?.(Buffer.from(character));
+      return { exitCode: 0 };
+    });
+    context.containsSecret = matcher;
+    await expect(execute(context, "test-command", { ...options, onStdout })).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(matcher(onStdout.mock.calls.map(([text]) => text).join(""))).toBe(false);
+  });
+
+  it.each([
+    ["test%40fixture&value", String.raw`{\"k\":\"test%40fixture\\u0026value\"}`],
+    ["test-%20-long-key", String.raw`test-%20-\u005cu006cong-key`],
+    ["test-key", "%5c".repeat(4) + percentEscaped(unicodeEscaped(unicodeEscaped("test-key")))],
+  ])("never emits all of %s at any cut or character by character", async (key, output) => {
+    const matcher = rememberingMatcher([key]);
+    expect(matcher(output)).toBe(true);
+    const splits = [[...output], ...Array.from(output, (_, cut) => [output.slice(0, cut), output.slice(cut)])];
+    for (const chunks of splits) {
+      const onStdout = vi.fn();
+      const context = setup(async (adapter) => {
+        for (const chunk of chunks) adapter.onStdout?.(Buffer.from(chunk));
+        return { exitCode: 0 };
+      });
+      context.containsSecret = matcher;
+      await expect(execute(context, "test-command", { ...options, onStdout })).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+      expect(matcher(onStdout.mock.calls.map(([text]) => text).join(""))).toBe(false);
+    }
+  }, exhaustiveSplitTimeoutMs);
+
+  it("refuses output when escape boundaries disagree beyond the hold limit", async () => {
+    const onStdout = vi.fn();
+    const context = setup(async adapter => {
+      adapter.onStdout?.(Buffer.from("%5c" + "\\".repeat(16_384)));
+      return { exitCode: 0 };
+    });
+    context.containsSecret = secretMatcher([["test-secret", "output-boundary"].join("-")]);
+    await expect(execute(context, "test-command", { ...options, onStdout }))
+      .rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(onStdout).not.toHaveBeenCalled();
+  });
+
+  it("streams ordinary output when the prefix scan starts inside misaligned escapes", async () => {
+    const output = "%5c" + "\\".repeat(512) + ".".repeat(1000);
+    const onStdout = vi.fn();
+    const context = setup(async adapter => {
+      adapter.onStdout?.(Buffer.from(output));
+      return { exitCode: 0 };
+    });
+    context.containsSecret = secretMatcher(["test-secret"]);
+    await execute(context, "test-command", { ...options, onStdout });
+    expect(onStdout.mock.calls).toEqual([[output]]);
+  });
+
+  it("streams ordinary nested JSON beside a credential of another value", async () => {
+    const matcher = secretMatcher(['test-"café\\🙂"']);
+    const ordinary = String.raw`{"log":"{\"name\":\"caf\\u00e9 \\\"sample\\\"\"}"}` + "\n";
+    expect(matcher(ordinary)).toBe(false);
+    for (let cut = 0; cut < ordinary.length; cut++) {
+      const onStdout = vi.fn();
+      const context = setup(async (adapter) => {
+        adapter.onStdout?.(Buffer.from(ordinary.slice(0, cut)));
+        adapter.onStdout?.(Buffer.from(ordinary.slice(cut)));
+        return { exitCode: 0 };
+      });
+      context.containsSecret = matcher;
+      await expect(execute(context, "test-command", { ...options, onStdout })).resolves.toMatchObject({ stdout: ordinary });
+      expect(onStdout.mock.calls.map(([text]) => text).join("")).toBe(ordinary);
+    }
+  });
 
   it("streams an ordinary short line and checks the pending suffix on abort", async () => {
     const abort = new AbortController();

@@ -21,35 +21,60 @@ export function drizzleRegistryKey(config: DrizzleConfig | undefined, model: str
   return new NamespaceManager({ enabled, prefix, separator }).apply(name, model);
 }
 
+/** Read an application model with the same registry lookup as the runtime adapter. */
+export function drizzleRegistryModel(config: DrizzleConfig | undefined, model: string) {
+  return config?.schema?.[drizzleRegistryKey(config, model)];
+}
+
+interface PrismaModelDefinition {
+  dbName?: string | null;
+  schema?: string | null;
+  fields?: Array<{ name: string; dbName?: string | null }>;
+}
+
+export function prismaDelegateModel(client: any, delegate: string | undefined) {
+  if (!delegate || !client?.[delegate]) return undefined;
+  const models: Record<string, PrismaModelDefinition> = client._runtimeDataModel?.models ?? {};
+  // Prisma looks for the uppercase-initial name first, then the exact delegate name.
+  const name = [delegate[0].toUpperCase() + delegate.slice(1), delegate].find((key) => Object.hasOwn(models, key));
+  return name === undefined ? undefined : { name, definition: models[name] };
+}
+
+export function drizzleTableIdentifiers(definition: any): {
+  table: unknown;
+  columns?: Record<string, { name: string; keyAsName?: boolean; dataType: string }>;
+} {
+  return { table: definition?.[Symbol.for('drizzle:Name')], columns: definition?.[Symbol.for('drizzle:Columns')] };
+}
+
+export function isDrizzleTableAlias(definition: any): boolean {
+  return Boolean(definition?.[Symbol.for('drizzle:IsAlias')]);
+}
+
 /**
  * Read the physical SQLite mapping the runtime adapter would use for a model.
  * Returns undefined when the CLI config provides no mapping for it; throws when a
  * mapping exists but cannot be read exactly. Unless exactKey is set, other Drizzle keys
  * that could belong to the model are refused, because the config may omit runtime settings.
+ * Set tracker only when resolving the dedicated schema-version table.
  */
 export function sqlitePhysicalModel(
-  config: AdapterConfig, model: string, exactKey = config.drizzle?.namespace !== undefined,
+  config: AdapterConfig, model: string,
+  { exactKey = config.drizzle?.namespace !== undefined, tracker = false }: { exactKey?: boolean; tracker?: boolean } = {},
 ): SQLitePhysicalModel | undefined {
-  const tracker = model === SCHEMA_VERSIONS_MODEL;
   if (config.type === 'prisma') {
-    const client = config.prisma?.prisma;
     const delegate = tracker ? config.prisma?.schemaVersionsTable : config.prisma?.modelMap?.[model];
     if (!delegate) return undefined;
-    // Prisma resolves a delegate to its uppercase-initial model name first, then to the exact name.
-    const models: Record<string, { dbName?: string | null; fields?: Array<{ name: string; dbName?: string | null }> }> =
-      client?._runtimeDataModel?.models ?? {};
-    const entry = [delegate[0].toUpperCase() + delegate.slice(1), delegate]
-      .filter((name) => Object.hasOwn(models, name)).map((name) => [name, models[name]] as const)[0];
-    if (!client?.[delegate] || !Array.isArray(entry?.[1].fields)) {
+    const entry = prismaDelegateModel(config.prisma?.prisma, delegate);
+    if (!Array.isArray(entry?.definition.fields)) {
       throw new Error(`Cannot resolve the SQLite table for ${model}: the Prisma client has no model for delegate ${delegate}. Regenerate the Prisma client and retry.`);
     }
-    const [name, { dbName, fields }] = entry;
+    const { name, definition: { dbName, fields } } = entry;
     return { table: dbName ?? name, columns: new Map(fields.map((field) => [field.name, field.dbName ?? field.name])) };
   }
   if (config.type !== 'drizzle') return undefined;
   const registry = config.drizzle?.schema;
-  // Read the key as the runtime adapter does: a plain property lookup.
-  const definition = tracker ? config.drizzle?.schemaVersionsTable : registry?.[drizzleRegistryKey(config.drizzle, model)];
+  const definition = tracker ? config.drizzle?.schemaVersionsTable : drizzleRegistryModel(config.drizzle, model);
   if (!tracker && registry && !exactKey) {
     // The CLI config has the runtime registry but does not state its namespace settings.
     const alternatives = Object.keys(registry).filter((key) => key !== model && (key.endsWith(model) ||
@@ -60,9 +85,8 @@ export function sqlitePhysicalModel(
   }
   // The runtime adapter treats any falsy entry as absent.
   if (!definition) return undefined;
-  const table = definition?.[Symbol.for('drizzle:Name')];
-  const columns = definition?.[Symbol.for('drizzle:Columns')];
-  if (typeof table !== 'string' || !columns || definition[Symbol.for('drizzle:IsAlias')] ||
+  const { table, columns } = drizzleTableIdentifiers(definition);
+  if (typeof table !== 'string' || !columns || isDrizzleTableAlias(definition) ||
       definition[Symbol.for('drizzle:Schema')] !== undefined) {
     throw new Error(`Cannot resolve the SQLite Drizzle mapping for ${model}: expected an unaliased sqliteTable definition.`);
   }

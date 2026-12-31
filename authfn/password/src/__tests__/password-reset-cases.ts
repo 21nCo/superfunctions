@@ -31,9 +31,15 @@ export const RESET_STEPS = [
 ];
 
 /** An account whose email is verified. */
-export async function createVerifiedAccount(database: TestDatabase, options: Parameters<typeof createAccount>[1]) {
+export function createVerifiedAccount(database: TestDatabase, options: Parameters<typeof createAccount>[1]) {
+  return createResetAccount(database, options, true);
+}
+
+async function createResetAccount(database: TestDatabase, options: Parameters<typeof createAccount>[1], emailConfirmed: boolean) {
   const account = await createAccount(database, { passwordHashCost: 'legacy', ...options });
-  await database.updateMany({ model: 'users', namespace: 'authfn', where: [], data: { emailVerifiedAt: new Date() } });
+  if (emailConfirmed) {
+    await database.updateMany({ model: 'users', namespace: 'authfn', where: [], data: { emailVerifiedAt: new Date() } });
+  }
   const read = async (model: string) => (await database.findMany<Record<string, unknown>>({ model, namespace: 'authfn', where: [] }))
     .sort((left, right) => String(left.id).localeCompare(String(right.id)));
   return {
@@ -47,16 +53,17 @@ export async function createVerifiedAccount(database: TestDatabase, options: Par
 export async function expectFailedResetChangesNothing(
   database: TestDatabase,
   matches: (call: DatabaseCall) => boolean,
-  { storedPassword = true } = {}
+  { storedPassword = true, emailConfirmed = true } = {}
 ) {
   const hooks: DatabaseHooks = {};
-  const account = await createVerifiedAccount(hookDatabase(database, hooks), { secondFactor: true });
+  const account = await createResetAccount(hookDatabase(database, hooks), { secondFactor: true }, emailConfirmed);
   // A second session is stored by a completed sign-in, and one more sign-in waits for its code.
   await account.complete((await account.signIn()).body.error.details.challengeId);
   await account.signIn();
   if (!storedPassword) await account.removeStoredPassword();
   const before = await account.tables();
   expect(before.sessions).toHaveLength(2);
+  expect(before.two_factor_challenges.filter(({ consumedAt }) => !consumedAt)).toHaveLength(1);
   expect(before.password_credentials).toHaveLength(storedPassword ? 1 : 0);
   expect(await account.activeSessions()).toHaveLength(2);
 
@@ -71,7 +78,16 @@ export async function expectFailedResetChangesNothing(
 
   // A new code works once the database does.
   expect((await account.reset()).status).toBe(200);
-  await expectResetDone(account);
+  await expectOnlyNewPassword(account, emailConfirmed);
+}
+
+export async function expectUnconfirmedResetDone(database: TestDatabase) {
+  const account = await createResetAccount(database, { secondFactor: true }, false);
+  expect(await account.isSignedIn()).toBe(true);
+  await account.signIn();
+  expect(await account.waitingChallenges()).toBe(1);
+  expect((await account.reset()).status).toBe(200);
+  await expectOnlyNewPassword(account, false);
 }
 
 /** As `expectOnlyNewPassword`, for an account with a second factor. */

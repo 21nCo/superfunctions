@@ -130,6 +130,7 @@ export {
   type MenuControllerParts,
   type MenuController,
 } from './menu';
+export { createMenuItemSelectHandlers, type MenuItemSelectHandlers } from '../internal/menu-select';
 export {
   createHoverCardController,
   type HoverCardState,

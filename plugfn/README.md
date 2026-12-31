@@ -30,10 +30,19 @@ pip install plugfn
 ## TypeScript quick start
 
 ```ts
-import { createPlugFnRouter, plugFn } from 'plugfn';
-import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
 
-const plug = plugFn({
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { createPlugFnRouter } from 'plugfn';
+import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
+
+const plug = plugApp.createServer({
   database: adapter,
   auth: authProvider,
   baseUrl: 'https://app.example.com',
@@ -60,6 +69,8 @@ plug.providers.register(notionProvider);
 
 const router = createPlugFnRouter(plug);
 ```
+
+To generate the tables, run `npm install --save-dev superfunctions typescript@^5.5.0`, list the module that exports `plugApp` under `libraries` in your Superfunctions config and run `npx superfunctions generate-schema --library plugfn`. The declaration exposes the table schema without a database or credentials. The one-step `plugFn(options)` API still works and is deprecated. Pass the same options to `plugApp.createServer(options)` to migrate. If you create migrations with `superfunctions generate-migration`, keep the `plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 Python examples exist, but the Python runtime is still experimental and does not yet match the TypeScript provider surface. Use the matrix below before treating any Python provider as adoption-ready.
 

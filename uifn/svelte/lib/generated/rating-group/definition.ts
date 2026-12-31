@@ -1,7 +1,8 @@
 import { createRatingGroupController, type RatingGroupProps } from '@uifn/core/primitives/rating-group';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 
-export const RatingGroupDefinition: SveltePrimitiveDefinition<RatingGroupProps> = {
+export const RatingGroupDefinition: SvelteGeneratedDefinition<RatingGroupProps> = {
   name: 'RatingGroup',
   family: 'range-gesture',
   kind: 'interactive-controller',
@@ -9,4 +10,5 @@ export const RatingGroupDefinition: SveltePrimitiveDefinition<RatingGroupProps> 
   inputNames: ["value","defaultValue","count","allowHalf","name","disabled","readOnly","required"],
   contextKey: Symbol('uifn.RatingGroup'),
   createController: createRatingGroupController as never,
+  domMount: svelteDomMount,
 };

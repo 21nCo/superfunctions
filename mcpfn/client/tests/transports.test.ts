@@ -631,7 +631,7 @@ describe("McpFn first-class transports", () => {
 
   it("redacts HTTP descriptor userinfo and closes one-shot custom transports", async () => {
     const httpTarget = streamableHttpTarget(
-      "https://user:password@mcp.example.com/mcp?access_token=secret#fragment",
+      `https://test-user:test-password@mcp.example.com/mcp?${new URLSearchParams({ access_token: "test-token" })}#fragment`,
     );
     expect(httpTarget.describe()).toEqual({
       kind: "streamable-http",

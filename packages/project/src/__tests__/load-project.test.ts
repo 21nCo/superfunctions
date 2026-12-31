@@ -137,6 +137,7 @@ it.each([
   ['@memoryfn/core', 'memoryfn', 'memoryfn'],
   ['langfn', 'langfn', 'langfn'],
   ['@searchfn/server', 'createSearchFnServer', 'searchfn'],
+  ['@secfn/server', 'secfn', 'secfn'],
   ['@mailfn/cloudflare', 'createMailFnCloudflareHandlers', 'mailfn'],
   ['@mdfn/server', 'createMdfnServer', 'mdfn'],
   ['@watchfn/core', 'createWatch', 'watchfn'],

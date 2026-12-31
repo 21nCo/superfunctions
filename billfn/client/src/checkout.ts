@@ -15,9 +15,10 @@ export type BillFnBillingContactErrors = Partial<Record<BillFnBillingContactFiel
  * - `launching`: the checkout is being created.
  * - `ready`: the checkout exists; the host opens its `checkoutUrl` or runs its `clientAction`.
  * - `duplicate`: refused, because this model already has a checkout or an unsettled return, or because the server
- *   answered `BILLFN_CHECKOUT_NOT_AVAILABLE`. BillFn core does not send that code: it creates a second checkout, also
- *   for an account with a subscription, so check the entitlements before a launch, and change an existing recurring
- *   subscription with `changeSubscription`.
+ *   answered `BILLFN_CHECKOUT_NOT_AVAILABLE`. With `checkout.singleOpenCheckout` enabled, a second Dodo checkout
+ *   request while the account has a reservation returns HTTP 409 with that code, the reserved checkout ID,
+ *   and its link when available. Check entitlements before launching and use `changeSubscription` for an
+ *   existing recurring subscription.
  * - `failed`: the checkout was not created; `checkout` holds the error envelope.
  */
 export type BillFnCheckoutLaunchStatus = 'idle' | 'contact_required' | 'launching' | 'ready' | 'duplicate' | 'failed';

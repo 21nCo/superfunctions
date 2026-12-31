@@ -12,6 +12,7 @@
       "@superfunctions/http": ["../../packages/http/src/index.ts"],
       "@superfunctions/observability": ["../../packages/observability/src/index.ts"],
       "sendfn/errors": ["./src/errors.ts"],
+      "sendfn/internal": ["./src/internal.ts"],
       "sendfn/adapters/aws-ses": ["./src/email/aws-ses-adapter.ts"],
       "#sendfn-sdk/*": ["./src/utils/provider-sdks/*.d.cts"]
     },

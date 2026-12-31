@@ -175,6 +175,7 @@ CSS variables:
 - `--uifn-position-anchor-width` (shared)
 - `--uifn-position-available-height` (shared)
 - `--uifn-selection-box` (shared)
+- `--uifn-selection-font-size-override` (shared)
 - `--uifn-selection-gap` (shared)
 - `--uifn-selection-gap-override` (shared)
 - `--uifn-selection-inset` (shared)
@@ -200,6 +201,8 @@ CSS variables:
 - `--uifn-styled-controls-padding-block` (shared)
 - `--uifn-styled-controls-padding-inline` (shared)
 - `--uifn-styled-controls-size` (shared)
+- `--uifn-typography-size-lg` (shared)
+- `--uifn-typography-size-md` (shared)
 - `--uifn-typography-size-sm` (shared)
 - `--uifn-typography-weight-medium` (shared)
 

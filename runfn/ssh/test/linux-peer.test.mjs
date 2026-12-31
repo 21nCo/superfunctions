@@ -149,6 +149,34 @@ test('refuses when cgroup or proc access is unavailable', async () => {
   }
 });
 
+test('skips a cgroup member that hides its files when another member owns the socket', async () => {
+  for (const [hidden, owner] of [['101', '102'], ['102', '101']]) {
+    for (const file of ['stat', 'cgroup', 'fd', 'fd/4']) {
+      for (const code of ['EACCES', 'EPERM']) {
+        const { validate, socket, files, dirs, links, addProcess } = fixture();
+        const deny = () => { throw Object.assign(new Error('test access failure'), { code }); };
+        files.set(cgroupProcs, '101\n102\n');
+        addProcess(owner, cgroup, `socket:[${inode}]`);
+        addProcess(hidden, cgroup, 'socket:[23456]');
+        const entries = file === 'fd/4' ? links : file === 'fd' ? dirs : files;
+        entries.set(`/proc/${hidden}/${file}`, deny);
+        assert.equal(await validate(socket, cgroup), true, `${hidden} ${file} ${code}`);
+
+        links.set(`/proc/${owner}/fd/4`, 'socket:[34567]');
+        assert.equal(await validate(socket, cgroup), false, `${hidden} ${file} ${code} without an owner`);
+      }
+    }
+  }
+});
+
+test('refuses a member whose identity cannot be parsed even when another member owns the socket', async () => {
+  const { validate, socket, files, addProcess } = fixture();
+  files.set(cgroupProcs, '102\n101\n');
+  addProcess('102', cgroup, 'socket:[23456]');
+  files.set('/proc/102/stat', 'test invalid stat');
+  assert.equal(await validate(socket, cgroup), false);
+});
+
 test('refuses a closed or non-loopback socket and a noncanonical cgroup before filesystem access', async () => {
   const { validate, socket, reads } = fixture();
   assert.equal(await validate({ ...socket, destroyed: true }, cgroup), false);

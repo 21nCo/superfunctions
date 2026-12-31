@@ -172,7 +172,7 @@ observable = FileFnUploadObservable(task: task)
 
 ## WKWebView mode
 
-For WebView shells, see [SDKs › Swift bridge](./swift-bridge).
+For WebView shells, see [SDKs › Swift bridge](https://filefn.com/docs/sdk/swift-bridge).
 
 ## Errors
 
@@ -188,5 +188,5 @@ do {
 
 ## See also
 
-- [Recipes › HEIC conversion](../recipes/heic-conversion).
-- [Quickstart › Swift](../quickstart/swift).
+- [Recipes › HEIC conversion](https://filefn.com/docs/recipes/heic-conversion).
+- [Quickstart › Swift](https://filefn.com/docs/quickstart/swift).
