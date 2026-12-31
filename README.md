@@ -322,7 +322,7 @@ renders (`<pre>` and the like), and on an HTML comment left open. Each region
 marker appears once in its README, at column 0 and outside code blocks, and a
 README that breaks a rule is reported, not written. The Packages section
 must name the scoped core and CLI. Edit the template or the source READMEs, then run
-`npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
+`pnpm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
 fails on an out-of-date README or one that breaks these rules. A README change
 reaches npm only with a release of the bare package together with whichever of its
 core and CLI it has: with the feature it documents, or as a patch for a README-only

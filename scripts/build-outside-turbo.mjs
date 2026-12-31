@@ -1,6 +1,7 @@
 // Builds a package's dependencies for a build script that a developer can run on its own, and does nothing inside a Turbo task:
 //
 //   node scripts/build-outside-turbo.mjs --filter=<package>...
+//   node scripts/build-outside-turbo.mjs --task=<task> --filter=<package>
 //
 // Turbo has already built a package's dependencies by the time it builds the package. A second Turbo started there restores them from
 // its cache again, which rewrites their dist while other packages' builds are reading it.
@@ -16,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const turbo = path.join(root, 'node_modules/turbo/bin/turbo');
+const args = process.argv.slice(2);
+const task = args[0]?.startsWith('--task=') ? args.shift().slice('--task='.length) : 'build';
 
 if (process.env.TURBO_HASH) {
   console.log('Turbo has already built the dependencies.');
@@ -23,7 +26,7 @@ if (process.env.TURBO_HASH) {
   console.log('This package is installed on its own, with its dependencies already built.');
 } else {
   try {
-    execFileSync(process.execPath, [turbo, 'run', 'build', ...process.argv.slice(2)], { cwd: root, stdio: 'inherit' });
+    execFileSync(process.execPath, [turbo, 'run', task, ...args], { cwd: root, stdio: 'inherit' });
   } catch (error) {
     process.exit(error.status || 1);
   }

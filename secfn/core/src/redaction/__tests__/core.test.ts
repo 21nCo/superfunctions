@@ -471,6 +471,311 @@ describe("diagnostics never hold captured values", () => {
   });
 });
 
+describe("Authorization echoes (SEC-75)", () => {
+  const credential = "test-cred-1";
+  const padded = btoa("test:padded-cred").replace(/=*$/, "=");
+  const marker = DEFAULT_MARKER;
+
+  function hidesInPlaceAndOnEcho(first: string, value: string, expected: string, safe = "request rejected", replacement = marker) {
+    const context = createRedactionContext({ marker: replacement });
+    const clean = context.clean(first);
+    expect(clean).toBe(expected);
+    const later = `echo ${value} ${safe}`;
+    expect(context.clean(later)).toBe(`echo ${replacement} ${safe}`);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(later)).toBe(`echo ${replacement} ${safe}`);
+  }
+
+  function checksEcho(first: string, expected: string, later: string, echo: string, replacement = marker) {
+    const context = createRedactionContext({ marker: replacement });
+    const clean = context.clean(first);
+    expect(clean).toBe(expected);
+    expect(context.clean(later)).toBe(echo);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(later)).toBe(echo);
+  }
+
+  it.each(["Basic", "Bot"])("1: remembers a credential after %s and a marker", (scheme) => {
+    const shown = scheme === "Basic" ? "Basic " : "";
+    hidesInPlaceAndOnEcho(`Authorization: ${scheme} ${marker} ${credential}`, credential, `Authorization: ${shown}${marker}`);
+  });
+
+  it("2: remembers a credential folded after a marker and scheme", () => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} Basic\n ${credential}`, credential, `Authorization: ${marker}\n${marker}`);
+  });
+
+  it("3: hides an ambiguous scheme and credential on echo after a marker", () => {
+    const context = createRedactionContext({ marker });
+    const clean = context.clean(`Authorization: ${marker} Custom ${credential}`);
+    expect(clean).toBe(`Authorization: ${marker}`);
+    const later = `echo ${credential} Custom configured`;
+    expect(context.clean(later)).toBe(`echo ${marker} ${marker} configured`);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(later)).toBe(`echo ${marker} ${marker} configured`);
+  });
+
+  it("4: remembers both candidates after an ambiguous schemeless credential", () => {
+    checksEcho("Authorization: test/cred+1= rejected", `Authorization: ${marker}`, "echo test/cred+1= request rejected", `echo ${marker} request ${marker}`);
+  });
+
+  it.each([
+    ["5: a Python repr with text before the header", `{'raw': 'sent Authorization: Basic ${credential}', 'status': 401}`, `{'raw': 'sent Authorization: Basic ${marker}`],
+    ["6: an apostrophe in the scheme", `saw 'Authorization: Test'Scheme ${credential}' here`, `saw 'Authorization: ${marker}`],
+  ])("remembers the credential inside %s", (_name, line, expected) => {
+    hidesInPlaceAndOnEcho(line, credential, expected);
+  });
+
+  it("7: a spaced marker read as a credential hides its fragment too, as the first reading does", () => {
+    const replacement = "<not shown>";
+    const context = createRedactionContext({ marker: replacement });
+    const clean = context.clean(`Authorization: Basic ${credential}`);
+    expect(clean).toBe(`Authorization: Basic ${replacement}`);
+    expect(context.clean(`echo ${credential} a ${replacement} b`)).toBe(`echo ${replacement} a ${replacement} b`);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(`echo ${credential} a ${replacement} b`)).toBe(`echo ${replacement} a ${replacement} shown> b`);
+  });
+
+  it("8: reads the marker in source text when it contains a written escape", () => {
+    const replacement = String.raw`~\x78~`;
+    checksEcho(`Authorization: ${replacement} Basic ${credential}`, `Authorization: ${replacement}`, `echo ${credential} Basic configured`, `echo ${replacement} ${replacement} configured`, replacement);
+  });
+
+  it("9: skips the whole two-word placeholder before the scheme", () => {
+    checksEcho(`Authorization: [not shown] Basic ${credential}`, `Authorization: ${marker}`, `echo ${credential} shown] Basic configured`, `echo ${marker} ${marker} Basic configured`);
+  });
+
+  it("10: remembers a parameter-shaped credential after a marker and Basic", () => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} Basic test-cred=part`, "test-cred=part", `Authorization: ${marker}`);
+  });
+
+  it("11: remembers Basic padding before doubled closing quotes", () => {
+    hidesInPlaceAndOnEcho(`msg="Authorization: Basic ${padded}"" status=401"`, padded, `msg="Authorization: Basic ${marker}`);
+  });
+
+  it("12: uses the marker before matching a scheme of the same spelling", () => {
+    checksEcho("Authorization: Digest Basic disabled", "Authorization: Digest Digest", "echo disabled Basic auth", "echo Digest Digest auth", "Digest");
+  });
+
+  it.each(["AWS4-HMAC-SHA256", "Basic"])("13: keeps public scheme %s and its comma-separated suffix readable on echo", (scheme) => {
+    const context = createRedactionContext();
+    const clean = context.clean(`Authorization: ${scheme},test-tail`);
+    expect(clean).toBe(`Authorization: ${marker}`);
+    const later = `echo ${scheme} test-tail`;
+    expect(context.clean(later)).toBe(later);
+    context.clean(clean);
+    expect(context.clean(later)).toBe(later);
+  });
+
+  it.each(["Bearer", "Custom"])("14: reads a second scheme and credential on a fold after %s", (scheme) => {
+    for (const folded of [`Bearer "${credential}"`, `Custom ${credential}`, `Custom '${credential}'`]) {
+      const line = `Authorization: ${scheme}\n ${folded}`;
+      const later = `echo ${credential} configured Bearer`;
+      const echo = `echo ${marker} configured ${folded.startsWith("Bearer ") ? marker : "Bearer"}`;
+      for (const [text, expected] of [[line, `Authorization: ${marker}\n${marker}`], [JSON.stringify(line), `"Authorization: ${marker}`]]) {
+        const context = createRedactionContext({ marker });
+        const clean = context.clean(text);
+        expect(clean).toBe(expected);
+        expect(context.clean(later)).toBe(echo);
+        expect(context.clean(clean)).toBe(clean);
+        expect(context.clean(later)).toBe(echo);
+      }
+    }
+  });
+
+  it("continues to remember a schemeless folded credential before prose", () => {
+    const line = `Authorization: Bearer\n ${credential} rejected`;
+    hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}\n${marker}`);
+    hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${marker}`);
+  });
+
+  it.each(["status-401", "2026-01-01T00:00:00"])("remembers a credential after a marker before %s", (suffix) => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} testcredential ${suffix}`, "testcredential", `Authorization: ${marker}`);
+  });
+
+  it("remembers the second candidate after an unfamiliar scheme inside and outside quotes", () => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} SharedKey ${credential}`, credential, `Authorization: ${marker}`);
+    const prefix = "{'raw': 'Authorization: ";
+    hidesInPlaceAndOnEcho(`${prefix}${marker} Custom ${credential}', 'status': 401}`, credential, `${prefix}${marker}`);
+  });
+
+  it.each([".strip(), status)", "</code> was rejected", "part failed", "... rejected"])(
+    "remembers a schemeless credential before a closing quote followed by %s",
+    (suffix) => hidesInPlaceAndOnEcho(`log('Authorization: ${credential}'${suffix}`, credential, `log('Authorization: ${marker}`, "request finished"),
+  );
+
+  it("remembers a folded credential that spells a scheme before diagnostic prose", () => {
+    hidesInPlaceAndOnEcho("Authorization: ApiKey\n negotiate rejected", "negotiate", `Authorization: ${marker}\n${marker}`);
+  });
+
+  it("remembers a schemeless credential before prose on an escaped typed fold", () => {
+    const line = JSON.stringify(`Authorization: string\n ${credential} rejected`);
+    hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`, "request finished");
+  });
+
+  it.each(["negotiate", "basic", "digest", "bearer", "token", "dpop", "oauth", "apikey", "hoba", "mutual", "ntlm", "aws4-hmac-sha256"])(
+    "remembers both lines of an escaped typed fold when the first spells the scheme %s",
+    (word) => {
+      const line = JSON.stringify(`Authorization: string\n ${word}\n ${credential}`);
+      checksEcho(line, `"Authorization: ${marker}`, `echo ${credential} request ${word}`, `echo ${marker} request ${marker}`);
+    },
+  );
+
+  it.each([
+    ["header line", String.raw`Authorization: Basic \u0074est-cred-1`],
+    ["header line of its own", String.raw`Authorization: \u0074est-cred-1`],
+    ["fold", String.raw`Authorization: Bearer` + "\n " + String.raw`\u0074est-cred-1`],
+    ["cookie fold", "Cookie: a=b;\n sid=" + String.raw`\u0074est-cred-1`],
+  ])("remembers the decoded spelling of a credential written like the marker on a %s", (_name, line) => {
+    const replacement = String.raw`\u0074est-cred-1`;
+    const context = createRedactionContext({ marker: replacement });
+    context.clean(line);
+    expect(context.clean(`echo ${credential}`)).toBe(`echo ${replacement}`);
+  });
+
+  it.each([
+    ["a bracket and an escape", String.raw`[\x78]y]`, String.raw`Authorization: [\x78]y] Digest configured`, "Digest"],
+    ["quotes, on a fold", `'${credential}'`, `Authorization: Bearer\r\n\t'${credential}'`, credential],
+    ["an escape at its end", String.raw`test-prefix\u00e9`, String.raw`Authorization: Basic test-prefix\u00e9`, "test-prefix"],
+  ])("remembers what a marker holding %s spells", (_name, replacement, line, value) => {
+    const context = createRedactionContext({ marker: replacement });
+    context.clean(line);
+    expect(context.clean(`echo ${value}`)).toBe(`echo ${replacement}`);
+  });
+
+  it("reads the next line of an escaped typed fold when the marker is a scheme and a blank", () => {
+    const context = createRedactionContext({ marker: "Digest " });
+    context.clean(JSON.stringify(`Authorization: string\n Digest \n ${credential}`));
+    expect(context.clean(`echo ${credential}`)).toBe("echo Digest ");
+  });
+
+  it.each([`${credential} = rejected`, `'${credential}': rejected`])("preserves the credential on a declaration-shaped authorization fold %s", (folded) => {
+    const line = JSON.stringify(`Authorization: string\n ${folded}`);
+    hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`);
+  });
+
+  it("preserves the credential on a typed fold whose scheme matches the marker", () => {
+    const replacement = "Digest";
+    const line = `Authorization: string\n ${replacement}\n ${credential}`;
+    hidesInPlaceAndOnEcho(line, credential, `Authorization: string\n ${replacement}\n${replacement}`, "request rejected", replacement);
+    hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${replacement}`, "request rejected", replacement);
+  });
+
+  it("preserves the candidate following a decoded placeholder and scheme", () => {
+    const replacement = String.raw`[\x78] Basic`;
+    hidesInPlaceAndOnEcho(`Authorization: ${replacement} Digest configured`, "Digest", `Authorization: ${replacement}`, "request rejected", replacement);
+  });
+
+  it.each(["SharedKey", "Signature"])("remembers a second folded credential after %s", (scheme) => {
+    for (const value of [credential, `"${credential}"`]) {
+      const line = `Authorization: Bearer\n ${scheme} ${value}`;
+      hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}\n${marker}`);
+      hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${marker}`);
+    }
+  });
+
+  it.each(["OAuth/2.0", "testprefix="])("remembers both candidates after a prefix spelled %s", (first) => {
+    const line = `Authorization: ${first} ${credential}`;
+    hidesInPlaceAndOnEcho(line, first, `Authorization: ${marker}`);
+    hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}`);
+  });
+
+  it.each(["ApiKey", "Bearer", "Bot"])("remembers an equals sign inside a %s credential after a marker", (scheme) => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} ${scheme} test-cred=part`, "test-cred=part", `Authorization: ${marker}`);
+  });
+
+  const repr = (header: string) => `{'raw': '${header}', 'status': 401}`;
+  it.each([
+    ["an equals sign after a marker, inside single quotes", repr(`Authorization: Basic ${marker} test-cred=part`), "test-cred=part"],
+    ["a fold inside single quotes", repr(`Authorization: Bearer\n ${credential}`), credential],
+    ["a second scheme on a fold inside single quotes", repr(`Authorization: Bearer\n Custom ${credential}`), credential],
+    ["a second scheme on a fold after a marker", `Authorization: ${marker}\n Custom ${credential}`, credential],
+    ["quotes and a comma on a typed fold after a marker", `Authorization: string\n ${marker} Custom "testcred,tail"`, "testcred,tail"],
+    ["a third line after a type and a scheme", `Authorization: string\n Basic\n Token '${credential}'`, credential],
+    ["single quotes around a comma", "Authorization: Token 'testcred,tail' rejected", "testcred,tail"],
+    ["a known scheme and a quoted phrase on a fold", 'Authorization: Digest\n Bearer "test cred two"', "test cred two"],
+    ["a known scheme and a quoted word on a fold", "Authorization: Token\n Basic 'testcredential'", "testcredential"],
+    ["prose after a two-word placeholder", `Authorization: [not shown] ${credential} rejected`, credential],
+  ])("remembers a credential with %s", (_name, line, value) => {
+    const context = createRedactionContext();
+    context.clean(line);
+    expect(context.clean(`echo ${value} request finished`)).toBe(`echo ${marker} request finished`);
+  });
+
+  it.each([
+    "at Module._compile (node:internal/modules/cjs/loader:123:45)",
+    "at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)",
+    "at /srv/app/main.js:23:42",
+    "at file:///srv/app/main.js:23:42",
+    "at https://app.example.com/main.js:23:42",
+    "at UserProvider2",
+    "from app/models/user.rb:12:in 'User#name'",
+    'File "/srv/app/main.py", line 23, in load',
+    "#1  0x0000000100003f50 in main (argc=1) at main.c:12",
+    'return "request finished"',
+    "return user2_name",
+    "import os.path2",
+    "del user2_name",
+    'case "request finished":',
+    "puts 'request finished'",
+    'expected "finished" but got nothing',
+    "user 'first name' not found",
+    "GET /api/v1/users 401",
+    "GET https://api.example.com/v1/users 401 23ms",
+    "INFO 2026-12-31T10:00:00Z request finished",
+    "PASS src/main.test.ts",
+    "node v22.10.0",
+    "request 12345678 failed",
+    "* Connected to api.example.com port 443",
+  ])("keeps the ordinary line %j readable after it follows a header", (line) => {
+    // The line's first word may be hidden: it is where a folded credential stands.
+    const rest = line.slice(line.indexOf(" "));
+    for (const start of ["Authorization: Bearer\n    ", "Authorization: Custom\n    ", `Authorization: ${marker}\n    `, `Authorization: ${marker} `]) {
+      for (const text of [`${start}${line}`, JSON.stringify(`${start}${line}`)]) {
+        const context = createRedactionContext();
+        context.clean(text);
+        expect([line, `${marker}${rest}`], text).toContain(context.clean(line));
+      }
+    }
+  });
+
+  it.each([
+    ["[2026-12-31 10:00:00] INFO request finished", "INFO request finished"],
+    ["HTTP/1.1 401 Unauthorized", "HTTP/1.1 401 Unauthorized"],
+  ])("keeps the words of the log line %j readable after it stands in a header", (line, later) => {
+    const context = createRedactionContext();
+    context.clean(`Authorization: ${line}`);
+    expect(context.clean(later)).toBe(later);
+  });
+
+  // Quotes written fewer times after each header, so none has a closing one written as often.
+  const fewerQuotes = (header: string, quote: string, end = "x ") =>
+    Array.from({ length: 190 }, (_, index) => `${header}${quote.repeat(190 - index)}${end}`).join("");
+  it.each([
+    ["escaped double quotes", fewerQuotes(`Authorization: ${marker} `, '\\"')],
+    ["escaped single quotes", fewerQuotes(`Authorization: ${marker} `, "\\'")],
+    ["escaped double quotes on a typed fold", fewerQuotes(`Authorization: string\\n ${marker} `, '\\"', "x\\n")],
+    ["escaped double quotes after a placeholder", fewerQuotes("Authorization: [x] ", '\\"')],
+  ])("reads headers with ever fewer %s in linear work", (_name, text) => {
+    const context = createRedactionContext();
+    context.clean(text);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+    expect(context.clean("plain text")).toBe("plain text");
+  });
+
+  it("reads folds written with escapes and no blank in linear time", () => {
+    // The shortest of three runs, so a busy machine does not count.
+    const time = (length: number): number => Math.min(...[1, 2, 3].map(() => {
+      const text = "Authorization:x\\n\\tat\\tb,".repeat(length / 25);
+      const started = performance.now();
+      createRedactionContext().clean(text);
+      return performance.now() - started;
+    }));
+    const short = time(25_000);
+    // Eight times the text takes about eight times as long, and 64 times where the time grows with the square.
+    expect(time(200_000)).toBeLessThan(30 * Math.max(short, 5));
+  }, 30_000);
+});
+
 describe("browser bundle", () => {
   const builtins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 

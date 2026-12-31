@@ -3,7 +3,7 @@
   "extends": ["//"],
   "tasks": {
     "test": {
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/package-lock.json", "$TURBO_ROOT$/iconfn/typescript/scripts/**", "$TURBO_ROOT$/iconfn/typescript/examples/**"]
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/workspace-lock.mjs", "$TURBO_ROOT$/iconfn/typescript/scripts/**", "$TURBO_ROOT$/iconfn/typescript/examples/**"]
     }
   }
 }

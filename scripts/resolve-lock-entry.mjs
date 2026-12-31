@@ -1,8 +1,11 @@
 /**
- * Resolves `packageName` from lockfile location `from` the way Node walks
- * `node_modules` directories.
+ * Resolves a dependency from an explicit pnpm graph or an npm node_modules tree.
  */
 export function resolveLockEntry(packages, from, packageName) {
+  if (packages[from]?.targets) {
+    const target = packages[from].targets[packageName];
+    return target && Object.hasOwn(packages, target) ? target : undefined;
+  }
   let base = from;
   for (;;) {
     const candidate = base ? `${base}/node_modules/${packageName}` : `node_modules/${packageName}`;
