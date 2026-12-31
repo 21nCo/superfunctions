@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, realpath, rename, rm } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import type { RegistryOptions } from '@superfunctions/project';
 import { readProjectSourceFile } from '@superfunctions/project/files';
-import { BASELINE_FILE_ERROR, changedSince, fileStat, includeDeletedAliases, omittedFiles, resolveProjectPath } from './changed.js';
+import { BASELINE_FILE_ERROR, changedSince, fileStat, includeDeletedAliases, requireCompleteCheckout, resolveProjectPath } from './changed.js';
 import { coverIncreases, isIssueKey, parseAdoptionExceptions, readExceptionText } from './exceptions.js';
 import { UNKNOWN_VERSION_LAG_RULE, VERSION_LAG_RULE } from './lag.js';
 import { ENGINE_VERSION } from './pack.js';
 import { scanLint, type LintOptions } from './run.js';
 import { contains, createPolicy } from './severity.js';
+import { SUPPLY_RULES } from './supply.js';
 
 export const DEFAULT_BASELINE = '.superfunctions/lint-baseline.json';
 
@@ -165,6 +166,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const policy = createPolicy(project, at.slice(0, 10));
   const mode = flags.ratchet ?? policy.ratchet?.scope ?? 'adopted';
   const file = resolveProjectPath(cwd, flags.baseline ?? policy.ratchet?.baseline ?? DEFAULT_BASELINE, 'lint baseline');
+  if (flags.updateBaseline) await requireCompleteCheckout(cwd);
   const [changed, exceptionText] = await Promise.all([
     flags.changedSince === undefined ? undefined : changedSince(cwd, flags.changedSince),
     flags.changedSince === undefined ? '' : readExceptionText(cwd, flags.exceptionText),
@@ -180,15 +182,16 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   }
   const scan = await scanLint(options, registry, changed?.files);
   const counts = countFindings(scan);
-  let omitted: ReturnType<typeof omittedFiles> | undefined;
+  const manifests = new Set(project.scopes.map(scope => scope.manifestPath));
   async function wasChecked({ file, rule, dependency }: BaselineEntry) {
     const absolute = resolve(cwd, file);
     if (!contains(cwd, absolute) || policy.forFile(absolute)(rule) === 'off') return false;
     const scanned = scan.scannedSources.get(file);
-    const absent = !scanned && !await fileStat(absolute);
-    if (absent && (await (omitted ??= omittedFiles(cwd))).has(file.normalize('NFC'))) return false;
+    if (/^package\.(json5?|yaml)$/.test(basename(absolute)) && !manifests.has(absolute)) return false;
+    if (rule === SUPPLY_RULES.mixedVersions && manifests.has(null)) return false;
+    if (rule === SUPPLY_RULES.localSource && scan.unidentified.some(item => item.file === absolute && item.local)) return false;
     if (rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE) {
-      if (registry?.offline || scan.unidentifiedLag.some(item => item.file === absolute && (!dependency || item.name === dependency))) return false;
+      if (registry?.offline || scan.unidentified.some(item => item.file === absolute && (!dependency || item.name === dependency))) return false;
       for (const [finding, evidence] of scan.lagEvidence) {
         if (finding.file === file && finding.rule === UNKNOWN_VERSION_LAG_RULE && (!dependency || evidence.dependency === dependency) &&
             (rule === VERSION_LAG_RULE || evidence.registryUnavailable)) return false;
@@ -196,7 +199,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
       const settings = policy.versionLagForFile(absolute, dependency ?? '');
       return !settings.ignored && (settings.configured || registry !== undefined);
     }
-    return scan.projectRules.has(rule) || (scanned?.has(rule) ?? (absent && scan.sourceRules.has(rule)));
+    return scan.projectRules.has(rule) || (scanned?.has(rule) ?? (scan.sourceRules.has(rule) && !await fileStat(absolute)));
   }
   const increases: BaselineIncrease[] = [];
   const blocking = new Set<BaselineIncrease>();

@@ -181,7 +181,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
   const versionCandidates: VersionLagCandidate[] = [];
-  const unidentifiedLag: { file: string; name: string }[] = [];
+  const unidentified: { file: string; name: string; local: boolean }[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -230,25 +230,11 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   }
   const mixedRule = SUPPLY_RULES.mixedVersions;
   const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
-  // Like loadProject, only pnpm workspace members use alternate manifests.
-  const pnpmMembers = project.workspaces?.directories.length &&
-    await regularProjectFile(join(project.cwd, 'pnpm-workspace.yaml'), physicalRoot)
-    ? new Set(project.workspaces.directories) : new Set<string>();
-  const manifestFiles = new Map<string, string>();
-  for (const { cwd } of scopes) {
-    const names = pnpmMembers.has(cwd) ? ['package.json', 'package.json5', 'package.yaml'] : ['package.json'];
-    for (const name of names) {
-      const file = join(cwd, name);
-      if (await regularProjectFile(file, physicalRoot)) {
-        manifestFiles.set(cwd, file);
-        break;
-      }
-    }
-  }
+  const manifestFiles = new Map(scopes.map(({ cwd, manifestPath }) => [cwd, manifestPath]));
   const manifestAt = (cwd: string) => manifestFiles.get(cwd) ?? join(cwd, 'package.json');
   const workspaceDirectories = new Set(project.workspaces?.directories);
-  const packageScopes = scopes.filter(({ cwd, dependencies }) =>
-    manifestFiles.has(cwd) || workspaceDirectories.has(cwd) || dependencies.length > 0);
+  const packageScopes = scopes.filter(({ cwd, manifestPath, dependencies }) =>
+    manifestPath !== undefined || workspaceDirectories.has(cwd) || dependencies.length > 0);
   for (const { cwd, dependencies } of project.scopes) {
     const file = manifestAt(cwd);
     const functions = new Set<string>();
@@ -264,15 +250,16 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       if (installed) visit(installed, target, cwd);
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
+      const local = source.kind === 'local' || source.kind === 'git';
       if (!fn) {
-        unidentifiedLag.push({ file, name: target });
+        unidentified.push({ file, name: target, local });
         continue;
       }
       const declarations = packagesByFunction.get(fn) ?? new Set<ProjectDependency>();
       declarations.add(dependency);
       packagesByFunction.set(fn, declarations);
       if (installed) functions.add(fn);
-      if (source.kind === 'local' || source.kind === 'git') {
+      if (local) {
         const spec = dependency.source.spec === source.spec ? source.spec : `${dependency.source.spec} → ${source.spec}`;
         findings.push({ rule: SUPPLY_RULES.localSource, file, severity: 'error', fn,
           match: `${section}: ${name}@${spec}`, message: `Use an npm release for ${name} instead of ${spec}.` });
@@ -339,7 +326,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const directories = await Promise.all(scopes.map(async ({ cwd, dependencies }) => {
       const directory = await realpath(cwd).catch(() => undefined);
       if (!directory || !contains(physicalRoot, directory)) return undefined;
-      if (!manifestFiles.has(cwd) && !pnpmMembers.has(cwd) && dependencies.length === 0) return undefined;
+      if (manifestFiles.get(cwd) === undefined && !workspaceDirectories.has(cwd) && dependencies.length === 0) return undefined;
       return { directory, dependencies };
     }));
     const owners = directories.filter(owner => owner !== undefined)
@@ -426,5 +413,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return { findings, versionCandidates, unidentifiedLag };
+  return { findings, versionCandidates, unidentified };
 }

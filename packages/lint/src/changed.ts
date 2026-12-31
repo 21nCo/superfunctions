@@ -35,13 +35,26 @@ function uniqueUnicodePaths(files: Iterable<string>) {
   return paths;
 }
 
-export async function omittedFiles(cwd: string) {
-  const { stdout } = await exec('git', ['ls-files', '-t', '-z', '--', '.'], { cwd, maxBuffer: 64 * 1024 * 1024 })
+export async function requireCompleteCheckout(cwd: string) {
+  const options = { env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 };
+  const root = await exec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd })
+    .then(({ stdout }) => stdout.replace(/\r?\n$/, ''))
     .catch(error => {
-      if (error.code === 'ENOENT' || (error.code === 128 && error.stderr.includes('not a git repository'))) return { stdout: '' };
+      if (error.code === 'ENOENT' || (error.code === 128 && error.stderr.includes('not a git repository'))) return;
       throw error;
     });
-  return new Set(stdout.split('\0').filter(entry => entry.startsWith('S ')).map(entry => entry.slice(2).normalize('NFC')));
+  const incomplete = new Error('Updating the lint baseline requires a complete Git checkout.');
+  async function check(directory: string, prefix: string[] = []) {
+    const { stdout } = await exec('git', [...prefix, 'ls-files', '-t', '--stage', '-z'], { ...options, cwd: directory });
+    for (const entry of stdout.split('\0')) {
+      if (entry.startsWith('S ')) throw incomplete;
+      if (entry.slice(2, 9) !== '160000 ') continue;
+      const submodule = join(directory, entry.slice(entry.indexOf('\t') + 1));
+      if (!await fileStat(join(submodule, '.git'))) throw incomplete;
+      await check(submodule, ['--git-dir=.git', '--work-tree=.']);
+    }
+  }
+  if (root !== undefined) await check(root);
 }
 
 /** Git can precompose names even after the directory entry that supplied the baseline spelling is gone. */

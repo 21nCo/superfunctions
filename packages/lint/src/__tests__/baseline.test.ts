@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadProject, type RegistryOptions } from '@superfunctions/project';
@@ -85,6 +85,24 @@ afterEach(async () => {
 });
 
 describe('baseline counts', () => {
+  it.skipIf(process.platform === 'win32')('checks for Git in the C locale outside a repository', async () => {
+    await write(source, 'legacy();');
+    await lint(allow);
+    await rm(join(cwd, source));
+    await write('bin/git', `#!/bin/sh
+if { [ "$1" = ls-files ] || [ "$1" = rev-parse ]; } && [ "$LC_ALL" != C ]; then
+  echo "Kein Git-Repository" >&2
+  exit 128
+fi
+PATH="$TEST_GIT_PATH" exec git "$@"
+`);
+    await chmod(join(cwd, 'bin/git'), 0o755);
+    vi.stubEnv('TEST_GIT_PATH', process.env.PATH);
+    vi.stubEnv('PATH', `${join(cwd, 'bin')}:${process.env.PATH}`);
+    vi.stubEnv('LC_ALL', 'de_DE.UTF-8');
+    expect(await lint(confirm)).toMatchObject({ didUpdate: true, shrinkBy: 1, exitCode: 0 });
+  });
+
   it.each(['preview', 'all', 'file', 'rule'] as const)('reports the lower counts for %s', async limit => {
     const other = 'src/other.ts';
     const alternative = 'uifn/alternative';
@@ -634,7 +652,7 @@ describe('saved package entries', () => {
     expect(await savedCounts()).toEqual(saved);
   });
 
-  it('keeps all debt and omits unchecked lag when installed identities disappear', async () => {
+  it.each([update, confirm])('omits unchecked lag and local-source rows when installed identities disappear (%j)', async flags => {
     const localName = '@example/local';
     const taggedName = '@example/tagged';
     await writeManifest('.', { dependencies: {
@@ -655,12 +673,32 @@ describe('saved package entries', () => {
 
     for (const name of [localName, taggedName]) await rm(join(cwd, 'node_modules', name), { recursive: true });
     await write(source, 'modern();');
-    const result = await lint(update, [pack], cwd, registry);
-    expect(await savedCounts()).toEqual(saved);
-    expect(result).toMatchObject({ didUpdate: false, shrinkBy: 0 });
+    const result = await lint(flags, [pack], cwd, registry);
+    expect((await savedCounts())[manifest][local]).toEqual(saved[manifest][local]);
+    expect((await savedCounts())[manifest][unknown]).toEqual(saved[manifest][unknown]);
     expect(result.updateNotice?.split('\n').slice(1).map(line => line.split('  ')[2])).toEqual([
-      adoption, adoption, local, rule,
+      adoption, adoption, rule,
     ]);
+  });
+
+  it.each(['invalid JSON', 'outside the project', 'unreadable YAML'])('preserves package allowances for a manifest that is %s', async state => {
+    const file = join(workspace, state === 'unreadable YAML' ? 'package.yaml' : manifest);
+    if (state === 'unreadable YAML') await write('pnpm-workspace.yaml', "packages: ['apps/*']");
+    else await writeManifest('.', { workspaces: ['apps/*'] });
+    await write('superfunctions.config.json', '{"lint":{"versionLag":{"maxMinorsBehind":0}}}');
+    await write(file, '{"dependencies":{"@uifn/core":"0.1.0","authfn":"file:./authfn"}}');
+    expect(await lint(allow, [pack], cwd, registry)).toMatchObject({
+      didUpdate: true, increases: expect.arrayContaining([
+        expect.objectContaining({ file, rule: local }), expect.objectContaining({ file, rule: lag }),
+      ]),
+    });
+    const saved = await readFile(baselinePath, 'utf8');
+    if (state === 'outside the project') await writeManifest('.', {});
+    else await write(file, 'dependencies: [');
+    for (const flags of [update, confirm]) {
+      expect(await lint(flags, [pack], cwd, registry)).toMatchObject({ updateNotice: undefined, didUpdate: false });
+      expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    }
   });
 });
 
@@ -747,19 +785,46 @@ describe('source and config decreases', () => {
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
 
-  it('preserves an omitted tracked file during both preview and confirmation', async () => {
+  const incomplete = 'Updating the lint baseline requires a complete Git checkout.';
+
+  it.each(['source', 'baseline', 'skip-worktree'])('refuses all updates when Git skips the %s', async omitted => {
     await write(source, 'legacy();');
     await lint(allow);
     const saved = await readFile(baselinePath, 'utf8');
     commit('Save tracked source debt');
-    git('sparse-checkout', 'set', '.superfunctions');
-    await expect(readFile(join(cwd, source))).rejects.toMatchObject({ code: 'ENOENT' });
-    for (const flags of [{ updateBaseline: true }, confirm]) {
-      expect(await lint(flags)).toMatchObject({ didUpdate: false, updateNotice: undefined });
+    if (omitted === 'skip-worktree') git('update-index', '--skip-worktree', source);
+    else git('sparse-checkout', 'set', omitted === 'source' ? '.superfunctions' : 'src');
+    if (omitted === 'baseline') await write('src/other.ts', 'legacy();');
+    for (const flags of [allow, { ...allow, ...confirm }, { updateBaseline: true }, confirm]) {
+      await expect(lint(flags)).rejects.toThrow(incomplete);
+      if (omitted === 'baseline') await expect(readFile(baselinePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      else expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+    }
+    if (omitted === 'skip-worktree') git('update-index', '--no-skip-worktree', source);
+    else git('sparse-checkout', 'disable');
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
+  it.each(['deinitialized', 'missing worktree', 'skipped file'])('refuses all updates when a submodule is incomplete (%s)', async state => {
+    const upstream = 'node_modules/test-vendor';
+    const submodule = 'src/vendor';
+    const file = 'view.ts';
+    await write(join(upstream, file), 'legacy();');
+    git('-C', upstream, 'init', '-q', '-b', 'main');
+    git('-C', upstream, 'add', '.');
+    git('-C', upstream, 'commit', '-qm', 'Add a source');
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', `./${upstream}`, submodule);
+    const initial = await lint(allow);
+    expect(initial.increases).toContainEqual(expect.objectContaining({ file: `${submodule}/${file}`, rule }));
+    commit('Save submodule debt');
+    const saved = await readFile(baselinePath, 'utf8');
+    if (state === 'deinitialized') git('submodule', 'deinit', '-q', submodule);
+    else if (state === 'missing worktree') await rm(join(cwd, submodule), { recursive: true });
+    else git('-C', submodule, 'update-index', '--skip-worktree', file);
+    for (const flags of [{ updateBaseline: true }, confirm, allow]) {
+      await expect(lint(flags)).rejects.toThrow(incomplete);
       expect(await readFile(baselinePath, 'utf8')).toBe(saved);
     }
-    git('sparse-checkout', 'disable');
-    expect(await lint()).toMatchObject({ exitCode: 0, findings: [{ file: source, rule }] });
   });
 
   it.each(['checkout', 'merge base'])('refuses an in-tree baseline symlink in the %s', async location => {

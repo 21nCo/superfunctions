@@ -205,5 +205,5 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
-  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, unidentifiedLag: supply.unidentifiedLag };
+  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, unidentified: supply.unidentified };
 }
