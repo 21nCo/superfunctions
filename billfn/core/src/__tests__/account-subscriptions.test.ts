@@ -182,7 +182,9 @@ function breakBillingEvents(db: ReturnType<typeof setup>['db'], failing: 'read' 
 
 function expectNoPrice(authorized: BillFnRefundAuthorizationInput | undefined, { providerChargeId }: BillFnSubscription) {
   expect(authorized).toMatchObject({ providerChargeId, currency: 'USD' });
-  for (const field of ['planKey', 'priceId', 'priceKind', 'interval', 'purchasedAt']) expect(authorized).not.toHaveProperty(field);
+  for (const field of ['planKey', 'priceId', 'priceKind', 'interval']) expect(authorized).not.toHaveProperty(field);
+  // The charge is still the one that paid the subscription first, whatever its price was.
+  expect(authorized).toHaveProperty('purchasedAt', first);
 }
 
 describe('account subscriptions', () => {
@@ -203,7 +205,7 @@ describe('account subscriptions', () => {
       {
         id: monthly.id, planKey: 'pro', priceId: 'price-monthly', priceKind: 'subscription', interval: 'month',
         provider: 'dodo', status: 'active', autoRenew: true, currentPeriodStart: termStart,
-        currentPeriodEnd: undefined, cancelAt: undefined, canceledAt: undefined, createdAt: first
+        currentPeriodEnd: undefined, cancelAt: undefined, canceledAt: undefined, createdAt: first, purchasedAt: first
       }
     ]);
     expect((await billfn.subscriptionProvider.getActiveSubscription(subject))?.id).toBe(yearly.id);
@@ -344,15 +346,20 @@ describe('account subscriptions', () => {
     expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
-  it('gives a subscription no time and no mark, at checkout, at a renewal or when a payment turns it into a one-time purchase', async () => {
+  it('dates a subscription only from a proven first payment, and shows no time once a payment turns it into a one-time purchase', async () => {
     const { db, checkout, verify, event, list, setTime, changeStatus } = setup();
     const paid = await verify(await checkout());
     changeStatus.mockResolvedValueOnce({ subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-waiting' });
     const waiting = await verify(await checkout());
+    const switched = new Set<string>();
     const untimed = async () => {
-      for (const entry of await list()) expect(entry).not.toHaveProperty('purchasedAt');
+      for (const entry of await list()) {
+        if (entry.id === paid.id && !switched.has(entry.id)) expect(entry.purchasedAt).toBe(first);
+        else expect(entry).not.toHaveProperty('purchasedAt');
+      }
       for (const row of await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' })) {
-        expect(row.metadata?.[PURCHASED_AT_METADATA_KEY]).toBeUndefined();
+        if (row.id === paid.id) expect(row.metadata?.[PURCHASED_AT_METADATA_KEY]).toMatchObject({ purchasedAt: first });
+        else expect(row.metadata?.[PURCHASED_AT_METADATA_KEY]).toBeUndefined();
       }
     };
     await untimed();
@@ -360,6 +367,7 @@ describe('account subscriptions', () => {
       setTime(second);
       await event(subscription, `event-renewed-${subscription.id}`, second, {});
       await untimed();
+      switched.add(subscription.id);
       setTime(third);
       await event(subscription, `event-switched-${subscription.id}`, third, { providerSubscriptionId: undefined }, 'price-yearly');
       await untimed();
@@ -584,7 +592,7 @@ describe('account subscriptions', () => {
       { id: monthly.id, status: 'expired' },
       { id: yearly.id, status: 'canceled', purchasedAt: second }
     ]);
-    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+    expect((await list())[0]).toHaveProperty('purchasedAt', first);
     const target = {
       subscriptionId: yearly.id, providerChargeId: yearly.providerChargeId, planKey: 'pro',
       priceId: 'price-yearly', priceKind: 'one_time', interval: 'year', purchasedAt: second
@@ -614,7 +622,7 @@ describe('account subscriptions', () => {
     expect(refundCharge).not.toHaveBeenCalled();
   });
 
-  it('reauthorizes a stored refund with its original price after a plan change, without a paid time for the subscription', async () => {
+  it('reauthorizes a stored refund with its original price after a plan change, with the paid time of its charge', async () => {
     const { billfn, checkout, verify, refund, list, setTime, authorize, sellPlus } = setup();
     sellPlus();
     const original = await verify(await checkout());
@@ -627,7 +635,7 @@ describe('account subscriptions', () => {
     expect((await refund(body)).status).toBe(200);
     const target = { priceId: 'price-monthly', planKey: 'pro', priceKind: 'subscription', interval: 'month' };
     expect(authorize.mock.calls.map(([input]) => input)).toMatchObject([target, target]);
-    for (const [input] of authorize.mock.calls) expect(input).not.toHaveProperty('purchasedAt');
+    for (const [input] of authorize.mock.calls) expect(input).toHaveProperty('purchasedAt', first);
   });
 
   it('authorizes a first refund with the price its charge paid after a plan change that kept the charge', async () => {

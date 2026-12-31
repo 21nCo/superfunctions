@@ -166,7 +166,10 @@ export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
   priceKind?: BillingPriceKind;
   /** The current catalog price's interval, when the price is still configured. */
   interval?: BillingInterval;
-  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
+  /**
+   * When BillFn first stored the purchase with the proof of its first payment, when known. For a subscription that
+   * renews it is never the time of a later renewal: when BillFn is not sure, the time is missing.
+   */
   purchasedAt?: string;
 }
 
@@ -576,11 +579,20 @@ export interface BillFnVerifiedBillingState {
   providerSubscriptionId?: string;
   providerChargeId?: string;
   /**
-   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
-   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
-   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
+   * Set `true` only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a purchase from (`purchasedAt`): no status counts as one, `active` included.
+   *
+   * For a subscription, also say openly that nothing is paid yet, because BillFn dates one that it first stored unpaid
+   * only from a payment that follows such a state:
+   * - `false`: no payment of this subscription is confirmed so far. A charge the state names may still go through, and
+   *   then only that charge gives the time.
+   * - `'nothing_charged'`: as `false`, and the charge the state names has ended without taking money (a payment of zero,
+   *   such as a trial's, or a failed one). The next charge gives the time.
+   *
+   * Leave it out when the provider record does not tell. A provider package that never sets it leaves its purchases
+   * without a paid time.
    */
-  paymentConfirmed?: boolean;
+  paymentConfirmed?: boolean | 'nothing_charged';
   /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.

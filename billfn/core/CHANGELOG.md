@@ -16,17 +16,20 @@
   `BILLFN_CONFLICT` and writes nothing. Nothing changes on a database that
   compares text exactly, such as PostgreSQL or SQLite by default.
 - `billfn.services.subscriptions.list({ subject })` lists all purchases on a
-  billing account with their price and state, and one-time purchases also with
-  the time they were first stored as paid (`purchasedAt`) when known. A
-  subscription has no `purchasedAt`. The refund authorization hook receives the
-  price the refunded charge paid and the paid time of a one-time purchase,
+  billing account with their price and state, and with the time they were first
+  stored with the proof of their first payment (`purchasedAt`) when known. The
+  time of a subscription that renews is never that of a later renewal; when
+  BillFn is not sure, it is missing. The refund authorization hook receives the
+  price the refunded charge paid, and the paid time when that charge set it,
   including on keyed retries and after a plan change that kept the charge. The
   price is left out when BillFn does not know for certain which one the charge
   paid. A charge that BillFn first links after a plan change is described with
   the new price. The paid time needs the provider package's proof of a payment
   (`paymentConfirmed: true`); an active state alone sets none, and a proof that
-  comes after the purchase was already stored as active or ended sets none
-  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  comes after a one-time purchase was already stored as active or ended sets
+  none either. For a subscription the package also says when nothing is paid yet
+  (`paymentConfirmed: false`, or `'nothing_charged'` when the named charge ended
+  without taking money), so that the first charge after it can set the time. Upgrade `@billfn/provider-dodo` together with this version, because
   times are missing with an older one.
 - Breaking. `POST /subscriptions/change` returns 403 when the request body sets
   `prorationBehavior`. Omit it to use the provider's default, or set

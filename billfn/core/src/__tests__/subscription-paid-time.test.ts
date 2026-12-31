@@ -1,0 +1,386 @@
+import { memoryAdapter } from '@superfunctions/db/testing';
+import { describe, expect, it, vi } from 'vitest';
+import { PURCHASED_AT_METADATA_KEY } from '../entitlement-source.js';
+import { createBillFn } from '../index.js';
+import type {
+  BillFnParsedWebhookEvent,
+  BillFnProviderAdapter,
+  BillFnRefundAuthorizationInput,
+  BillFnSubscription,
+  BillFnVerifiedBillingState,
+  BillingInterval
+} from '../types.js';
+import { pauseStoreCall } from './refund-fixture.js';
+
+const subject = { principalId: 'account-owner' };
+const nov1 = '2026-11-01T00:00:00.000Z';
+const nov2 = '2026-11-02T00:00:00.000Z';
+const nov3 = '2026-11-03T00:00:00.000Z';
+const nov4 = '2026-11-04T00:00:00.000Z';
+const dec1 = '2026-12-01T00:00:00.000Z';
+const jan1 = '2027-01-01T00:00:00.000Z';
+
+type State = Partial<BillFnVerifiedBillingState>;
+
+const active = { subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true } as const;
+/** As a provider names a subscription before it confirmed any payment. */
+const unpaid: State = { ...active, paymentConfirmed: false };
+const paid = (providerChargeId: string): State => ({ ...active, providerChargeId, paymentConfirmed: true });
+/** A package from before the value: it reports the charge and does not say whether it was paid. */
+const silent = (providerChargeId: string): State => ({ ...active, providerChargeId });
+
+function setup() {
+  const db = memoryAdapter({ debug: false });
+  const month = {
+    priceId: 'price-monthly', provider: 'dodo', providerProductId: 'product-monthly',
+    currency: 'USD', amount: 1000, kind: 'subscription', interval: 'month'
+  } as const;
+  const catalog = {
+    plans: [{
+      productKey: 'app', planKey: 'pro', displayName: 'Pro', features: {}, limits: {},
+      prices: [
+        month,
+        { ...month, priceId: 'price-larger', providerProductId: 'product-larger' },
+        { ...month, priceId: 'price-yearly', providerProductId: 'product-yearly', kind: 'one_time' as const, interval: 'year' as const }
+      ]
+    }]
+  };
+  let time = nov1;
+  let verified: State = unpaid;
+  let events: BillFnParsedWebhookEvent[] = [];
+  const authorize = vi.fn<(input: BillFnRefundAuthorizationInput) => boolean>(() => true);
+  const provider: BillFnProviderAdapter = {
+    provider: 'dodo',
+    capabilities: {
+      createCheckout: true, verifyCheckout: true, cancelSubscription: true, syncSubscription: false,
+      restorePurchases: false, webhookIngestion: true, refundCharge: true, importSubscription: true
+    },
+    createCheckout: async ({ checkoutSessionId }) => ({ status: 'requires_action', providerCheckoutId: `checkout-${checkoutSessionId}` }),
+    verifyCheckout: async ({ checkoutSession, price }) => ({
+      subscriptionStatus: 'active', checkoutStatus: 'succeeded',
+      ...(price.kind === 'subscription' ? { providerSubscriptionId: `sub-${checkoutSession.checkoutSessionId}` } : {}),
+      ...verified, raw: { ...checkoutSession.metadata }
+    }),
+    cancelSubscription: async () => null,
+    importSubscription: async ({ providerReference }) => ({
+      ...active, paymentConfirmed: false, providerSubscriptionId: providerReference, providerProductId: month.providerProductId
+    }),
+    parseWebhook: async () => events,
+    refundCharge: async () => ({ operationStatus: 'applied', providerRefundId: 'refund-example' })
+  };
+  const config = { db, catalog, providers: { dodo: provider }, auth: { resolveSubject: () => subject }, refunds: { authorize } };
+  const instance = (now: () => Date) => createBillFn({ ...config, now });
+  const billfn = instance(() => new Date(time));
+
+  async function checkout(interval: BillingInterval = 'month') {
+    const response = await billfn.createCheckout({ subject, planKey: 'pro', provider: 'dodo', interval });
+    if (!response.ok) throw new Error('checkout failed');
+    return response.data.checkoutSession.checkoutSessionId;
+  }
+  /** Verifies a checkout with this provider answer at this time. */
+  async function verify(checkoutSessionId: string, state: State, at: string, by = billfn) {
+    time = at;
+    verified = state;
+    const response = await by.verifyCheckout({ subject, checkoutSessionId });
+    if (!response.ok) throw new Error('verification failed');
+    return response.data.subscription;
+  }
+  /** Stores a new monthly subscription from a checkout verified on November 1. */
+  const start = async (state: State = unpaid) => verify(await checkout(), state, nov1);
+  /** Delivers an event about the subscription at `at`; `occurredAt` is earlier for a late one. */
+  async function event(
+    subscription: BillFnSubscription, at: string, state: State,
+    { occurredAt = at, id = `event-${at}-${state.providerChargeId}`, priceId, by = billfn }: { occurredAt?: string; id?: string; priceId?: string; by?: typeof billfn } = {}
+  ) {
+    time = at;
+    events = [{
+      providerEventId: id, type: 'payment.succeeded', occurredAt, signatureVerified: true, priceId,
+      billingState: { ...active, providerSubscriptionId: subscription.providerSubscriptionId, ...state }, raw: {}
+    }];
+    expect((await by.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() })).ok).toBe(true);
+  }
+  const row = async (id: string) => {
+    const found = await db.findOne<BillFnSubscription>({
+      model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: id }], namespace: 'billfn'
+    });
+    if (!found) throw new Error('subscription missing');
+    return found;
+  };
+  /** Another version of core stores this: it moves the row and leaves the metadata key it does not know as it is. */
+  async function olderCoreStores(id: string, data: Partial<BillFnSubscription>) {
+    await db.update<BillFnSubscription>({
+      model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: id }], data, namespace: 'billfn'
+    });
+  }
+  const list = () => billfn.services.subscriptions.list({ subject });
+  const paidTime = async (id: string) => (await list()).find((entry) => entry.id === id)?.purchasedAt;
+  async function refundTime(providerChargeId: string) {
+    const response = await billfn.router.handle(new Request('https://billing.example.test/billfn/subscriptions/refund', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ providerChargeId, mode: 'custom', amount: 100 })
+    }));
+    expect(response.status).toBe(200);
+    return authorize.mock.lastCall?.[0].purchasedAt;
+  }
+  return { db, billfn, instance, checkout, verify, start, event, row, olderCoreStores, list, paidTime, refundTime };
+}
+
+describe('paid time of a subscription that renews', () => {
+  describe('stays unknown when the first payment was not seen', () => {
+    it.each([
+      ['no charge', unpaid],
+      ['the open first charge', { ...unpaid, providerChargeId: 'charge-first' }],
+      ['a free charge', { ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' }]
+    ] as const)('because an older version of core handled it, after a state with %s', async (_name, state) => {
+      const { start, event, olderCoreStores, paidTime } = setup();
+      const { id, ...subscription } = await start(state);
+      await olderCoreStores(id, { status: 'active', providerChargeId: 'charge-first', updatedAt: nov2 });
+      await event({ id, ...subscription }, dec1, paid('charge-renewal'));
+      expect(await paidTime(id)).toBeUndefined();
+      await event({ id, ...subscription }, jan1, paid('charge-second-renewal'));
+      expect(await paidTime(id)).toBeUndefined();
+    });
+
+    it.each([
+      ['from the start', silent('charge-first')],
+      ['after a state that said unpaid', unpaid]
+    ])('because the provider package sent no proof for it, %s', async (_name, state) => {
+      const { start, event, paidTime } = setup();
+      const subscription = await start(state);
+      await event(subscription, nov2, silent('charge-first'));
+      await event(subscription, dec1, paid('charge-renewal'));
+      expect(await paidTime(subscription.id)).toBeUndefined();
+    });
+
+    it('because an older version of core moved a failed purchase to active', async () => {
+      const { start, event, olderCoreStores, paidTime } = setup();
+      const subscription = await start({
+        subscriptionStatus: 'failed', checkoutStatus: 'failed', providerChargeId: 'charge-first', paymentConfirmed: 'nothing_charged'
+      });
+      await olderCoreStores(subscription.id, { status: 'active', updatedAt: nov2 });
+      await event(subscription, dec1, paid('charge-renewal'));
+      expect(await paidTime(subscription.id)).toBeUndefined();
+    });
+
+    it('because the row was stored before this version', async () => {
+      const { start, event, olderCoreStores, paidTime } = setup();
+      const subscription = await start(paid('charge-first'));
+      await olderCoreStores(subscription.id, { metadata: {} });
+      await event(subscription, nov2, unpaid);
+      await event(subscription, dec1, paid('charge-renewal'));
+      expect(await paidTime(subscription.id)).toBeUndefined();
+    });
+
+    it('because the subscription was imported', async () => {
+      const { billfn, checkout, verify, event, paidTime } = setup();
+      // Another purchase creates the account.
+      const { billingAccountId } = await verify(await checkout('year'), paid('charge-year'), nov1);
+      const imported = await billfn.services.subscriptions.import({
+        billingAccountId, planKey: 'pro', provider: 'dodo', providerSubscriptionId: 'sub-imported', operator: { id: 'test-operator' }
+      });
+      if (!imported.ok) throw new Error('import failed');
+      const { subscription } = imported.data;
+      await event(subscription, dec1, paid('charge-renewal'));
+      await event(subscription, jan1, paid('charge-second-renewal'));
+      expect(await paidTime(subscription.id)).toBeUndefined();
+    });
+  });
+
+  it('is the time of the first payment for a subscription that is active before it', async () => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start({ ...unpaid, providerChargeId: 'charge-first' });
+    expect(await paidTime(subscription.id)).toBeUndefined();
+    await event(subscription, nov2, unpaid);
+    await event(subscription, nov3, paid('charge-first'));
+    expect(await paidTime(subscription.id)).toBe(nov3);
+  });
+
+  it('is set at once when the first payment is proven at checkout, also for one that already ended', async () => {
+    const { start, paidTime } = setup();
+    for (const subscriptionStatus of ['active', 'canceled', 'expired'] as const) {
+      const subscription = await start({ ...paid(`charge-${subscriptionStatus}`), subscriptionStatus });
+      expect(await paidTime(subscription.id)).toBe(nov1);
+    }
+  });
+
+  it('is missing after a failed first charge and comes with the charge that replaces it', async () => {
+    const { checkout, verify, event, paidTime } = setup();
+    const session = await checkout();
+    const failed = await verify(session, {
+      subscriptionStatus: 'failed', checkoutStatus: 'failed', providerChargeId: 'charge-failed', paymentConfirmed: 'nothing_charged'
+    }, nov1);
+    expect(await paidTime(failed.id)).toBeUndefined();
+    const retried = await verify(session, { ...unpaid, providerChargeId: 'charge-retry' }, nov2);
+    expect(retried.id).toBe(failed.id);
+    expect(await paidTime(failed.id)).toBeUndefined();
+    await event(retried, nov3, paid('charge-retry'));
+    expect(await paidTime(failed.id)).toBe(nov3);
+  });
+
+  it.each([
+    ['a trial', { subscriptionStatus: 'trialing', checkoutStatus: 'succeeded', paymentConfirmed: false }],
+    ['a payment of zero', { ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' }]
+  ] as const)('comes with the first real charge after %s', async (_name, state) => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start(state);
+    await event(subscription, nov2, state);
+    // A read that only knows that nothing is paid yet does not reopen the free charge.
+    await event(subscription, nov3, { ...unpaid, providerChargeId: 'providerChargeId' in state ? state.providerChargeId : undefined });
+    expect(await paidTime(subscription.id)).toBeUndefined();
+    await event(subscription, dec1, paid('charge-real'));
+    expect(await paidTime(subscription.id)).toBe(dec1);
+    await event(subscription, jan1, paid('charge-renewal'));
+    expect(await paidTime(subscription.id)).toBe(dec1);
+  });
+
+  it('does not move with a renewal, a repeated or late event, a refund, a plan change or the end', async () => {
+    const { start, event, list, paidTime, refundTime } = setup();
+    const subscription = await start();
+    await event(subscription, nov2, paid('charge-first'), { id: 'event-first' });
+    const unmoved = async () => expect(await paidTime(subscription.id)).toBe(nov2);
+    await event(subscription, nov3, paid('charge-first'), { id: 'event-first', occurredAt: nov2 });
+    await event(subscription, nov3, paid('charge-first'), { id: 'event-first-again' });
+    await unmoved();
+    expect(await refundTime('charge-first')).toBe(nov2);
+    await unmoved();
+    await event(subscription, nov4, unpaid, { priceId: 'price-larger' });
+    expect(await list()).toMatchObject([{ priceId: 'price-larger' }]);
+    await unmoved();
+    await event(subscription, dec1, paid('charge-renewal'));
+    await event(subscription, dec1, unpaid, { id: 'event-late', occurredAt: nov1 });
+    await unmoved();
+    await event(subscription, jan1, { subscriptionStatus: 'canceled' });
+    expect(await list()).toMatchObject([{ status: 'canceled' }]);
+    await unmoved();
+  });
+
+  it('comes from a payment event that a newer state overtook, and changes nothing else', async () => {
+    const { start, event, row, paidTime } = setup();
+    const subscription = await start();
+    await event(subscription, nov3, { subscriptionStatus: 'expired', checkoutStatus: 'failed' });
+    const before = await row(subscription.id);
+    await event(subscription, nov4, paid('charge-first'), { occurredAt: nov2 });
+    expect(await paidTime(subscription.id)).toBe(nov4);
+    expect(await row(subscription.id)).toMatchObject({ status: 'expired', canceledAt: before.canceledAt, providerChargeId: 'charge-first' });
+    const dated = await row(subscription.id);
+    await event(subscription, dec1, paid('charge-first'), { id: 'event-late-again', occurredAt: nov2 });
+    expect(await row(subscription.id)).toEqual(dated);
+  });
+
+  it('comes from an overtaken payment also after a free charge, and a later renewal does not take its place', async () => {
+    const { start, event, row, paidTime } = setup();
+    const subscription = await start({ ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });
+    await event(subscription, nov3, active);
+    const { updatedAt } = await row(subscription.id);
+    await event(subscription, nov4, paid('charge-real'), { occurredAt: nov2 });
+    expect(await paidTime(subscription.id)).toBe(nov4);
+    // An ended subscription is ordered by this time, so recording the payment moves it by the smallest step only.
+    expect(Date.parse((await row(subscription.id)).updatedAt) - Date.parse(updatedAt)).toBe(1);
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await paidTime(subscription.id)).toBe(nov4);
+  });
+
+  it('stays unknown when an overtaken event names a charge without saying whether it was paid', async () => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start({ ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });
+    await event(subscription, nov3, active);
+    await event(subscription, nov4, silent('charge-first'), { occurredAt: nov2 });
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await paidTime(subscription.id)).toBeUndefined();
+  });
+
+  it.each<[string, State]>([
+    ['names no subscription', { providerSubscriptionId: undefined }],
+    ['names another billing account', { raw: { metadata: { billfn_billing_account_id: 'another-account' } } }]
+  ])('does not come from a payment that %s', async (_name, state) => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start({ ...unpaid, providerChargeId: 'charge-first' });
+    await event(subscription, nov2, { ...paid('charge-first'), ...state });
+    expect(await paidTime(subscription.id)).toBeUndefined();
+    await event(subscription, nov3, paid('charge-first'));
+    expect(await paidTime(subscription.id)).toBe(nov3);
+  });
+
+  it('is one time when two processes store the same payment', async () => {
+    const { db, instance, checkout, verify, paidTime } = setup();
+    const session = await checkout();
+    const subscription = await verify(session, { ...unpaid, providerChargeId: 'charge-first' }, nov1);
+    const pause = pauseStoreCall(({ model, data }) => model === 'subscriptions' && data?.status === 'active');
+    const updateMany = db.updateMany.bind(db);
+    vi.spyOn(db, 'updateMany').mockImplementation(async (args) => {
+      await pause.hook(args);
+      return updateMany(args);
+    });
+    await pause.around(() => verify(session, paid('charge-first'), nov2), async () => {
+      await verify(session, paid('charge-first'), nov2, instance(() => new Date(nov3)));
+    });
+    expect(await paidTime(subscription.id)).toBe(nov3);
+  });
+
+  it('ignores a time or a mark that provider metadata names', async () => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start(silent('charge-first'));
+    for (const [at, purchasedAt] of [[nov2, '2020-01-01T00:00:00.000Z'], [nov3, null]] as const) {
+      await event(subscription, at, {
+        ...silent('charge-first'),
+        raw: { [PURCHASED_AT_METADATA_KEY]: { subscriptionId: subscription.id, purchasedAt, priceKind: 'subscription', providerChargeId: 'charge-first' } }
+      });
+    }
+    await event(subscription, dec1, paid('charge-first'));
+    expect(await paidTime(subscription.id)).toBeUndefined();
+  });
+
+  it('ignores a mark that an older version of core copied from provider metadata', async () => {
+    const { start, event, olderCoreStores, paidTime } = setup();
+    const subscription = await start(silent('charge-first'));
+    const planted = { subscriptionId: subscription.id, priceKind: 'subscription', providerChargeId: 'charge-first' };
+    await olderCoreStores(subscription.id, { metadata: { [PURCHASED_AT_METADATA_KEY]: { ...planted, purchasedAt: nov1 } } });
+    expect(await paidTime(subscription.id)).toBeUndefined();
+    await olderCoreStores(subscription.id, { metadata: { [PURCHASED_AT_METADATA_KEY]: { ...planted, purchasedAt: null } } });
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await paidTime(subscription.id)).toBeUndefined();
+  });
+
+  it('is listed for a running monthly subscription beside that of a later yearly purchase', async () => {
+    const { start, event, checkout, verify, list } = setup();
+    const monthly = await start();
+    await event(monthly, nov2, paid('charge-month'));
+    const yearly = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov3);
+    await event(monthly, dec1, paid('charge-renewal'));
+    expect(await list()).toMatchObject([
+      { id: monthly.id, priceKind: 'subscription', status: 'active', purchasedAt: nov2 },
+      { id: yearly.id, priceKind: 'one_time', status: 'active', purchasedAt: nov3 }
+    ]);
+  });
+
+  it('goes to the refund check only with the charge that set it', async () => {
+    const { start, event, refundTime } = setup();
+    const subscription = await start(paid('charge-first'));
+    expect(await refundTime('charge-first')).toBe(nov1);
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await refundTime('charge-renewal')).toBeUndefined();
+  });
+
+  it('is not taken from a one-time purchase that became a subscription, nor given to another one-time charge after it', async () => {
+    const { checkout, verify, event, row, list, paidTime, refundTime } = setup();
+    const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
+    expect(await paidTime(purchase.id)).toBe(nov1);
+    const subscription = { ...purchase, providerSubscriptionId: 'sub-after-year' };
+    const stored = (await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY];
+
+    await event(subscription, nov2, { ...active, providerChargeId: 'charge-year' }, { priceId: 'price-monthly' });
+    expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'subscription' }]);
+    expect(await paidTime(purchase.id)).toBeUndefined();
+    // The charge is still the one that paid the year, so its refund keeps the time.
+    expect(await refundTime('charge-year')).toBe(nov1);
+    await event(subscription, nov3, paid('charge-month'), { priceId: 'price-monthly' });
+    expect(await paidTime(purchase.id)).toBeUndefined();
+
+    await event(subscription, nov4, paid('charge-second-year'), { priceId: 'price-yearly' });
+    expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'one_time' }]);
+    expect(await paidTime(purchase.id)).toBeUndefined();
+    expect(await refundTime('charge-second-year')).toBeUndefined();
+    // The time itself was written once and is still there.
+    expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toEqual(stored);
+  });
+});
