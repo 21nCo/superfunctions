@@ -33,7 +33,7 @@ interface QueueAdapter<T> {
 `DatabaseQueueAdapter` runs on a `@superfunctions/db` SQL adapter. `drizzleAdapter` and `kyselyAdapter` (0.3.1 or later) expose `rawSql`, a parameterized-statement executor on the adapter's own connection, because the CRUD API cannot express the single-statement claim. Pass the same adapter the rest of the app uses.
 
 In a Node.js project with a `package.json`, run
-`npm install @superfunctions/queue@0.3.1 @superfunctions/db@0.6.3 drizzle-orm@0.44.7`.
+`npm install @superfunctions/queue@0.3.1 @superfunctions/db@0.6.2 drizzle-orm@0.44.7`.
 Install the driver for your database
 with `npm install better-sqlite3@12` or `npm install pg`.
 
