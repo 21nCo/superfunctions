@@ -20,7 +20,8 @@ import {
   webhookRetryUpdates,
 } from '../../webhooks/webhook-handler.js';
 import type { WebhookRecord } from '../webhook-storage.js';
-import { isAdapterNotFoundError } from './errors.js';
+import { updateGuardedRow } from './guarded-update.js';
+import { retrySyncCheckpointInsert, writeSyncCheckpoint } from './sync-checkpoint.js';
 
 const WEBHOOK_DELIVERY_LEASE_MS = 5 * 60 * 1000;
 const SYNC_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -593,18 +594,8 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
     if (Object.keys(data).length === 0) {
       return this.database.findOne<PlugFnWebhookDelivery>({ model, where }).then(normalizeWebhookStorageRow);
     }
-    try {
-      return await this.database.update<PlugFnWebhookDelivery>({
-        model,
-        where,
-        data: cloneRecord(data),
-      }).then(normalizeWebhookStorageRow);
-    } catch (error) {
-      if (isAdapterNotFoundError(error)) {
-        return null;
-      }
-      throw error;
-    }
+    return updateGuardedRow<PlugFnWebhookDelivery>(this.database, { model, where, data: cloneRecord(data) })
+      .then(normalizeWebhookStorageRow);
   }
 
   async listWebhookDeliveries(receiptId: string): Promise<PlugFnWebhookDelivery[]> {
@@ -694,8 +685,8 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
       }
 
       try {
-        const claimToken = `${workerId}:${delivery.id}:${claimedAt.getTime()}`;
-        const updated = await this.database.update<PlugFnWebhookDelivery>({
+        const claimToken = `${workerId}:${randomBytes(16).toString('hex')}`;
+        const updated = await updateGuardedRow<PlugFnWebhookDelivery>(this.database, {
           model: this.models.webhookDeliveries,
           where,
           data: cloneRecord({
@@ -705,7 +696,7 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
             metadata: claimMetadata(delivery.metadata, workerId, claimedAt),
             updatedAt: claimedAt,
           }),
-        });
+        }, delivery.id);
         if (updated?.status === 'running') {
           claimed.push(normalizeWebhookStorageRow(updated));
         }
@@ -784,7 +775,7 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
           where.push({ field: 'updatedAt', operator: 'lte', value: staleBefore });
         }
         const claimToken = `claim_${randomBytes(24).toString('hex')}`;
-        const updated = await this.database.update<PlugFnSyncJob>({
+        const updated = await updateGuardedRow<PlugFnSyncJob>(this.database, {
           model: this.models.syncJobs,
           where,
           data: cloneRecord({
@@ -793,7 +784,7 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
             metadata: claimMetadata(job.metadata, workerId, claimedAt),
             updatedAt: claimedAt,
           }),
-        });
+        }, job.id);
         if (updated?.status === 'running') {
           claimed.push(updated);
         }
@@ -818,39 +809,23 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
     claimToken: string,
     updates: Partial<PlugFnSyncJob>
   ): Promise<PlugFnSyncJob | null> {
-    try {
-      return await this.database.update<PlugFnSyncJob>({
-        model: this.models.syncJobs,
-        where: [
-          { field: 'id', operator: 'eq', value: id },
-          { field: 'status', operator: 'eq', value: 'running' },
-          { field: 'claimToken', operator: 'eq', value: claimToken },
-        ],
-        data: cloneRecord(updates),
-      });
-    } catch (error) {
-      if (isAdapterNotFoundError(error)) return null;
-      throw error;
-    }
+    return updateGuardedRow<PlugFnSyncJob>(this.database, {
+      model: this.models.syncJobs,
+      where: [
+        { field: 'id', operator: 'eq', value: id },
+        { field: 'status', operator: 'eq', value: 'running' },
+        { field: 'claimToken', operator: 'eq', value: claimToken },
+      ],
+      data: cloneRecord(updates),
+    });
   }
 
   async upsertSyncCheckpoint(
     checkpoint: PlugFnSyncCheckpoint
   ): Promise<PlugFnSyncCheckpoint> {
-    return this.database.upsert<PlugFnSyncCheckpoint>({
-      model: this.models.syncCheckpoints,
-      where: [
-        { field: 'connectionId', operator: 'eq', value: checkpoint.connectionId },
-        { field: 'resource', operator: 'eq', value: checkpoint.resource },
-      ],
-      create: cloneRecord(checkpoint),
-      update: cloneRecord({
-        provider: checkpoint.provider,
-        checkpoint: checkpoint.checkpoint,
-        updatedAt: checkpoint.updatedAt,
-      }),
-      conflictTarget: ['connectionId', 'resource'],
-    });
+    const submittedCheckpoint = cloneRecord(checkpoint);
+    return retrySyncCheckpointInsert(this.database, () =>
+      writeSyncCheckpoint(this.database, this.models.syncCheckpoints, submittedCheckpoint));
   }
 
   async getSyncCheckpoint(

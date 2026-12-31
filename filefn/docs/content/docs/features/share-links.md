@@ -5,7 +5,7 @@ description: Opt-in tokenised, optionally auth-required, optionally download-cap
 
 # Share links
 
-See [Core Concepts › Share links](../core-concepts/share-links) for the full lifecycle. This page is the operator-facing reference.
+See [Core Concepts › Share links](https://filefn.com/docs/core-concepts/share-links) for the full lifecycle. This page is the operator-facing reference.
 
 ## Enabling
 
@@ -70,4 +70,4 @@ Both fields are server-enforced and checked when the link is created: `expiresAt
 
 ## See also
 
-- [Recipes › Signed share links](../recipes/signed-share-links) — common patterns (one-time, time-bound, IP-restricted).
+- [Recipes › Signed share links](https://filefn.com/docs/recipes/signed-share-links) — common patterns (one-time, time-bound, IP-restricted).
