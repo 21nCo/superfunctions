@@ -153,6 +153,15 @@ describe("the search box works from the keyboard", () => {
     await page.waitForURL(`**${target}`);
   }));
 
+  test("Enter does not outlive the box it was pressed in", () => withPage(1280, async (page) => {
+    await page.route("**/docs/search.json", async (route) => { await page.waitForTimeout(1500); await route.continue(); });
+    await page.goto(`${origin}/docs`, { waitUntil: "networkidle" });
+    for (const key of ["ControlOrMeta+k", ..."toHono", "Enter", "Escape", "ControlOrMeta+k"]) await page.keyboard.press(key);
+    await page.getByRole("dialog").locator("li a").first().waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(address(page), "/docs");
+  }));
+
   test("one Escape closes the box while it holds a search", () => withPage(1280, async (page) => {
     const { dialog, box } = await openSearch(page, "toHono");
     await box.press("Escape");

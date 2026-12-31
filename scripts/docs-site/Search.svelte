@@ -42,6 +42,7 @@
     if (!dialog.open) {
       const active = document.activeElement;
       returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+      openFirstWhenFound = false;
       dialog.showModal();
     }
     input.focus();

@@ -190,6 +190,12 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     }
   });
 
+  await t.test("a result shows no line when only the heading matches", async () => {
+    const found = await runtime.query({ query: "provision", limit: 10 });
+    assert.ok(found.some(({ section, line }) => /provision/i.test(section?.title) && !line));
+    for (const { line } of found) assert.match(line ?? "provision", /provision/i);
+  });
+
   await t.test("every section a result opens is a heading of its page", async () => {
     for (const query of ["createRouter", "webhook", "how do I verify a webhook", "database"]) {
       for (const { path, section } of await runtime.query({ query, limit: 10 })) {

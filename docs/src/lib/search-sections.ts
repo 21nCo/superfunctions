@@ -83,7 +83,7 @@ export function findPlace(sections: SearchSection[], terms: SearchTerm[]): Searc
   let best: { place: SearchPlace; score: number[] } | undefined;
   for (const { slug, title, lines, code } of sections) {
     const heading = weigh(title).weight;
-    let line = { text: lines[0], at: 0, score: [0, 0] };
+    let line = { text: "", at: 0, score: [0, 0] };
     const covered = new Set(terms.filter((term) => term.find(title) >= 0));
     for (const [index, text] of lines.entries()) {
       const { weight, first } = weigh(text);

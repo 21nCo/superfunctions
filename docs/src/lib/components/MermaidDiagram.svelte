@@ -20,14 +20,15 @@
   /** Shows a drawing, or the source text without one; what the reader sees below the box stays where it is. */
   async function show(drawing?: string, shape = "") {
     const root = document.documentElement;
-    const { top, bottom } = box.getBoundingClientRect();
+    const element = box;
+    const { top, bottom } = element.getBoundingClientRect();
     // Not every browser follows the text by itself, so none does here.
     root.style.setProperty("overflow-anchor", "none");
     svg = drawing;
     box.style.cssText = shape;
     try { sessionStorage.setItem(SHAPE + block.code.trim(), shape); } catch { /* Storage is off or full. */ }
     await tick();
-    const moved = box.getBoundingClientRect().bottom - bottom;
+    const moved = element.isConnected ? element.getBoundingClientRect().bottom - bottom : 0; // 0: the page was left.
     if (top < 0 && bottom < innerHeight && moved) scrollBy({ top: moved, behavior: "instant" });
     requestAnimationFrame(() => root.style.removeProperty("overflow-anchor"));
   }
