@@ -610,6 +610,14 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`, "request finished");
   });
 
+  it.each(["negotiate", "basic", "digest", "bearer", "token", "dpop", "bot", "oauth", "apikey", "hoba", "mutual", "ntlm", "aws4-hmac-sha256"])(
+    "remembers both lines of an escaped typed fold when the first spells the scheme %s",
+    (word) => {
+      const line = JSON.stringify(`Authorization: string\n ${word}\n ${credential}`);
+      checksEcho(line, `"Authorization: ${marker}`, `echo ${credential} request ${word}`, `echo ${marker} request ${marker}`);
+    },
+  );
+
   it.each([`${credential} = rejected`, `'${credential}': rejected`])("preserves the credential on a declaration-shaped authorization fold %s", (folded) => {
     const line = JSON.stringify(`Authorization: string\n ${folded}`);
     hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`);
