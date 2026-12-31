@@ -1,0 +1,21 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "dependsOn": [],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/secfn/core/**",
+        "$TURBO_ROOT$/apifn/core/**",
+        "$TURBO_ROOT$/apifn/collections/**",
+        "$TURBO_ROOT$/probefn/packages/contracts/**",
+        "$TURBO_ROOT$/probefn/packages/core/**",
+        "$TURBO_ROOT$/probefn/packages/storage/**",
+        "$TURBO_ROOT$/probefn/packages/visual-baselines/**",
+        "$TURBO_ROOT$/reviewfn/core/**",
+        "$TURBO_ROOT$/reviewfn/harness-cli/**"
+      ]
+    }
+  }
+}

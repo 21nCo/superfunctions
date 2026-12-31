@@ -174,6 +174,61 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## OAuth sign-in across regions
+
+With `@authfn/oauth-provider` in the cells, a program sends its authorization code or token in the form body of `POST /oauth/token` and `POST /oauth/revoke`. `createAuthFnOAuthRequestIdentityResolver` finds the user's region from it, through the same credential placement index the cells write to:
+
+```ts
+import { createAuthFnCanonicalGateway, createAuthFnOAuthRequestIdentityResolver } from '@authfn/multi-region';
+
+const resolveOAuthRequest = createAuthFnOAuthRequestIdentityResolver({ index, basePath: '/auth' });
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  resolveIdentity: (request, classification) =>
+    /\/oauth\/(token|revoke)\/?$/.test(new URL(request.url).pathname)
+      ? resolveOAuthRequest(request)
+      : resolveTrustedIdentity(request, classification),
+  oauthCredentialErrors: true,
+});
+```
+
+- Every cell needs `credentialPlacement` with this index. It then writes each new code to the index before it returns the code. When that write fails, the authorization endpoint answers `temporarily_unavailable` (HTTP 503) and returns no code.
+- The index only says where to send the request; the region checks the code or token. A used code or an exchanged refresh token still reaches its region, which then ends the grant. For that the resolver calls the index's `locate` method, so an index of your own must implement it. The resolver never creates a placement.
+- Send both the browser's authorization request and its consent submission through the canonical gateway. Use the application's `resolveTrustedIdentity` branch above to verify the browser session and resolve its existing home placement, and preserve the cookie and CSRF headers when dispatching to the signed cell.
+- Enable credential placement in every region first. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` with each cell's AuthFn runtime config to index previously issued access and refresh tokens. If an expired refresh token was already exchanged and its grant still has a live token, the backfill preserves its home region for replay or revocation. A custom index must support `put({ ..., locateOnly: true })` to write these entries as retired in one operation. Enable OAuth routing at the gateway after the backfills finish and both of these are true:
+  - Every user who holds a token has an entry in the identity placement directory; see [Migration and backfill](#migration-and-backfill). Without one, the gateway above answers a token request with `invalid_grant` and a revocation with an empty 200, although the token still works in its region.
+  - 60 seconds have passed since the last instance without credential placement stopped. A code issued without an index entry has then expired.
+- A spent code issued before its region enabled placement has no gateway entry. Replaying it at that region's own endpoint can still end its grant.
+
+With `oauthCredentialErrors` the gateway itself answers the requests it cannot route, in the OAuth format and without asking a region. It answers an unknown credential without authenticating the OAuth client. Without the option they get the AuthFn JSON errors.
+
+| Request | Answer |
+| --- | --- |
+| Token request with an unknown code or refresh token, or one of a deleted user | `invalid_grant` (400) |
+| Revocation of an unknown token | 200 with an empty body |
+| No readable code or token: missing, sent twice, not a form body, too large or too slow | `invalid_request` (400) |
+| Any other grant, such as a device code | `unsupported_grant_type` (400) |
+| The index or the placement directory fails, or the user is moving | `temporarily_unavailable` (503) |
+
+### Public address of a region
+
+When the regions run without gateway mode, give each one a second record with its own `regionId` and the public host. Requests that keep that host then get the public issuer and endpoints:
+
+```ts
+const own = { regionId: 'eu-west-1', authority: 'https://eu.auth.example.com' };
+
+const environment = authFnMultiRegionEnvironment({
+  regions: [
+    own,
+    { ...own, hosts: ['auth.example.com'], issuer: 'https://auth.example.com', baseUrl: 'https://auth.example.com' },
+  ],
+  credentialPlacement: { index, indexId: 'credentials-1', identityKeyForUserId: identityKeys.fromUserId },
+});
+```
+
+Put the public record after the region's own one. The first match wins, and a host also matches its subdomains, so a public record in front would take the requests to `eu.auth.example.com` too.
+
 ## Protected routes
 
 The gateway can also stand in front of backends of your own that have nothing to do with regions or identity placement. Declare each route and the backend that serves it:

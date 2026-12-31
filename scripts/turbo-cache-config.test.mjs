@@ -206,7 +206,7 @@ function repositoryCopy() {
   if (copyRoot) {
     return copyRoot;
   }
-  assert.ok(existsSync(turboBin), `Turbo is not installed at ${turboBin}; run npm ci first`);
+  assert.ok(existsSync(turboBin), `Turbo is not installed at ${turboBin}; run pnpm install --frozen-lockfile first`);
   copyRoot = mkdtempSync(path.join(tmpdir(), "turbo-cache-config-"));
   for (const file of gitLines(["ls-files", "-z"])) {
     const source = path.join(repoRoot, file);

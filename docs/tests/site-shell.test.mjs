@@ -5,9 +5,12 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
+import { createDocsSearchRuntime } from "@docsfn/core/search-runtime";
 import { FsContentProvider } from "@docsfn/provider-fs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
 import docsConfig from "../docsfn.config.mjs";
+import { docsSearchAdapter } from "../src/lib/docs-search.ts";
+import { withSearchIdentifiers } from "../src/lib/server/search-identifiers.ts";
 import {
   buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
   registryRelease, renderDocsContent,
@@ -48,13 +51,141 @@ async function build(t, content) {
   return buildManifest(new FsContentProvider(siteContent), { ...docsConfig, content: siteContent });
 }
 
+test("central search keeps lexical matches and a small typo, and rejects partial noise", async (t) => {
+  const manifest = await build(t, await render());
+  const artifact = withSearchIdentifiers(await buildSearchIndex(manifest, { search: docsConfig.search }), manifest);
+  const runtime = createDocsSearchRuntime({ artifact, searchAdapters: [docsSearchAdapter] });
+
+  for (const [query, expected] of [
+    ["queue", "@superfunctions/queue"],
+    ["quue", "@superfunctions/queue"],
+    ["file upload", "@superfunctions/files"],
+    ["rate limit", "@superfunctions/middleware"],
+    ["@superfunctions/db", "@superfunctions/db"],
+    ["oauth", "Requests, sign-in and errors"],
+    ["error", "Requests, sign-in and errors"],
+    ["log", "LogFn"],
+    ["errors createErrorRegistry", "@superfunctions/errors"],
+    ["how do I verify a webhook", "@superfunctions/webhooks"],
+    ["how do we verify a webhook", "@superfunctions/webhooks"],
+    ["when should I use queue", "@superfunctions/queue"],
+    ["FLOWFN_QUEUE_TABLE_MISSING", "@superfunctions/queue"],
+    ["delete_many", "superfunctions-sqlalchemy"],
+    ["create_router", "superfunctions-fastapi"],
+    ["createS3StorageAdapter", "@superfunctions/storage-s3"],
+    ["toSvelteKitHandlers", "@superfunctions/http-sveltekit"],
+    ["zzzz-no-such-package", undefined],
+    ["zzzz storage", undefined],
+  ]) {
+    const [first] = await runtime.query({ query, limit: 10 });
+    assert.equal(first?.title, expected, query);
+  }
+  for (const query of ["connect my database", "how does authfn work", "oauth redirects", "why does my webhook fail", "tell me about queues"]) {
+    assert.ok((await runtime.query({ query, limit: 10 })).length > 0, query);
+  }
+  for (const [query, title] of [
+    ["filefn createServer", "FileFn"],
+    ["FileFn app.createServer", "FileFn"],
+    ["queue.migrate()", "@superfunctions/queue"],
+    ["exchangeToken", "@superfunctions/oauth-http"],
+  ]) {
+    const hits = await runtime.query({ query, limit: 10 });
+    assert.ok(hits.some((hit) => hit.title === title), query);
+  }
+
+  await t.test("authorize ranks documented names before prose matches", async () => {
+    const hits = await runtime.query({ query: "authorize", limit: 10 });
+    const exactIds = new Set(artifact.documents.filter(({ tags }) => tags.includes("authorize")).map(({ id }) => id));
+    const firstProse = hits.findIndex(({ id }) => !exactIds.has(id));
+    assert.ok(firstProse >= 0, "prose hits should still be present");
+    for (const title of ["DataFn", "SecFn"]) {
+      assert.ok(hits.slice(0, firstProse).some((hit) => hit.title === title), `${title} should precede prose hits`);
+    }
+  });
+
+  for (const [query, titles] of [
+    ["server.router.handle()", ["FileFn", "DataFn"]],
+    ["server.router.handle (options)", ["FileFn", "DataFn"]],
+    ["handle", ["FileFn", "DataFn"]],
+    ["await auth.router.handler(request)", ["Getting started"]],
+    ["handle catalog", ["BillFn"]],
+    ["authorize(request) storage", ["@superfunctions/storage-azure"]],
+  ]) {
+    await t.test(`${query} finds the pages that document it`, async () => {
+      const hits = await runtime.query({ query, limit: 10 });
+      for (const title of titles) assert.ok(hits.some((hit) => hit.title === title), title);
+    });
+  }
+
+  await t.test("database ranks the topic title first", async () => {
+    const [first] = await runtime.query({ query: "database", limit: 10 });
+    assert.equal(first?.title, "Database and migrations");
+  });
+
+  await t.test("parenthesized prose still narrows the search", async () => {
+    for (const [query, title] of [
+      ["database (postgres)", "Database and migrations"],
+      ["AuthFn (OAuth)", "AuthFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+
+  await t.test("AuthFn ranks its own page before pages that use its name in code", async () => {
+    const [first] = await runtime.query({ query: "AuthFn", limit: 10 });
+    assert.equal(first?.path, "/docs/functions/authfn");
+  });
+
+  await t.test("every product name ranks its own page first", async () => {
+    const products = artifact.documents.filter(({ path }) =>
+      path === "/docs" || path === "/docs/super-console" || /^\/docs\/functions\/[^/]+$/.test(path));
+    for (const { title, path } of products) {
+      const [first] = await runtime.query({ query: title, limit: 10 });
+      assert.equal(first?.path, path, title);
+    }
+  });
+
+  await t.test("a prose hit does not prevent correcting a word alongside a product name", async () => {
+    for (const [query, title] of [
+      ["DataFn examples", "DataFn"],
+      ["AuthFn errors", "AuthFn"],
+      ["DataFn migrations", "DataFn"],
+      ["ApiFn examples", "ApiFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+
+  await t.test("pasted call arguments are optional search terms", async () => {
+    const names = await runtime.query({ query: "createServer()", limit: 10 });
+    assert.ok(names.some(({ title }) => title === "FileFn"));
+    for (const query of ["createServer(options)", "createServer (options)", 'createServer(getOptions("x)"))']) {
+      const hits = await runtime.query({ query, limit: 10 });
+      assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
+    }
+  });
+
+  await t.test("matching pasted arguments rank the page with that call first", async () => {
+    for (const [query, title] of [
+      ["console.log(sms.id, sms.status);", "SendFn"],
+      ["app.createServer({ database, storage, ... })", "FileFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+});
+
 test("the README covers each required live docs site and is the source of the published states", async () => {
   const statuses = readStatuses(readme);
   const index = buildFunctionIndex(statuses, sites);
   const required = sites.filter(([, product]) => product.directoryVisibility !== "while-listed").map(([slug]) => slug);
   assert.deepEqual(required.filter((slug) => !statuses.has(slug)), []);
   assert.deepEqual(new Set(index.map(({ slug }) => slug)), new Set(sites.map(([slug]) => slug).filter((slug) => statuses.has(slug))));
-  assert.equal(docsProducts.superfunctions.hosts.live, undefined);
+  assert.equal(docsProducts.superfunctions.hosts.live, "superfunctions.com");
+  assert.ok(!index.some(({ slug }) => slug === "superfunctions"));
 
   const rendered = (await render(statuses))["functions/index.md"];
   assert.ok(rendered.includes(`Browse ${index.length} functions`));

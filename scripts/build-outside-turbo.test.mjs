@@ -1,5 +1,6 @@
 // A Turbo task that rebuilds another package rewrites files that tasks beside it are reading. No package's build,
 // typecheck, lint or test does that: build-outside-turbo.mjs leaves the dependencies to the Turbo that runs the task.
+import { readPnpmLock, workspaceLinks } from './workspace-lock.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -65,11 +66,15 @@ test('the dependencies are built outside Turbo and left alone inside it', t => {
   const script = path.join(root, 'scripts/build-outside-turbo.mjs');
   copyFileSync(path.join(import.meta.dirname, 'build-outside-turbo.mjs'), script);
   writeFileSync(path.join(root, 'node_modules/turbo/bin/turbo'), 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)])); process.exit(process.argv.includes("--fail") ? 3 : 0);\n');
-  const { TURBO_HASH: _, ...env } = process.env;
+  // This subprocess invokes a fake Turbo and checks the arguments supplied by the helper.
+  const { TURBO_HASH: _, NODE_OPTIONS: _nodeOptions, ...env } = process.env;
   const run = (args, extra = {}) => spawnSync(process.execPath, [script, ...args], { cwd: tmpdir(), env: { ...env, ...extra }, encoding: 'utf8' });
   const outside = run(['--filter=@example/fn...']);
   assert.deepEqual(JSON.parse(outside.stdout), [root, 'run', 'build', '--filter=@example/fn...']);
   assert.equal(outside.status, 0);
+  const custom = run(['--task=sync:injected', '--filter=@example/fn']);
+  assert.deepEqual(JSON.parse(custom.stdout), [root, 'run', 'sync:injected', '--filter=@example/fn']);
+  assert.equal(custom.status, 0);
   assert.equal(run(['--fail']).status, 3);
   const inside = run(['--fail'], { TURBO_HASH: 'test-hash' });
   assert.deepEqual([inside.status, inside.stdout], [0, 'Turbo has already built the dependencies.\n']);
@@ -99,9 +104,7 @@ test('the McpFn release gate builds every workspace dependency of authfn/core be
   const steps = gate.slice(gate.lastIndexOf('\ntry {'));
   const authfn = steps.indexOf('"authfn/core"');
   assert.notEqual(authfn, -1, 'the gate builds authfn/core');
-  const { packages } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
-  const linked = Object.keys(packages['authfn/core'].dependencies)
-    .filter(name => (packages[`authfn/core/node_modules/${name}`] ?? packages[`node_modules/${name}`])?.link);
+  const linked = [...workspaceLinks(readPnpmLock(REPO_ROOT), 'authfn/core', ['dependencies']).keys()];
   assert.ok(linked.length > 0, 'authfn/core resolves workspace packages');
   assert.deepEqual(linked.filter(name => !steps.slice(0, authfn).includes(`"${name}"`)), []);
 });

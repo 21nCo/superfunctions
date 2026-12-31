@@ -1,6 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
+  addressPasswordRedactions, appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions,
+  snapshotTextRedactions,
   type RedactionRange, type SnapshotCredentialSpan,
 } from '@probefn/storage';
 
@@ -638,9 +639,14 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       recordCredential(joinedText, credential, context, { fragments });
     }
-    const addTextEdits = (span: JoinedTextSpan, spanRanges: readonly RedactionRange[]) => {
+    const addTextEdits = (span: JoinedTextSpan, spanRanges: RedactionRange[]) => {
       const { value, sensitive } = span;
-      addSpanEdits(textEdits, span, sensitive && value !== REDACTED ? [{ start: 0, end: value.length }] : spanRanges);
+      if (sensitive && value !== REDACTED) {
+        addSpanEdits(textEdits, span, [{ start: 0, end: value.length }]);
+        return;
+      }
+      const ranges = propagate ? spanRanges : mergeRedactions(spanRanges, addressPasswordRedactions(value));
+      addSpanEdits(textEdits, span, ranges);
     };
     if (!spanAt) {
       addTextEdits(textRun[0]!, ranges);
@@ -762,7 +768,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
           rememberAttribute(attr.name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
-          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context));
+          const credentials = mergeRedactions(scanMarkupCredentials(value, context), addressPasswordRedactions(value));
+          return snapshotAttributeRedactions(attr.name, value, credentials);
         });
       }
       offset = end;

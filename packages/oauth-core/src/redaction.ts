@@ -309,26 +309,29 @@ function redactString(
       maxLength,
     );
   }
-  return truncate(
-    maskSpans(
-      maskAddedCredentials(redactBaseString(value, maxLength, redactionMarker), redactionMarker),
-      redactionMarker,
-    ),
-    maxLength,
-  );
+  try {
+    const base = redactBaseString(value, maxLength, redactionMarker);
+    const text = maskAddedCredentials(truncate(base, maxLength), redactionMarker);
+    const whole = base.length > maxLength ? maskAddedCredentials(base, redactionMarker) : undefined;
+    return truncate(maskSpans(text, redactionMarker, false, whole), maxLength);
+  } catch (error) {
+    // A pattern runs out of stack on a word of several million characters. Show none of the text then.
+    if (!(error instanceof RangeError)) throw error;
+    return (redactionMarker || REDACTED).slice(0, maxLength);
+  }
 }
 
 /**
  * The last pass: credential spans in free text (see `redaction-spans.ts`),
  * over the output of every other pass. It only replaces text with the marker.
  */
-function maskSpans(value: string, redactionMarker: string, inUrl = false): string {
+function maskSpans(value: string, redactionMarker: string, inUrl = false, whole?: string): string {
   return maskCredentialSpans(value, {
     marker: redactionMarker,
     encodedMarker: encodeQueryValue(redactionMarker),
     inUrl,
     isCredentialKey,
-  });
+  }, whole);
 }
 
 /** The base passes. Their output is the floor the added passes build on. */
@@ -355,7 +358,7 @@ function redactBaseString(
         return maskAssignment(match, prefix, redactionMarker);
       },
     );
-  return truncate(redacted, maxLength);
+  return redacted;
 }
 
 /**
@@ -392,6 +395,8 @@ function maskAddedAssignments(
   redactionMarker: string,
   urls: Array<[number, number]>,
 ): string {
+  // Every added key contains one of these words, so other texts need no scan.
+  if (!/code|state/i.test(value)) return value;
   const encodedMarker = encodeQueryValue(redactionMarker);
   const pattern = new RegExp(KEY_VALUE_ASSIGNMENT.source, "gi");
   let output = "";

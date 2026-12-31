@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs';
 import { expect } from 'vitest';
 import { authfn, authFnPlugins, type AuthFnHooks, type AuthFnPlugin, type AuthFnRuntimeConfig } from 'authfn';
 import { authenticateSessionToken } from 'authfn/core/sessions';
 import { createTwoFactorEnrollment } from 'authfn/core/two-factor';
+import { workspaceInstalled as hasWorkspaceInstall } from '../../../core/test-support/workspace-core.js';
 import { authFnPasswordPlugin } from '../index.js';
 
 export type TestDatabase = AuthFnRuntimeConfig['database'];
@@ -85,7 +85,7 @@ export const isSignInRow = ({ method, model }: DatabaseCall) =>
  * from the workspace. The release build installs this package alone, so tests
  * that sign in with a second factor run only where the workspace is installed.
  */
-export const workspaceInstalled = existsSync(new URL('../../../../node_modules/authfn', import.meta.url));
+export const workspaceInstalled = hasWorkspaceInstall();
 export const loadTwoFactorPlugin = async () =>
   (await import('../../../two-factor/src/index.js')).authFnTwoFactorPlugin();
 

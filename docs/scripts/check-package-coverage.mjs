@@ -15,6 +15,7 @@ import {
   readPublicReleases,
   readSharedManifests,
   readStatuses,
+  resolveCliFrontDoor,
   resolvePackageSource,
 } from "./content.mjs";
 
@@ -40,6 +41,10 @@ export async function checkPackageCoverage(root = repoRoot, products = docsProdu
       const page = readPackagePage(path, content[path]);
       if (!page) continue;
       await resolvePackageSource(page.name, page.registry, sources);
+      if (page.cliFrontDoor) {
+        await resolveCliFrontDoor(page.cliFrontDoor, page.name, sources);
+        documented.add(packageKey(page.cliFrontDoor, "npm"));
+      }
       documented.add(packageKey(page.name, page.registry));
     } catch (error) {
       invalidPages.push({ path, message: error.message });

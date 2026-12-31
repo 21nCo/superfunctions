@@ -19,7 +19,7 @@ const knownInits = new Map(Object.entries({
   memoryfn: ['memoryfn'], langfn: ['langfn'],
   searchfn: ['searchFn', 'createSearchFnServer'], mailfn: ['createMailFnCloudflareHandlers'],
   mdfn: ['createMdfnServer'], watchfn: ['createWatch'],
-  secfn: ['createSecFnServer'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
+  secfn: ['createSecFnServer', 'secfn'], sendfn: ['sendFn', 'sendfn', 'createSendFn'],
   uifn: ['uiFn'], plugfn: ['plugFn'], hostfn: ['hostFn'], iconfn: ['iconFn'],
 }));
 const packageName = /^(?:@[\w~-][\w.~\-]*\/)?[\w~-][\w.~\-]*$/;

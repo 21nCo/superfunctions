@@ -114,7 +114,7 @@ export async function readDocsContent(directory) {
   return Object.fromEntries(await Promise.all(files
     .filter((file) => file.isFile() && /\.(md|mdx|json|yaml|yml)$/.test(file.name))
     .map(async (file) => {
-      const path = join(file.parentPath, file.name);
+      const path = join(file.parentPath ?? file.path, file.name);
       return [relative(directory, path).split(sep).join("/"), await readFile(path, "utf8")];
     })));
 }
@@ -182,15 +182,17 @@ function renderFunctionIndex(functions, content) {
     if (!sections.has(item.group)) sections.set(item.group, []);
     const primer = ["md", "mdx"].some((extension) =>
       [item.slug, `${item.slug}/index`].some((page) => Object.hasOwn(content, `functions/${page}.${extension}`)));
-    const docs = primer
-      ? `[Primer](/docs/functions/${item.slug})<br>[Docs](${item.href})`
-      : `[Docs](${item.href})`;
-    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${docs} |`);
+    const links = [
+      ...(primer ? [`[Primer](/docs/functions/${item.slug})`] : []),
+      `[Docs](${item.href})`,
+      `[Source](https://github.com/21nCo/superfunctions/tree/dev/${item.slug})`,
+    ];
+    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${links.join("<br>")} |`);
   }
   return [
     `Browse ${functions.length} functions with public documentation.`,
     ...Array.from(sections, ([group, rows]) => [
-      `## ${group}`, "", "| Function | Description | Docs |",
+      `## ${group}`, "", "| Function | Description | Links |",
       "| --- | --- | --- |", ...rows,
     ].join("\n")),
   ].join("\n\n");
@@ -300,6 +302,16 @@ export async function resolvePackageSource(name, registry, { readManifest, ...so
   return { ...source, manifest };
 }
 
+export async function resolveCliFrontDoor(name, cli, sources) {
+  const { manifest, registered } = await resolvePackageSource(name, "npm", sources);
+  const entry = sources.releases.find((release) => release.name === name);
+  const cliEntry = sources.releases.find((release) => release.slug === entry?.cli);
+  if (!registered || entry?.kind !== "bare" || entry.core || cliEntry?.name !== cli ||
+      manifest.frontDoor?.cli !== cli || manifest.frontDoor?.core || !manifest.bin?.[name]) {
+    throw new Error(`${name} is not a registered CLI front door for ${cli}`);
+  }
+}
+
 function packageRenderer({ fetchRegistry, readPythonProject, ...sources }) {
   const lookups = new Map();
   return function facts(name, registry) {
@@ -337,13 +349,16 @@ export function readPackagePage(path, text) {
   assertYamlFrontMatter(text, path);
   const page = matter(text);
   if (!Object.hasOwn(page.data, "package")) return null;
-  const { package: name, registry = "npm", ...frontmatter } = page.data;
+  const { package: name, registry = "npm", cliFrontDoor, ...frontmatter } = page.data;
   if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
     throw new Error(`Invalid package name in ${path}`);
   }
   if (registry !== "npm" && registry !== "pypi") throw new Error(`Invalid package registry in ${path}`);
+  if (cliFrontDoor !== undefined && (registry !== "npm" || typeof cliFrontDoor !== "string" || !/^[a-z0-9][a-z0-9._-]*$/.test(cliFrontDoor))) {
+    throw new Error(`Invalid CLI front door in ${path}`);
+  }
   if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
-  return { name, registry, frontmatter, body: page.content };
+  return { name, registry, cliFrontDoor, frontmatter, body: page.content };
 }
 
 export async function renderDocsContent(content, {
@@ -351,9 +366,8 @@ export async function renderDocsContent(content, {
   readManifest = (path) => readNpmManifest(path, root), ...packages
 }) {
   const visible = new Set(functions.map(({ slug }) => slug));
-  const publishedFacts = packageRenderer({
-    ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root),
-  });
+  const sources = { ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root) };
+  const publishedFacts = packageRenderer(sources);
   const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
     // A function's page, or everything in its folder.
     const primer = /^functions\/([^/]+)(?:\.mdx?$|\/)/.exec(path);
@@ -369,11 +383,14 @@ export async function renderDocsContent(content, {
     if (!/\.mdx?$/.test(path)) return [path, text];
     const page = readPackagePage(path, text);
     if (!page) return [path, text];
-    const { name, registry, frontmatter } = page;
+    const { name, registry, cliFrontDoor, frontmatter } = page;
+    const frontDoor = cliFrontDoor ? await resolveCliFrontDoor(cliFrontDoor, name, sources)
+      .then(() => publishedFacts(cliFrontDoor, "npm")) : undefined;
     const { exports, release } = await publishedFacts(name, registry);
     const label = releaseLabel(release);
     const body = [
       release.version !== null && !release.prerelease ? `Published version: ${label}` : `Status: ${label}`,
+      ...(frontDoor ? [`\`${cliFrontDoor}\` CLI release: ${releaseLabel(frontDoor.release)}`] : []),
       ...(exports.length ? ["## Package exports", exports.map((entry) => `- \`${entry}\``).join("\n")] : []),
     ].join("\n\n");
     const data = { ...frontmatter, title: name };
@@ -381,12 +398,12 @@ export async function renderDocsContent(content, {
       collection: "docs", sourcePath: stripSourceExtension(path), frontmatter: data, config: docsConfig,
     }).path;
     return [path, matter.stringify(page.body.replace("<!-- package-facts -->", () => body), data), {
-      key: packageKey(name, registry), link,
+      keys: [packageKey(name, registry), ...(cliFrontDoor ? [packageKey(cliFrontDoor, "npm")] : [])], link,
     }];
   }));
   const files = rendered.filter(Boolean);
   const result = Object.fromEntries(files);
-  const packagePages = new Map(files.filter(([, , page]) => page).map(([, , { key, link }]) => [key, link]));
+  const packagePages = new Map(files.filter(([, , page]) => page).flatMap(([, , { keys, link }]) => keys.map((key) => [key, link])));
   const pythonPackages = sharedPackages.filter(({ registry }) => registry === "pypi");
   for (const [path, listed] of [["packages/index.md", sharedPackages], ["packages/python/index.md", pythonPackages]]) {
     if (!result[path]?.includes("<!-- package-map -->")) continue;

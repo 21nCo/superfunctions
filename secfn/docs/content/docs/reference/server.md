@@ -10,6 +10,7 @@ with per-call `repeatable_read` transaction support.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 
+See [Declare and start separately](/docs/getting-started#declare-and-start-separately) for the setup available in the current source.
 
 ## Example
 
