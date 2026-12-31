@@ -434,7 +434,7 @@ const tasks = await adapter.findMany({
   `NULL` case yourself when it matters. `icontains`, `like`, `not_like`, `ilike` and
   `not_ilike` on PostgreSQL and SQLite, and `eq_exact` on SQLite, are false for `NULL`,
   so `not` around them returns the row. On MySQL, `not` around `icontains` or one of
-  the four LIKE operators leaves it out.
+  the four LIKE operators on a text column leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 
