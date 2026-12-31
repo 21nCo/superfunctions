@@ -73,7 +73,11 @@ it("checks transaction support only at startup and preserves the legacy error", 
   expect(app.getSchema()).toEqual(getSchema());
   const database = memoryAdapter();
   database.capabilities.transactions = { ...database.capabilities.transactions, supported: false };
-  const runtime = { database, authorize: () => true };
+  const runtime = {
+    database,
+    authorize: () => true,
+    get resolvePrincipal(): never { throw new Error("Principal resolution requires configuration"); },
+  };
   for (const start of [createMdfnServer, app.createServer]) {
     expect(() => start(runtime)).toThrow(expect.objectContaining({
       code: "MDFN_TRANSACTIONAL_DATABASE_REQUIRED",
