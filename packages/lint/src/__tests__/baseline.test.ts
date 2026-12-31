@@ -573,8 +573,7 @@ describe('saved package entries', () => {
 });
 
 describe('install-dependent source counts', () => {
-  it.each(['json', 'mjs'])('updates stale exceptions according to whether %s config can inspect installed packages',
-    async kind => {
+  it.each(['json', 'mjs'])('handles a stale-exception decrease under %s config', async kind => {
     const file = `superfunctions.config.${kind}`;
     const stale = 'superfunctions/stale-exception';
     const config = { lint: { exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } };
@@ -611,7 +610,7 @@ describe('install-dependent source counts', () => {
 
   it('keeps and lists debt suppressed by an implicitly recognized adapter pack', async () => {
     const adapterPack = { ...pack, id: 'db', fn: undefined };
-    await write('superfunctions.config.json', '{"lint":{"adapterDirs":["src"]}}');
+    await write('superfunctions.config.json', '{"lint":{"adopt":["uifn"],"adapterDirs":["src"]}}');
     await write(source, 'legacy();');
     await lint(allow, [adapterPack]);
     const saved = await readFile(baselinePath, 'utf8');
@@ -629,7 +628,7 @@ describe('install-dependent source counts', () => {
         if (project.scopes.some(scope => Object.hasOwn(scope.adoption, 'custom'))) report({ match: file.source, index: 0 });
       },
     }] };
-    await write('package.json', '{"dependencies":{"test-custom":"1.0.0"}}');
+    await write('package.json', '{"dependencies":{"@uifn/core":"0.1.0","test-custom":"1.0.0"}}');
     await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0","superfunctions":{"fn":"custom"}}');
     await write(source, 'legacy();');
     await lint(allow, [custom]);
