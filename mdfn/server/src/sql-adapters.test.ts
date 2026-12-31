@@ -1,7 +1,10 @@
+import { createRequire } from "node:module";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from "../../../packages/db/test-support/live-sql.js";
 import { createMdfnService, getSchema, type MdfnService } from "./index";
+
+const publishedAdapters = createRequire(import.meta.url).resolve("@superfunctions/db/adapters");
 
 const schemas = getSchema().schemas
   .map((table) => {
@@ -19,9 +22,9 @@ for (const entry of liveSqlCases) {
     let live: LiveSqlDatabase;
     let service: MdfnService;
 
-    const open = async (isolation?: "ReadCommitted") => {
+    beforeAll(async () => {
       const fixture = await openLiveSqlDatabase(entry, "mdfn", schemas as never, (statement) =>
-        entry.dialect === "mysql" ? statement.replace(/^  update TEXT/m, "  `update` TEXT") : statement, isolation);
+        entry.dialect === "mysql" ? statement.replace(/^  update TEXT/m, "  `update` TEXT") : statement, publishedAdapters);
       // Match the restrictive foreign key emitted by the generated Drizzle schema.
       await fixture.db.schema.alterTable("mdfn_collaboration_updates")
         .addForeignKeyConstraint("mdfn_collab_document_fk", ["documentId"], "mdfn_documents", ["id"])
@@ -29,11 +32,8 @@ for (const entry of liveSqlCases) {
           await fixture.close();
           throw error;
         });
-      return fixture;
-    };
-    beforeAll(async () => {
-      live = await open();
-      service = createMdfnService({ database: live.adapter as never, authorize: () => true });
+      live = fixture;
+      service = createMdfnService({ database: live.adapter, authorize: () => true });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);
 
@@ -63,9 +63,37 @@ for (const entry of liveSqlCases) {
       const [won, ...others] = results.filter((result) => result.status === "fulfilled");
       expect(won?.value).toMatchObject({ id, version: 2 });
       expect(others).toEqual([]);
+      expect(results.find((result) => result.status === "rejected")).toMatchObject({
+        reason: { code: "MDFN_VERSION_CONFLICT", status: 409 },
+      });
       expect(await service.read(author, id)).toMatchObject({ markdown: won!.value.markdown, version: 2 });
       expect(await live.db.selectFrom("mdfn_versions").select("version").where("documentId", "=", id).orderBy("version").execute())
         .toEqual([{ version: 1 }, { version: 2 }]);
+    }, 30_000);
+
+    it.runIf(entry.dialect === "mysql")("rolls back a stale save against a case-equivalent replacement generation", async () => {
+      await sql`alter table mdfn_documents modify collaborationGeneration text collate utf8mb4_general_ci not null`.execute(live.db);
+      const adapter: LiveSqlDatabase["adapter"] = {
+        ...live.adapter,
+        transaction: (callback) => live.adapter.transaction((storage) => callback({
+          ...storage,
+          async updateMany(params) {
+            const replaced = await live.db.updateTable("mdfn_documents")
+              .set({ collaborationGeneration: "generation-a", ownerId: "new-owner", tenantId: "new-tenant", markdown: "# Replacement" })
+              .where("collaborationGeneration", "=", "Generation-A").executeTakeFirst();
+            expect(replaced.numUpdatedRows).toBe(1n);
+            return storage.updateMany(params);
+          },
+        })),
+      };
+      const writer = createMdfnService({ database: adapter, authorize: () => true, createCollaborationGeneration: () => "Generation-A" });
+      const { id } = await writer.create(author, { markdown: "# Original" });
+      await expect(writer.update(author, id, { expectedVersion: 1, markdown: "# Stale", idempotencyKey: "test-stale" }))
+        .rejects.toMatchObject({ code: "MDFN_VERSION_CONFLICT", status: 409 });
+      await expect(live.db.selectFrom("mdfn_documents").selectAll().where("id", "=", id).executeTakeFirst())
+        .resolves.toMatchObject({ collaborationGeneration: "generation-a", ownerId: "new-owner", tenantId: "new-tenant", markdown: "# Replacement", version: 1 });
+      await expect(live.db.selectFrom("mdfn_versions").select("version").where("documentId", "=", id).execute()).resolves.toEqual([{ version: 1 }]);
+      await expect(live.db.selectFrom("mdfn_receipts").select("id").where("documentId", "=", id).execute()).resolves.toEqual([]);
     }, 30_000);
 
     it.runIf(entry.orm === "prisma").each(["save", "delete"] as const)(
@@ -124,7 +152,7 @@ for (const entry of liveSqlCases) {
           expect(await waiting).toEqual([{ status: "fulfilled", value: undefined }]);
         } else {
           await expect(started).resolves.toBeUndefined();
-          expect(await waiting).toEqual([{ status: "rejected", reason: expect.objectContaining({ name: "NotFoundError" }) }]);
+          expect(await waiting).toEqual([{ status: "rejected", reason: expect.objectContaining({ code: "MDFN_VERSION_CONFLICT", status: 409 }) }]);
         }
         await expect(service.read(author, id)).rejects.toMatchObject({ code: "MDFN_DOCUMENT_NOT_FOUND" });
         const related = (table: string) => live.db.selectFrom(table).select("id").where("documentId", "=", id).execute();
@@ -139,10 +167,13 @@ for (const entry of liveSqlCases) {
 
     it.runIf(entry.orm === "prisma")(
       "rolls back the delete when a collaboration update arrives after cleanup",
-      async () => {
+      async (context) => {
         // Read committed lets the insert reach the gap in MySQL before the document delete.
-        const fixture = await open("ReadCommitted");
-        onTestFinished(() => fixture.close());
+        if (entry.dialect === "mysql") {
+          const { rows: [session] } = await sql<{ isolation: string }>`select @@transaction_isolation as isolation`.execute(live.db);
+          if (session?.isolation !== "READ-COMMITTED") context.skip();
+        }
+        const fixture = live;
         const writer = createMdfnService({ database: fixture.adapter, authorize: () => true });
         const { id } = await writer.create(author, { markdown: "# Before", sidecar: {} });
         await writer.appendCollaborationUpdate(author, id, "first update");

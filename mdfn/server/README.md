@@ -13,6 +13,12 @@ header or request body; document creation does not. Delete atomically removes th
 document, revisions, receipts, and collaboration updates. Ephemeral mode must
 be selected explicitly and is intended only for memory-backed tests.
 
+A save checks the expected version and the document generation. On MySQL and
+other batch adapters without `RETURNING`, exactly one affected row confirms the
+update. In a transaction, MdFn reads back the locked row and compares the
+generation exactly before writing the revision or idempotency receipt. If two
+saves target the same version, the losing request gets `409 MDFN_VERSION_CONFLICT`.
+
 The router exposes document and version CRUD, version restore, sidecar and
 audit reads, comment/reply/resolve, suggestion/decision, review transitions,
 and collaboration update append/read/compact routes under `/api/mdfn` by

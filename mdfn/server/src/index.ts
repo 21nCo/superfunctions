@@ -16,7 +16,7 @@ import {
   type SidecarAnchor,
 } from "@mdfn/core";
 import { createMarkdownProjector, parseMarkdown, type MarkdownOptions } from "@mdfn/markdown";
-import { NotFoundError, wrapWithSchema, type Adapter, type TableSchema } from "@superfunctions/db";
+import { AdapterErrorCode, wrapWithSchema, type Adapter, type TableSchema, type WhereClause } from "@superfunctions/db";
 import { createRouter, RouterError, type Router } from "@superfunctions/http";
 
 const DOCUMENTS = "mdfnDocuments";
@@ -508,29 +508,44 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     parse(markdown, sidecar);
     const title = options.restoreSnapshot ? options.restoreSnapshot.title : input.title ?? current.title;
     validateTitle(title);
-    const next: MdfnDocumentRecord = { ...current, title, markdown, sourceHash: hashString(markdown), schemaHash: registry.schemaHash, sidecar, version: current.version + 1, updatedAt: now() };
+    const patch = { title, markdown, sourceHash: hashString(markdown), schemaHash: registry.schemaHash, sidecar, version: current.version + 1, updatedAt: now() };
+    const next: MdfnDocumentRecord = { ...current, ...patch };
+    const conflict = () => new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
     return withStorage(async (storage) => {
       if (input.idempotencyKey) {
         const replay = await replayReceipt(storage, id, input.idempotencyKey, operation, payloadHash);
         if (replay) return replay;
       }
       const latest = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
-      if (!latest || latest.version !== input.expectedVersion) throw new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
-      const write = { model: DOCUMENTS, where: [...whereId(id), { field: "version", operator: "eq" as const, value: input.expectedVersion }], data: next };
+      if (latest?.id !== id || latest.version !== input.expectedVersion || latest.collaborationGeneration !== current.collaborationGeneration) throw conflict();
       const operations = database.capabilities?.operations;
+      const transactional = database.capabilities.transactions.supported;
+      const exact = operations?.exactStringEquality;
+      if (!exact && !transactional) throw new Error("MDFn saves require exact text equality or transactions");
+      const where: WhereClause[] = [
+        ...whereId(id),
+        { field: "version", operator: "eq", value: input.expectedVersion },
+        { field: "collaborationGeneration", operator: exact ? "eq_exact" : "eq", value: current.collaborationGeneration },
+      ];
+      const write = { model: DOCUMENTS, where, data: patch };
       let updated = next;
       if (operations?.returning === false && operations.batch !== false) {
-        write.where.push({ field: "collaborationGeneration", operator: "eq", value: next.collaborationGeneration });
-        const count = await storage.updateMany(write);
-        if (!Number.isFinite(count) || count <= 0) throw new NotFoundError(DOCUMENTS, write.where);
-        if (database.capabilities.transactions.supported) {
+        if (await storage.updateMany(write) !== 1) throw conflict();
+        if (transactional) {
           const saved = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
-          if (saved?.id !== id || saved.version !== next.version || saved.collaborationGeneration !== next.collaborationGeneration) throw new NotFoundError(DOCUMENTS, write.where);
+          if (!saved) throw conflict();
           updated = saved;
         }
       } else {
-        updated = await storage.update<MdfnDocumentRecord>(write);
+        try {
+          updated = await storage.update<MdfnDocumentRecord>(write);
+        } catch (error) {
+          if (error && typeof error === "object" && "code" in error && error.code === AdapterErrorCode.NOT_FOUND) throw conflict();
+          throw error;
+        }
       }
+      // Where plain SQL equality uses a collation, the locked row must match exactly before commit.
+      if (updated.id !== id || updated.version !== next.version || updated.collaborationGeneration !== current.collaborationGeneration) throw conflict();
       await storage.create({ model: VERSIONS, data: revision(updated, principal.id, input.changeSource ?? "update") });
       if (input.idempotencyKey) await storage.create({ model: RECEIPTS, data: { id: createId(), documentId: id, idempotencyKey: input.idempotencyKey, operation, payloadHash, result: updated, createdAt: now() } });
       return updated;

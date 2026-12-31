@@ -84,7 +84,7 @@ describe("mdfn server", () => {
 
     expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
     await expect(responses.find(({ status }) => status === 409)!.json())
-      .resolves.toMatchObject({ error: { code: "MDFN_VERSION_CONFLICT" } });
+      .resolves.toEqual({ error: "MDFN_VERSION_CONFLICT" });
   });
 
   it("does not use a later document version for the first save's result, revision or receipt", async () => {
