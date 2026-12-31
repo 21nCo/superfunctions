@@ -96,3 +96,16 @@ it("keeps callbacks that an options object inherits and calls them on that objec
   const response = await router.handle(new Request("https://example.test/api/mdfn/documents/test-document"));
   expect(response.status).toBe(200);
 });
+
+it("reads runtime options from getters on the original options object", async () => {
+  class HostOptions implements MdfnServerOptions {
+    readonly #db = memoryAdapter();
+    readonly durability = "ephemeral";
+    readonly authorize = () => true;
+    get database() { return this.#db; }
+  }
+
+  const { service } = mdfn().createServer(new HostOptions());
+  await expect(service.create({ id: "test-author" }, { markdown: "# First" }))
+    .resolves.toMatchObject({ markdown: "# First" });
+});
