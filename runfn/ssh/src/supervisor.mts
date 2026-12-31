@@ -213,6 +213,7 @@ async function linuxUnitEmpty() {
 export async function linuxListener(port: number, read = (path: string) => readFile(path, "utf8")) {
   const portHex = port.toString(16).toUpperCase().padStart(4, "0");
   const address = endianness() === "LE" ? "0100007F" : "7F000001";
+  const uid = String(process.getuid?.());
   const tables = await Promise.all([
     read("/proc/net/tcp"),
     read("/proc/net/tcp6").catch((error: NodeJS.ErrnoException) => {
@@ -223,9 +224,16 @@ export async function linuxListener(port: number, read = (path: string) => readF
   let result: string | undefined;
   for (const table of tables) {
     for (const line of table.split("\n")) {
-      const [, local, , state, , , , , , inode] = line.trim().split(/\s+/);
+      const [, local, , state, , , , owner, , inode] = line.trim().split(/\s+/);
       if (state !== "0A" || !local?.endsWith(`:${portHex}`)) continue;
-      if (result || local !== `${address}:${portHex}` || !inode || !/^[1-9]\d*$/.test(inode)) fail();
+      const bound = local.slice(0, -5);
+      if (bound !== address) {
+        // Another user's specific IPv4 bind cannot accept our loopback connection.
+        if (/^[0-9A-F]{8}$/.test(bound) && bound !== "00000000" &&
+          owner && /^(0|[1-9]\d*)$/.test(owner) && owner !== uid) continue;
+        fail();
+      }
+      if (result || !inode || !/^[1-9]\d*$/.test(inode)) fail();
       result = inode;
     }
   }
