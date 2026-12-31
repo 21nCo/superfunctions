@@ -610,6 +610,23 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`, "request finished");
   });
 
+  it.each([`${credential} = rejected`, `'${credential}': rejected`])("preserves the credential on a declaration-shaped authorization fold %s", (folded) => {
+    const line = JSON.stringify(`Authorization: string\n ${folded}`);
+    hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`);
+  });
+
+  it("preserves the credential on a typed fold whose scheme matches the marker", () => {
+    const replacement = "Digest";
+    const line = `Authorization: string\n ${replacement}\n ${credential}`;
+    hidesInPlaceAndOnEcho(line, credential, `Authorization: string\n ${replacement}\n${replacement}`, "request rejected", replacement);
+    hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${replacement}`, "request rejected", replacement);
+  });
+
+  it("preserves the candidate following a decoded placeholder and scheme", () => {
+    const replacement = String.raw`[\x78] Basic`;
+    hidesInPlaceAndOnEcho(`Authorization: ${replacement} Digest configured`, "Digest", `Authorization: ${replacement}`, "request rejected", replacement);
+  });
+
   it.each(["SharedKey", "Signature"])("remembers a second folded credential after %s", (scheme) => {
     for (const value of [credential, `"${credential}"`]) {
       const line = `Authorization: Bearer\n ${scheme} ${value}`;

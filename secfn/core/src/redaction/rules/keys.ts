@@ -1108,12 +1108,12 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     return -1;
   };
   /** Where `mark`, a quote and the backslashes before it, first follows `from` `times` times in a row on its line, or -1. */
-  const closingMarks = (from: number, mark: string, times: number): number => {
+  const closingMarks = (from: number, mark: string, times: number, limit: number): number => {
     let at = from;
     let count = 0;
-    while (count < times && at < input.length && !isBreak(at)) {
+    while (count < times && at < limit && !isBreak(at)) {
       // With another backslash before it, it is a quote spelled another way.
-      if ((count > 0 || input[at - 1] !== "\\") && input.startsWith(mark, at)) {
+      if ((count > 0 || input[at - 1] !== "\\") && at + mark.length <= limit && input.startsWith(mark, at)) {
         count += 1;
         at += mark.length;
       } else {
@@ -1130,38 +1130,38 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
    * as well. A header name there (`Host:`, the next line of an indented header block) is not a credential. Returns
    * where the credential ends (`at` when there is none). `content` is where the credential starts, when that is known.
    */
-  const learnContinuation = (at: number, header: Quotes | null, content = continuation(at)): number => {
-    if (content < 0) return at;
+  const learnContinuation = (at: number, header: Quotes | null, content = continuation(at), limit = input.length): number => {
+    if (content < 0 || content >= limit) return at;
     // A quoted credential (`"…"`, `\"…\"` in a JSON string) is read from inside its quote. Its words up to the closing
     // quote (spelled with the same escaping, on its line) are one credential; since that quote mark may as well be part
     // of the credential (`'ab'cd'`, `"ab"cd`), the token read without it below is remembered and hidden too.
     let quotedEnd = at;
     let slashes = 0;
-    while (input[content + slashes] === "\\") slashes += 1;
-    const quote = input[content + slashes];
+    while (content + slashes < limit && input[content + slashes] === "\\") slashes += 1;
+    const quote = content + slashes < limit ? input[content + slashes] : undefined;
     if (quote === '"' || quote === "'") {
       // A quote written several times (`''…''`) opens the credential once.
       const mark = input.slice(content, content + slashes + 1);
       let inner = content + mark.length;
-      while (input.startsWith(mark, inner)) inner += mark.length;
+      while (inner + mark.length <= limit && input.startsWith(mark, inner)) inner += mark.length;
       let close = inner;
       let run = 0;
-      for (; close < input.length && !isBreak(close); close += 1) {
+      for (; close < limit && !isBreak(close); close += 1) {
         if (input[close] === quote && run === slashes) break;
         run = input[close] === "\\" ? run + 1 : 0;
       }
       const doubled = (inner - content) / mark.length;
-      const doubledClose = doubled > 1 ? closingMarks(inner, mark, doubled) : -1;
+      const doubledClose = doubled > 1 ? closingMarks(inner, mark, doubled, limit) : -1;
       // The last such quote before the next blank, so a credential holding the quote mark is remembered whole too.
       let last = close;
       let read = close + 1;
       run = 0;
-      for (; input[close] === quote && read < input.length && !VALUE_STOP.has(input[read]) && input[read] !== ESCAPED_SPACE; read += 1) {
+      for (; input[close] === quote && read < limit && !VALUE_STOP.has(input[read]) && input[read] !== ESCAPED_SPACE; read += 1) {
         if (input[read] === quote && run === slashes) last = read;
         run = input[read] === "\\" ? run + 1 : 0;
       }
       work.step(read - content);
-      if (input[close] === quote && close - slashes > inner) {
+      if (close < limit && input[close] === quote && close - slashes > inner) {
         add(inner, close - slashes, true);
         if (last > close) add(inner, last - slashes, true);
         // Without the other quotes of a closing one written several times.
@@ -1170,7 +1170,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         work.step(last - bare);
         add(inner, bare, true);
         // An escaped closing quote that the JSON string's own quote follows is hidden with its last backslash.
-        quotedEnd = Math.max(last - slashes, slashes > 0 && input[close + 1] === quote ? close + 1 - slashes : 0);
+        quotedEnd = Math.max(last - slashes, slashes > 0 && close + 1 < limit && input[close + 1] === quote ? close + 1 - slashes : 0);
       }
       // A quote written several times closes the credential only where it is written as often: one before that is an
       // apostrophe (`''it's a phrase''`).
@@ -1180,14 +1180,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       }
     }
     let start = content;
-    while (start < input.length && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
+    while (start < limit && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
     let end = start;
-    while (end < input.length && !CREDENTIAL_END.test(input[end])) end += 1;
+    while (end < limit && !CREDENTIAL_END.test(input[end])) end += 1;
     // Up to the next blank, and up to the next quote no backslash escapes (the end of a JSON string the credential is
     // written in, which is not part of it).
     let run = end;
     let quoted = -1;
-    while (run < input.length && !VALUE_STOP.has(input[run]) && input[run] !== ESCAPED_SPACE) {
+    while (run < limit && !VALUE_STOP.has(input[run]) && input[run] !== ESCAPED_SPACE) {
       if (quoted < 0 && closesString(run)) quoted = run;
       run += 1;
     }
@@ -1272,7 +1272,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     let to = content;
     while (to < input.length && !isBreak(to)) to += 1;
     work.step(to - content + 1);
-    if (markerEndAt(content, to) === to) return;
+    if (markerEndAt(content, to) === to && !(typed && isSchemeName(written.slice(content, to)))) return;
     AUTH_SCHEME.lastIndex = content;
     const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : content;
     // The credential after a scheme (`Bearer "…"`), also one the engine does not know, may be quoted.
@@ -1347,7 +1347,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     // In a JSON string a type (`"Authorization: string\n Bearer …"`) runs up to the escaped line break.
     if (to < lineTo && isBreak(to) && typeAlone(valueStart, to)) {
       const content = continuation(to);
-      if (content >= 0 && !declares(content)) learnFold(to, content, quotes, true);
+      if (content >= 0) {
+        if (declares(content)) learnContinuation(to, quotes, content);
+        else learnFold(to, content, quotes, true);
+      }
       return;
     }
     // A word alone on the header's line may be its scheme (`Bearer`, or one the engine does not know), labelling the
@@ -1410,7 +1413,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         const firstEnd = wordEnd(valueStart);
         const closesPlaceholder = input[firstEnd - 1] === PLACEHOLDER_END.get(input[valueStart]);
         // The old word boundary can split an escaped marker or a placeholder with spaces.
-        if (firstEnd !== replacement || !closesPlaceholder) learnToken(skipBlanks(firstEnd), to, quotes, false, "");
+        if (firstEnd !== replacement || !closesPlaceholder) {
+          let candidate = skipBlanks(firstEnd);
+          if (closesPlaceholder) {
+            const end = wordEnd(candidate);
+            if (isSchemeName(written.slice(candidate, end))) candidate = skipBlanks(end);
+          }
+          learnToken(candidate, to, quotes, false, "");
+        }
       }
       start = skipBlanks(replacement);
       if (start === to) return false;
@@ -1424,7 +1434,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         start = next;
       } else if (SCHEME_TOKEN.test(first) && credentialLike(next, to, quotes)) {
         // An unknown scheme and an unlabeled credential can have the same spelling.
-        learnContinuation(start, quotes, next);
+        learnContinuation(start, quotes, next, to);
       }
     } else if (start === valueStart) {
       const word = wordEnd(start);
