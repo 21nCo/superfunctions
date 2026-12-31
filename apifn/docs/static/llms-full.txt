@@ -785,7 +785,7 @@ Supported matchers: `.equal`, `.include`, `.matchSchema`, `.have.property`, `.ha
 
 ## Scripting
 
-The runner rejects selected requests that contain scripts before sending any HTTP requests. Set `allowScripts: true` only when you trust the scripts as fully as local code. The Node `vm` context exposes host objects, and its 10-second synchronous execution limit cannot bound asynchronous work.
+The runner rejects selected requests that contain scripts before sending any HTTP requests. Set `allowScripts: true` only when you trust the scripts as fully as local code. The Node `vm` context exposes host objects.
 
 ```typescript
 import { executePreRequestScript, executeTestScript } from "@apifn/collections";
@@ -795,6 +795,8 @@ Use these helpers directly only with trusted script code.
 
 - `executePreRequestScript({ code, env, req, cookies?, timeoutMs? })` — mutate `req`, set `env` variables before sending
 - `executeTestScript({ code, env, req, res, cookies?, assertionResults, timeoutMs? })` — assert against `res` with `expect`/`test`
+
+The `executeTestScript` time limit (`timeoutMs`, 10 seconds by default) stops a script that keeps running synchronously without yielding. Once a script resumes after an `await`, it can keep running past that limit.
 
 ---
 
