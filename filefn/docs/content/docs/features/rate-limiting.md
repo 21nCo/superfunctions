@@ -5,7 +5,7 @@ description: Opt-in per-route rate limits, including a trusted client key for pu
 
 # Rate limiting
 
-See [Core Concepts › Rate limiting](../core-concepts/rate-limiting) for the conceptual overview and recommended starting limits. This page is the operator-facing reference.
+See [Core Concepts › Rate limiting](https://filefn.com/docs/core-concepts/rate-limiting) for the conceptual overview and recommended starting limits. This page is the operator-facing reference.
 
 ## Wiring
 
@@ -121,4 +121,4 @@ Use this when you want a single bucket for all routes. Combine with `rateLimit.l
 
 ## See also
 
-- [Core Concepts › Rate limiting](../core-concepts/rate-limiting) — picking limits, persistence options.
+- [Core Concepts › Rate limiting](https://filefn.com/docs/core-concepts/rate-limiting) — picking limits, persistence options.

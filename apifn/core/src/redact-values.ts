@@ -10,6 +10,7 @@ import { View, applySpans, mergeSpans, outsideTagLabels, withoutMarkers, type Ur
 export const MIN_VALUE_LENGTH = 4;
 /** Longest value the registry collects (64 KiB). */
 export const MAX_VALUE_LENGTH = 65_536;
+const canonicalSigma = (text: string): string => text.toLowerCase().replaceAll("ς", "σ");
 
 export class KnownValues {
   protected readonly values = new Map<string, boolean>();
@@ -22,7 +23,7 @@ export class KnownValues {
    * with each newer level at most twice its merged size, so every level is more than twice the next newer one: a scan
    * runs O(log n) automata and each value is rebuilt O(log n) times, whatever the batch sizes and interleaving.
    */
-  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
+  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton; address?: Automaton }> = [];
   private pending = new Map<string, boolean>();
 
   has(value: unknown): boolean {
@@ -73,7 +74,7 @@ export class KnownValues {
   }
 
   /** The automata over every registered value, with pending values built into a level first. */
-  private automata(): Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> {
+  private automata(): typeof this.levels {
     if (this.pending.size > 0) {
       let values = this.pending;
       this.pending = new Map();
@@ -106,15 +107,44 @@ export class KnownValues {
   }
 
   /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
-  inHost(host: string): boolean {
+  inHost(host: string, address = false): boolean {
     if (this.values.size === 0 || host.length === 0) return false;
     const lower = host.toLowerCase();
+    if (address) return this.automata().some((level) => spansOf(canonicalSigma(lower), level.address ??= this.folded({ values: level.values }, canonicalSigma)).length > 0);
     return this.automata().some((level) => spansOf(lower, this.folded(level)).length > 0);
   }
 
   /** A level's values in small letters. Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is. */
-  private folded(level: { values: Map<string, boolean>; lower?: Automaton }): Automaton {
-    return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>())));
+  private folded(level: { values: Map<string, boolean>; lower?: Automaton }, normalize = (text: string) => text.toLowerCase()): Automaton {
+    return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(normalize(value), (folded.get(normalize(value)) ?? true) && bounded), new Map<string, boolean>())));
+  }
+
+  /** Keep the path part of a registered match when a separate match masks its host. */
+  private hostPathSpans(text: string, found: readonly UrlRange[]): UrlRange[] {
+    if (!text.includes("://")) return [];
+    const spans: UrlRange[] = [];
+    const addresses = [...text.matchAll(/(?<![a-z\d+.-])(https?|wss?|ftp):\/\/([^/\\?#\s<>"']+)(?=\/)/gi)];
+    let first = 0;
+    for (const [i, match] of addresses.entries()) {
+      const [lead, scheme, authority] = match;
+      const pathAt = match.index + lead.length;
+      const hostAt = pathAt - authority.length + authority.lastIndexOf("@") + 1;
+      const written = text.slice(hostAt, pathAt);
+      const url = safe(() => new URL(`${scheme}://${authority}/`), undefined);
+      if (!url?.hostname || url.port || url.hostname === written) continue;
+      while (first < found.length && found[first][1] <= hostAt) first += 1;
+      if (!(found[first]?.[0] < pathAt) && !this.inHost(url.hostname)) continue;
+      // A nested address starts its own scan. Only map the part after the host back to the written path.
+      const path = text.slice(pathAt, addresses[i + 1]?.index).split(/[?#\s<>"']/u, 1)[0];
+      for (const host of new Set([url.hostname, written.replace(/:\d*$/, "")])) {
+        for (const [start, end] of this.matches(host + path)) {
+          if (start < host.length && (start === 0 || host[start - 1] === ".") && end > host.length + 1) {
+            spans.push([pathAt + 1, pathAt + end - host.length]);
+          }
+        }
+      }
+    }
+    return spans;
   }
 
   /**
@@ -123,7 +153,11 @@ export class KnownValues {
    */
   spans(text: string, automaton?: Automaton): Array<[number, number]> {
     if (this.values.size === 0 || text.length === 0) return [];
-    const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
+    const matches = (written: string): UrlRange[] => {
+      if (automaton) return spansOf(written, automaton);
+      const found = this.matches(written);
+      return [...found, ...this.hostPathSpans(written, found)];
+    };
     const found = matches(text);
     for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
       const view = View.of(text).decode(form);

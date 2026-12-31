@@ -12,7 +12,7 @@ import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as plugfnDrizzle from "./src/db/generated/plugfn-schema.js";
-import { createExamplePlug } from "./src/plugfn.js";
+import { plugApp } from "./src/plugfn.js";
 import "dotenv/config";
 
 const app = new Hono();
@@ -49,9 +49,25 @@ const authProvider = {
   requireAuth: async (_request: unknown) => "user_123",
 };
 
-const plug = createExamplePlug({
+const plug = plugApp.createServer({
   database: adapter,
   auth: authProvider,
+  baseUrl: "http://localhost:3000",
+  encryptionKey: process.env.ENCRYPTION_KEY!,
+  integrations: {
+    github: {
+      clientId: process.env.GITHUB_CLIENT_ID || "",
+      clientSecret: process.env.GITHUB_CLIENT_SECRET || "",
+    },
+    linear: {
+      clientId: process.env.LINEAR_CLIENT_ID || "",
+      clientSecret: process.env.LINEAR_CLIENT_SECRET || "",
+    },
+    gmail: {
+      clientId: process.env.GMAIL_CLIENT_ID || "",
+      clientSecret: process.env.GMAIL_CLIENT_SECRET || "",
+    },
+  },
 });
 
 plug.providers.register(githubProvider);

@@ -33,6 +33,38 @@ export function createUIFnNativeFormResetBinding(
   onReset: () => void,
 ): UIFnNativeFormResetBinding {
   scope.assertAlive('bind native form reset');
+  if (owner instanceof HTMLInputElement && owner.type === 'hidden') {
+    // The association can change without remounting the input. Check the native owner at dispatch.
+    const root = owner.getRootNode();
+    const timers = new Set<() => void>();
+    let destroyed = false;
+    const listener = (event: Event) => {
+      if (event.target !== owner.form) return;
+      const finish = () => {
+        if (!destroyed && !event.defaultPrevented) onReset();
+      };
+      queueMicrotask(() => {
+        if (destroyed) return;
+        if (event.eventPhase === Event.NONE) finish();
+        else {
+          // A native reset click can drain microtasks before later listeners cancel it.
+          const cancel = scope.setTimeout(() => {
+            timers.delete(cancel);
+            finish();
+          }, 0);
+          timers.add(cancel);
+        }
+      });
+    };
+    root.addEventListener('reset', listener, true);
+    const release = scope.track('listener', () => {
+      destroyed = true;
+      root.removeEventListener('reset', listener, true);
+      timers.forEach((cancel) => cancel());
+      timers.clear();
+    }, 'native-form-reset');
+    return { destroy: release };
+  }
   const form = owner instanceof HTMLFormElement ? owner : owner.closest('form');
   if (!form) return { destroy() {} };
   const listener = (event: Event) => {

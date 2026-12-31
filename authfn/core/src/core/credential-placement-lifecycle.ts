@@ -72,7 +72,7 @@ export interface AuthFnStoredCredentialState extends AuthFnStoredCredential {
 
 /** Pages through the bearer credentials a plugin stores, for `backfillAuthFnCredentialPlacements`. */
 export interface AuthFnCredentialPlacementSource {
-  scan(options: { now: Date; pageSize: number }): AsyncIterable<AuthFnStoredCredentialState>;
+  scan(options: { now: Date; pageSize: number; includeExpiredRotations?: boolean }): AsyncIterable<AuthFnStoredCredentialState>;
   /**
    * Deletes the stored row of an `orphaned` credential once its hash no
    * longer routes in the cell's configured index (retired there, or
@@ -193,21 +193,42 @@ export async function indexAuthFnCredentialPlacement(
   placement: AuthFnResolvedCredentialPlacement,
   credential: AuthFnStoredCredential
 ): Promise<void> {
-  if (credential.userId === null) return;
-  const { userId, credentialHash } = credential;
-  let identityKey: string | undefined;
-  const write = (async () => {
-    identityKey = await placement.identityKeyForUserId(userId);
-    await placement.index.put({ credentialHash, identityKey, expiresAt: placementExpiry(credential.expiresAt) });
-  })();
+  await indexAuthFnCredentialPlacements(placement, [credential]);
+}
+
+/**
+ * Indexes an issuance's credentials concurrently, each with its own deadline.
+ * If any fails, retire every attempted write once it settles. A rejected put
+ * may have reached the index. On success, the caller can use the returned
+ * cleanup if a later issuance step fails, even if the owner no longer exists.
+ */
+export async function indexAuthFnCredentialPlacements(
+  placement: AuthFnResolvedCredentialPlacement,
+  credentials: AuthFnStoredCredential[]
+): Promise<() => Promise<void>> {
+  const writes = credentials.flatMap(({ userId, credentialHash, expiresAt }) => {
+    if (userId === null) return [];
+    let identityKey: string | undefined;
+    const write = (async () => {
+      identityKey = await placement.identityKeyForUserId(userId);
+      await placement.index.put({ credentialHash, identityKey, expiresAt: placementExpiry(expiresAt) });
+    })();
+    const retire = async () => {
+      await write.catch(() => undefined);
+      if (identityKey !== undefined) await placement.index.retire({ credentialHash, identityKey });
+    };
+    return [{ write, retire }];
+  });
+  const retire = async () => {
+    await Promise.all(writes.map((entry) => entry.retire()));
+  };
   try {
-    // Bounded like a revocation, so a stalled index answers the retryable error instead of hanging the issuer.
-    await awaitAuthFnPlacementDeadline(write);
+    await Promise.all(writes.map(({ write }) => awaitAuthFnPlacementDeadline(write)));
   } catch (error) {
-    // The issuer returns nothing; a write that lands late is retired, so it routes a credential nobody holds briefly at most.
-    write.then(() => placement.index.retire({ credentialHash, identityKey: identityKey! })).catch(() => undefined);
+    void retire().catch(() => undefined);
     throw error;
   }
+  return retire;
 }
 
 /**
@@ -358,7 +379,8 @@ async function fenceAndRetire(
   index: AuthFnCredentialPlacementIndex,
   credential: AuthFnStoredCredential,
   identityKey: string,
-  clock: () => Date
+  clock: () => Date,
+  locateOnly = false
 ): Promise<'retired' | 'unchanged' | 'absent' | 'foreign'> {
   const { credentialHash } = credential;
   // Read at the write, not when the operation started: a fence written late still lasts its full TTL.
@@ -367,7 +389,10 @@ async function fenceAndRetire(
     clock().getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
   );
   try {
-    await index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry) });
+    const written = await index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry), ...(locateOnly && { locateOnly }) });
+    if (locateOnly && written.entry.retiredAt !== undefined) {
+      return written.status === 'inserted' ? 'retired' : 'unchanged';
+    }
   } catch (error) {
     // Already indexed (with its own expiry, retired, or to another identity)
     // or already expired: the retire below settles each of them.
@@ -382,7 +407,7 @@ async function fenceAndRetire(
     if ((await index.resolve(credentialHash))?.identityKey === identityKey) throw error;
     return 'foreign';
   }
-  if (status === 'absent' && !hasExpired(credential, clock)) {
+  if (status === 'absent' && (locateOnly || !hasExpired(credential, clock))) {
     throw new AuthFnPlacementDirectoryUnavailableError('Credential placement retirement was not confirmed');
   }
   return status;
@@ -464,7 +489,7 @@ export async function revokeAuthFnUserApiKeys(
 /** The hashes of a user's OAuth tokens an account claim or deletion read for retiring their entries. */
 export interface AuthFnUserOAuthTokenInventory {
   credentials: AuthFnStoredCredential[];
-  /** True when a grant or token read failed: the tokens it missed are left for a backfill. */
+  /** True when a grant or token read failed or timed out; missed tokens are left for a backfill. */
   incomplete: boolean;
 }
 
@@ -473,9 +498,8 @@ export interface AuthFnUserOAuthTokenInventory {
  * (`retireAuthFnUserCredentials`) once an account claim has revoked their
  * grants or an account deletion has removed the user. Empty when the cell
  * has not opted in or has no OAuth provider. Placement-only, so it never
- * throws: a failed read leaves what it missed for a backfill (which retires
- * the tokens of a revoked grant or a deleted owner) and marks the inventory
- * incomplete.
+ * throws. The reads share one placement deadline. A failed or timed-out read
+ * marks the inventory incomplete, and a backfill retires what it missed.
  */
 export async function readAuthFnUserOAuthTokenCredentials(
   config: AuthFnRuntimeConfig,
@@ -483,28 +507,39 @@ export async function readAuthFnUserOAuthTokenCredentials(
 ): Promise<AuthFnUserOAuthTokenInventory> {
   const inventory: AuthFnUserOAuthTokenInventory = { credentials: [], incomplete: false };
   if (!resolveAuthFnCredentialPlacement(config) || !hasPlugin(config, 'oauthProvider')) return inventory;
-  let grants: Array<{ id: string }>;
-  try {
-    grants = await config.database.findMany<{ id: string }>({
-      model: 'oauth_provider_grants',
-      where: [{ field: 'userId', operator: 'eq', value: userId }],
-      namespace: namespace(config)
-    });
-  } catch {
-    return { credentials: [], incomplete: true };
-  }
-  for (const grant of grants) {
-    try {
-      const tokens = await config.database.findMany<{ tokenHash: string; userId: string; expiresAt: Date }>({ // NOSONAR S9382: one grant at a time
+  const deadline = retirementDeadline();
+  const grants = await settleWithin(Promise.resolve().then(() => config.database.findMany<{ id: string }>({
+    model: 'oauth_provider_grants',
+    where: [{ field: 'userId', operator: 'eq', value: userId }],
+    namespace: namespace(config)
+  })), deadline - performance.now());
+  if (!grants || !Array.isArray(grants.value)) return { credentials: [], incomplete: true };
+  for (const grant of grants.value) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      inventory.incomplete = true;
+      break;
+    }
+    const tokens = await settleWithin( // NOSONAR S9382: one grant at a time
+      Promise.resolve().then(() => config.database.findMany<{ tokenHash: string; userId: string; expiresAt: Date }>({
         model: 'oauth_provider_tokens',
         where: [{ field: 'grantId', operator: 'eq', value: grant.id }],
         namespace: namespace(config)
-      });
-      inventory.credentials.push(...tokens.map((token) => ({
-        credentialHash: token.tokenHash,
-        userId: token.userId,
-        expiresAt: token.expiresAt
-      })));
+      })), remaining
+    );
+    if (!tokens) {
+      inventory.incomplete = true;
+      continue;
+    }
+    try {
+      for (const token of tokens.value) {
+        if (typeof token?.tokenHash !== 'string' || typeof token.userId !== 'string' ||
+            !(token.expiresAt instanceof Date) || !Number.isFinite(token.expiresAt.getTime())) {
+          inventory.incomplete = true;
+          continue;
+        }
+        inventory.credentials.push({ credentialHash: token.tokenHash, userId: token.userId, expiresAt: token.expiresAt });
+      }
     } catch {
       inventory.incomplete = true;
     }
@@ -576,6 +611,8 @@ export async function retireAuthFnUserCredentials(
     oauthTokens: AuthFnUserOAuthTokenInventory;
     /** The user's identity key, resolved before an account deletion removed the user. */
     identityKey?: string;
+    /** Shares retirement slots with the other passes of this account operation. */
+    operationState?: Map<symbol, unknown>;
   },
   now: Date
 ): Promise<AuthFnUserCredentialRetirement> {
@@ -595,7 +632,8 @@ export async function retireAuthFnUserCredentials(
   const settled = await retireWithinWait(
     placement,
     [...pending.map((key) => key.credential), ...oauthTokens],
-    now
+    now,
+    accountRemovalRetirements(removed.operationState)
   );
   // A key stored after the pass read the keys was neither revoked nor retired
   // by it; revoked before the deletes below, so a failing delete cannot skip it.
@@ -631,33 +669,95 @@ function revokeApiKeyRows(config: AuthFnRuntimeConfig, userId: string, now: Date
   });
 }
 
-/**
- * Retires the credentials' entries one at a time, each failure or stalled
- * attempt aside, until all are done or the wait elapses (the rest then
- * carries on in the background). Resolves the hashes that no longer route:
- * retired, or expired.
- */
+const ACCOUNT_REMOVAL_RETIREMENT_LIMIT = 4;
+const ACCOUNT_REMOVAL_RETIREMENTS = Symbol.for('authfn.accountDeletion.retirements');
+
+interface AccountRemovalRetirements {
+  inFlight: Map<string, Promise<void>>;
+  confirmed: Set<string>;
+}
+
+function accountRemovalRetirements(operationState?: Map<symbol, unknown>): AccountRemovalRetirements {
+  const existing = operationState?.get(ACCOUNT_REMOVAL_RETIREMENTS) as AccountRemovalRetirements | undefined;
+  if (existing) return existing;
+  const retirements: AccountRemovalRetirements = { inFlight: new Map(), confirmed: new Set() };
+  operationState?.set(ACCOUNT_REMOVAL_RETIREMENTS, retirements);
+  return retirements;
+}
+
+/** Retires up to four entries at a time, continuing after the caller's wait ends. */
 async function retireWithinWait(
   placement: AuthFnResolvedCredentialPlacement,
   credentials: AuthFnStoredCredential[],
-  now: Date
+  now: Date,
+  { inFlight, confirmed }: AccountRemovalRetirements,
+  identityKeys?: ReadonlyMap<string, string>
 ): Promise<Set<string>> {
   const settled = new Set<string>();
   const live: AuthFnStoredCredential[] = [];
   for (const credential of credentials) {
-    if (credential.expiresAt !== null && credential.expiresAt.getTime() <= now.getTime()) {
+    if (credential.userId === null || hasExpired(credential, () => now)) {
       settled.add(credential.credentialHash);
     } else {
       live.push(credential);
     }
   }
   if (live.length === 0) return settled;
-  const retireAll = retireAuthFnCredentialPlacementsInTurn(placement, live, now, (credential) => {
-    settled.add(credential.credentialHash);
-  });
-  await settleWithin(retireAll, AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
-  // A snapshot: retirements still running in the background do not count.
-  return new Set(settled);
+  const clock = clockFrom(now);
+  const retire = async (batch: AuthFnStoredCredential[], keyForHash: (hash: string) => string | undefined) => {
+    const attempts: Promise<void>[] = [];
+    for (const credential of batch) {
+      const hash = credential.credentialHash;
+      while (inFlight.size >= ACCOUNT_REMOVAL_RETIREMENT_LIMIT && !inFlight.has(hash) && !confirmed.has(hash)) {
+        await Promise.race(inFlight.values()); // NOSONAR S9382: wait for a slot shared with the other phase
+      }
+      if (confirmed.has(hash)) continue;
+      let attempt = inFlight.get(hash);
+      if (!attempt) {
+        const key = keyForHash(hash);
+        if (key === undefined) continue;
+        attempt = fenceAndRetire(placement.index, credential, key, clock)
+          .then(() => { confirmed.add(hash); }, () => undefined)
+          .finally(() => { inFlight.delete(hash); });
+        inFlight.set(hash, attempt);
+      }
+      attempts.push(attempt);
+    }
+    await Promise.all(attempts);
+  };
+  const retireWithResolvedKeys = async () => {
+    if (identityKeys) return retire(live, (hash) => identityKeys.get(hash));
+
+    const batches = new Map<string, AuthFnStoredCredential[]>();
+    const running: Promise<void>[] = [];
+    for (const credential of live) {
+      const { credentialHash, userId } = credential;
+      if (userId === null || confirmed.has(credentialHash)) continue;
+      const attempt = inFlight.get(credentialHash);
+      if (attempt) {
+        running.push(attempt);
+        continue;
+      }
+      const batch = batches.get(userId);
+      if (batch) batch.push(credential);
+      else batches.set(userId, [credential]);
+    }
+    // Resolving a user may hang. A batch joins the shared index queue only
+    // once it has an identity, so a later pass can use keys from index entries.
+    for (const [userId, batch] of batches) {
+      running.push(Promise.resolve().then(() => placement.identityKeyForUserId(userId)).then(
+        (key) => retire(batch, () => key),
+        () => undefined
+      ));
+    }
+    await Promise.all(running);
+  };
+  await settleWithin(retireWithResolvedKeys(), AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS);
+  // Snapshot the confirmations for this caller while the queue continues draining.
+  for (const { credentialHash } of live) {
+    if (confirmed.has(credentialHash)) settled.add(credentialHash);
+  }
+  return settled;
 }
 
 /**
@@ -667,7 +767,10 @@ async function retireWithinWait(
  */
 export const AUTHFN_DELETED_USER_IDENTITY_KEY = Symbol.for('authfn.accountDeletion.identityKey');
 
-/** Entry reads `retireAuthFnDeletedUserCredentials` keeps in flight at once when it must read identities. */
+/** Marks a token inventory timeout in the OAuth erasure hook's operation state. */
+export const AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT = Symbol.for('authfn.accountDeletion.oauthTokenInventoryTimedOut');
+
+/** Readers that schedule entry lookups when the user's identity cannot be resolved. */
 const DELETED_USER_ENTRY_READERS = 4;
 /** Longest one of those reads is awaited before its reader moves on. */
 const DELETED_USER_ENTRY_READ_MS = 250;
@@ -691,46 +794,58 @@ export async function retireAuthFnDeletedUserCredentials(
   userId: string,
   credentials: AuthFnStoredCredential[],
   now: Date,
-  identityKey?: string
+  identityKey?: string,
+  operationState?: Map<symbol, unknown>
 ): Promise<Set<string>> {
+  const retirements = accountRemovalRetirements(operationState);
   const keyed = (key: string): AuthFnResolvedCredentialPlacement =>
     ({ index: placement.index, identityKeyForUserId: () => key });
-  if (identityKey !== undefined) return retireWithinWait(keyed(identityKey), credentials, now);
+  if (identityKey !== undefined) return retireWithinWait(keyed(identityKey), credentials, now, retirements);
   const resolved = await settleWithin(
     Promise.resolve().then(() => placement.identityKeyForUserId(userId)),
     AUTHFN_PLACEMENT_RETIREMENT_ATTEMPT_MS
   );
-  if (resolved) return retireWithinWait(keyed(resolved.value), credentials, now);
+  if (resolved) return retireWithinWait(keyed(resolved.value), credentials, now, retirements);
   const settled = new Set<string>();
-  const byIdentity = new Map<string, AuthFnStoredCredential[]>();
+  const identityKeys = new Map<string, string>();
+  const routed: AuthFnStoredCredential[] = [];
   const unexpired = credentials.filter((credential) => {
-    if (!hasExpired(credential, () => now)) return true;
+    if (!retirements.confirmed.has(credential.credentialHash) && !hasExpired(credential, () => now)) return true;
     settled.add(credential.credentialHash);
     return false;
   });
-  // A few readers share the queue, each read bounded on its own, so stalled
-  // reads hold up little; what was read when the wait ends counts, the rest
-  // is kept. A random start lets a repeat reach rows a stall held back.
+  // Readers move on after 250 ms, even while the earlier read is pending.
+  // Any result that arrives within the full wait counts. A random start lets
+  // a repeat reach rows a stall held back.
   const start = Math.floor(Math.random() * unexpired.length);
   let next = 0;
   let open = true;
+  const reads: Promise<void>[] = [];
   const reader = async () => {
     while (open && next < unexpired.length) {
       const credential = unexpired[(start + next++) % unexpired.length];
-      const read = await settleWithin(placement.index.resolve(credential.credentialHash), DELETED_USER_ENTRY_READ_MS); // NOSONAR S9382: one read per reader at a time
-      if (!open || !read) continue;
-      const entry = read.value;
-      if (entry === null) settled.add(credential.credentialHash);
-      else byIdentity.set(entry.identityKey, [...(byIdentity.get(entry.identityKey) ?? []), credential]);
+      const { credentialHash } = credential;
+      const read = Promise.resolve().then(() => placement.index.resolve(credentialHash)).then((entry) => {
+        if (!open) return;
+        if (entry === null) settled.add(credentialHash);
+        else {
+          identityKeys.set(credentialHash, entry.identityKey);
+          routed.push(credential);
+        }
+      }, () => undefined);
+      reads.push(read);
+      await settleWithin(read, DELETED_USER_ENTRY_READ_MS); // NOSONAR S9382: stagger reads when one stalls
     }
   };
   await settleWithin(
-    Promise.all(Array.from({ length: Math.min(DELETED_USER_ENTRY_READERS, unexpired.length) }, reader)),
+    Promise.all(Array.from({ length: Math.min(DELETED_USER_ENTRY_READERS, unexpired.length) }, reader))
+      .then(() => Promise.all(reads)),
     AUTHFN_ACCOUNT_REMOVAL_RETIREMENT_WAIT_MS
   );
   open = false;
-  for (const [key, routed] of byIdentity) {
-    for (const hash of await retireWithinWait(keyed(key), routed, now)) settled.add(hash); // NOSONAR S9382: one identity at a time
+  for (const hash of await retireWithinWait(placement, routed, now, retirements, identityKeys)) settled.add(hash);
+  for (const { credentialHash } of unexpired) {
+    if (retirements.confirmed.has(credentialHash)) settled.add(credentialHash);
   }
   return settled;
 }
@@ -763,7 +878,8 @@ export function selectAuthFnCredentialPlacement(
  * its row is then deleted when its source keeps such rows (API keys an
  * account deletion could not retire), and only when the target is the
  * cell's configured index, as for the records `recordRetired` keeps.
- * Expired, unowned and uncommitted credentials are skipped. Repeating it is safe and
+ * Expired, unowned and uncommitted credentials are skipped, except that an
+ * expired rotation of an OAuth grant still in use is retained for `locate`. Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
  * The cell still verifies each credential on every request.
@@ -816,7 +932,7 @@ export async function backfillAuthFnCredentialPlacements(
     return identityKey;
   };
   for (const source of sources) {
-    for await (const credential of source.scan({ now: clock(), pageSize })) {
+    for await (const credential of source.scan({ now: clock(), pageSize, includeExpiredRotations: !!placement.index.locate })) {
       const outcome = await backfillOne(placement, credential, identityKeyFor, clock); // NOSONAR S9382: one credential at a time bounds index load
       if (outcome === 'skipped' || outcome === 'expired' || outcome === 'unresolved') {
         const key = `${outcome === 'skipped' ? credential.status : outcome}:${credential.kind}`;
@@ -884,7 +1000,8 @@ async function backfillOne(
   }
   // Classified when its page was read; it may have expired since. Checked
   // before the identity, which a deleted owner may no longer have.
-  if (hasExpired(credential, clock)) return 'expired';
+  const locateOnly = credential.status === 'rotated' && typeof placement.index.locate === 'function';
+  if (!locateOnly && hasExpired(credential, clock)) return 'expired';
   const { credentialHash } = credential;
   let identityKey: string;
   try {
@@ -903,7 +1020,7 @@ async function backfillOne(
     // is indexed, so a stale backfill or delayed write that read the
     // credential as live and lands later is refused instead of making it
     // routable again.
-    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock);
+    const outcome = await fenceAndRetire(placement.index, credential, identityKey, clock, locateOnly);
     if (outcome === 'retired') return 'retired';
     if (outcome === 'foreign') return 'conflicts';
     return outcome === 'absent' ? 'expired' : 'skipped';

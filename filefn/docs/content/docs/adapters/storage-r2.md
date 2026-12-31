@@ -47,4 +47,4 @@ Configure CORS on the R2 bucket from the dashboard or via the API:
 
 ## See also
 
-- [storage-s3](./storage-s3) — the underlying adapter.
+- [storage-s3](https://filefn.com/docs/adapters/storage-s3) — the underlying adapter.

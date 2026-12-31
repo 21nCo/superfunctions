@@ -3,7 +3,7 @@ import { AuthFnValidationError } from 'authfn/core/errors';
 import { assertValidCsrf, getCookieSessionState, requireCookieSession } from 'authfn/core/sessions';
 import { createAuthFnRouteMeta, readOptionalJson } from 'authfn/http/router';
 import { jsonSuccess } from 'authfn/http/envelopes';
-import { OAuthError, oauthErrorResponse, readSingleParams } from '../http.js';
+import { handleOAuth, OAuthError, oauthErrorResponse, readSingleParams } from '../http.js';
 import { isS256Challenge } from '../pkce.js';
 import {
   matchesRedirectUri,
@@ -230,7 +230,7 @@ async function issueCode(
 }
 
 export function createAuthorizeRoutes(runtime: OAuthProviderRuntime): Route[] {
-  return [
+  const routes: Route[] = [
     {
       method: 'GET',
       path: OAUTH_AUTHORIZE_PATH,
@@ -344,4 +344,9 @@ export function createAuthorizeRoutes(runtime: OAuthProviderRuntime): Route[] {
       }
     }
   ];
+  // A failing credential index is answered as a retryable `temporarily_unavailable`, without a code.
+  return routes.map((route) => ({
+    ...route,
+    handler: (request, context) => handleOAuth(async () => route.handler(request, context))
+  }));
 }

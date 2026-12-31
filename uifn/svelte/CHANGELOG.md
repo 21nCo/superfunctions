@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.0.54
+
+- Update the exact Core, DOM, and adapter-kit dependencies.
+
+## 0.0.53
+
+- Preserve what the user typed or cleared in an Input or Textarea when the app replaces its element and later changes the reset default.
+
+## 0.0.52
+
+- Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.
+- Menu, Popover, Tooltip, Select and the other popups without a Portal part now mount in the `container` given to their Positioner or Content, instead of ignoring it. Generated ARIA references to such a popup are kept while its container is not attached yet.
+- A Root's `environment` can set a default container for its portaled parts through the `portalContainer` capability.
+- In an app that already sets a shadow root as the container, popups now open there, and styled ones need the UIfn stylesheet (`@uifn/components/styles.css`) inside it. In development, the environment's `warn` reports a shadow root that lacks it as `UIFN_PORTAL_STYLESHEET_MISSING`.
+- `Textarea.Root` supports `bind:value`, also for text typed before the scripts load. Typing in the middle keeps the caret and undo.
+- Input and Textarea: text typed while the app gives no value stays when another prop changes, when the props come as one rebuilt object, and when the app swaps the element it draws. A value the app takes away empties the field, also when it started as `undefined`.
+- Input and Textarea: a form reset puts typed text back to the `defaultValue`, also when the app took the text with `bind:value` or `oninput` from an unset value. This lifts the known limit of 0.0.41. Text the app gave shows again on the next update; clear it in the form's `onreset`.
+- Input and Textarea: what the app stores or clears in the form's `onreset` is shown, on a real click as well as after `form.reset()`.
+- Input and Textarea call an input handler given as `on:input` or in an `on` object too. A Textarea did before; an Input dropped it.
+- Changed: an Input without a `value` now also tells the app once of text typed before the scripts loaded.
+- Dates and numbers typed in an Input with a `defaultValue` and no value are not rewritten while they are typed.
+- `Menu.Item`, `ContextMenu.Item` and `Menubar.Item` accept `onSelect`. It receives the menu's select event once each time the item is chosen by click, Enter or Space, before the root's `onItemSelect`; `event.preventDefault()` keeps the menu open. It used to listen for the DOM `select` event, which reports selected text; `onselect` still does.
+- `closeOnSelect` is a declared input of the Menu, ContextMenu and Menubar roots.
+- `Switch.Root` accepts `readOnly`: the switch shows its value and ignores changes by the user.
+- Button, Input, Textarea, Badge, Label and the other static parts no longer bundle the focus and pop-up code.
+- Parts without a modal no longer bundle the modal manager.
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.51
+
+- The scroll area's scrollbars appear when its content overflows and follow scrolling. Drag a thumb to scroll. Styled replacement bars also scroll when you press the track or wheel over them. `@uifn/svelte/dom-bindings` exports the new `scrollViewportDomBinding`.
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.50
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.

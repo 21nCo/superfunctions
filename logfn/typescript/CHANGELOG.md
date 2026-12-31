@@ -9,6 +9,14 @@
 - `permanentRejections` lists the statuses (400, 413 or 422) by which your collector says that it will never accept an event. In this mode an event refused alone with such a status is dropped; without the option it stays stored.
 - `logger.addSink(sink)` attaches a sink to a running logger and its family and returns a function that detaches it; with any sink, only events logged before the last `flush()` starts are sure to be delivered.
 
+### Fixed
+
+- In browsers, all open `keepalive` requests of `sinkHttp` on a page share one limit of 60,000 bytes; a body that does not fit is sent without `keepalive`.
+- When a browser page is hidden or about to unload, `sinkHttp` hands the events of its memory queue to the browser as `keepalive` requests, as far as they fit in that limit. What does not fit, is not confirmed or fails stays queued instead of being dropped, and goes out when the page is visible again or stays open; `attachFlushHooks` starts no other request for this queue, and on a hidden page neither does `flush()`: it resolves with the rest still queued, and only `close()` still sends or drops everything. Events can still be lost when the page closes, and one can arrive twice.
+- For this, `sinkHttp` adds browser listeners of its own again, for `visibilitychange` and `beforeunload`; 0.2.0 had none. It removes them on `close()`, so close a sink you no longer use. With `offlineBuffer: "indexeddb"` it adds none: stored events stay stored and go out later.
+- Browser flushes wait for open requests containing their events, including when a sink wrapper awaits before forwarding a `beforeunload` flush. Hiding the page stops retry backoff and returns unconfirmed events to the memory queue once their requests settle.
+- `attachFlushHooks` prints a fixed message when a flush fails on a visibility change, without the error.
+
 ## 0.2.0
 
 `@logfn/core` 0.2.0, compared with 0.1.1.

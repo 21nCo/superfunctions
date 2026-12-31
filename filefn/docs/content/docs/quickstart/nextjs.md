@@ -38,7 +38,7 @@ export const fileFn = createFileFn({
 });
 ```
 
-`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](../core-concepts/security)).
+`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](https://filefn.com/docs/core-concepts/security)).
 
 ## Catch-all route
 
@@ -82,5 +82,5 @@ export const runtime = "nodejs"; // or "edge"
 
 ## Next steps
 
-- [Frameworks › Next.js](../frameworks/nextjs) — reading session cookies in `auth.resolveSession`, streaming downloads, and Vercel-friendly storage.
-- [Adapters › Storage › R2](../adapters/storage-r2) — running filefn on Cloudflare-backed Next.js / Vercel.
+- [Frameworks › Next.js](https://filefn.com/docs/frameworks/nextjs) — reading session cookies in `auth.resolveSession`, streaming downloads, and Vercel-friendly storage.
+- [Adapters › Storage › R2](https://filefn.com/docs/adapters/storage-r2) — running filefn on Cloudflare-backed Next.js / Vercel.

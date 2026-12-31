@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.54
+
+- Update the exact registry dependency to 0.0.53.
+
+## 0.0.53
+
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.52
+
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
 ## 0.0.50
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
