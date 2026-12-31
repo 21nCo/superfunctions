@@ -315,14 +315,15 @@ it('searches each PostgreSQL value that a read returns as a string', async () =>
   }
 }, 30_000);
 
-it('compiles to LIKE BINARY and LIKE with a literal backslash on MySQL', async () => {
+it('compares exact characters with a literal backslash on MySQL', async () => {
   const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
   const notes = mysqlTable(model, { title: varchar('title', { length: 255 }) });
   const adapter = drizzleAdapter({ db: drizzleMysql(query, { schema: { notes } }), dialect: 'mysql' });
   for (const operator of operators) await adapter.findMany({ model, where: [match(operator, 'a\\!_%')] });
 
-  const like = "`notes`.`title` LIKE BINARY ? ESCAPE '!'";
-  const ilike = "`notes`.`title` LIKE ? ESCAPE '!'";
+  const [column, bound] = ['`notes`.`title`', '?'].map((value) => `CONVERT(${value} USING utf8mb4) COLLATE utf8mb4_bin`);
+  const like = `${column} LIKE ${bound} ESCAPE '!'`;
+  const ilike = `lower(${column}) LIKE lower(${bound}) ESCAPE '!'`;
   expect(query.mock.calls.map(([sql, params]) => [sql, params])).toEqual(
     [like, ilike, `NOT (${like})`, `NOT (${ilike})`].map((condition) => [
       `select \`title\` from \`notes\` where (charset(\`notes\`.\`title\`) <> 'binary' AND ${condition})`, ['a\\!!_%'],
