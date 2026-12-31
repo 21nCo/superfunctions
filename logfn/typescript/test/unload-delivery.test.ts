@@ -610,25 +610,114 @@ describe("memory queue of a hidden or closing page", () => {
     expect(await done).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
   });
 
-  it("starts no ordinary request when a sink wrapper forwards the hook's flush after an await", async () => {
-    const first = openFetch();
-    const second = openFetch();
-    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
-    const sink = http(second.fetch);
+  function wrappedHook(sink: ReturnType<typeof http>, delayMs?: number) {
     const flushed = vi.fn();
     const wrapper = Object.assign((batch: LogEvent[]) => sink(batch), {
       async flush() {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (delayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, delayMs));
         await sink.flush();
         flushed();
       },
     });
     lib.attachFlushHooks(lib.createLogger({ name: "test", sinks: [wrapper] }));
+    return { wrapper, flushed };
+  }
+
+  it("starts no ordinary request when a sink wrapper forwards the hook's flush after an await", async () => {
+    const first = openFetch();
+    const second = openFetch();
+    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
+    const sink = http(second.fetch);
+    const { wrapper, flushed } = wrappedHook(sink, 10);
     wrapper([eventOf("b", 30_000)]);
     hide();
     await vi.advanceTimersByTimeAsync(10 * INTERVAL_MS);
     expect(flushed).toHaveBeenCalledTimes(1);
     await expectSentOnceVisible(second, sink);
+  });
+
+  it("leaves a wrapped sink's oversize-for-keepalive event queued when visible beforeunload is canceled", async () => {
+    const first = openFetch();
+    const second = openFetch();
+    http(first.fetch, { batch: 1 })([eventOf("a", 40_000)]);
+    const sink = http(second.fetch);
+    const { wrapper, flushed } = wrappedHook(sink, 10);
+    wrapper([eventOf("b", 30_000)]);
+    unload();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(second.requests).toEqual([]);
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(sink.stats()).toMatchObject({ queued: 1, sent: 0, dropped: 0 });
+
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS - 10);
+    expect(second.seen()).toEqual([["b", false]]);
+    second.replies[0].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+  });
+
+  it("waits for an open keepalive request when beforeunload flushes a sink on a hidden page", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch);
+    hide();
+    const { wrapper, flushed } = wrappedHook(sink);
+    wrapper([event("a")]);
+    unload();
+    await settle();
+    expect(seen()).toEqual([["a", true]]);
+    expect(flushed).not.toHaveBeenCalled();
+    replies[0].resolve(ok);
+    await settle();
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+  });
+
+  it.each([false, true])("requeues a retry on hide without waiting for backoff (already waiting: %s)", async (alreadyWaiting) => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch, { batch: 1, retry: { attempts: 3, backoffMs: 5_000 } });
+    // A large batch cannot be handed over while the retry sleeps.
+    sink([eventOf("a", LIMIT + 1)]);
+    if (alreadyWaiting) {
+      replies[0].resolve(unavailable);
+      await settle();
+    }
+    hide();
+    const flushed = vi.fn();
+    void sink.flush().then(flushed);
+    if (!alreadyWaiting) replies[0].resolve(unavailable);
+    await settle();
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(seen()).toEqual([["a", false]]);
+    expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0, failedBatches: 0 });
+
+    show();
+    replies[1].resolve(ok);
+    await settle();
+    expect(seen()).toEqual([["a", false], ["a", false]]);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+  });
+
+  it("keeps the flush cutoff when a handover removes a batch from a running drain", async () => {
+    const { fetch, replies, seen } = openFetch();
+    const sink = http(fetch, { batch: 1 });
+    sink([event("a"), event("b")]);
+    const flushed = vi.fn();
+    void sink.flush().then(flushed);
+    hide();
+    expect(seen()).toEqual([["a", true], ["b", true]]);
+    replies[1].resolve(ok);
+    await settle();
+    show();
+    sink([event("c")]);
+    expect(flushed).not.toHaveBeenCalled();
+    replies[0].resolve(ok);
+    await settle();
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(seen()).toEqual([["a", true], ["b", true], ["c", true]]);
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 1, sent: 2, dropped: 0 });
+    replies[2].resolve(ok);
+    await settle();
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 3, dropped: 0 });
   });
 
   it.each([
