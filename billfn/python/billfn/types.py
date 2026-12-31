@@ -143,6 +143,7 @@ class BillFnBillingAccount(BillFnModel):
     owner_id: str = Field(alias="ownerId")
     currency: Optional[str] = None
     region: Optional[str] = None
+    checkout_reservation: Optional[str] = Field(default=None, alias="checkoutReservation")
     metadata: Optional[Dict[str, Any]] = None
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
@@ -159,6 +160,7 @@ class BillFnCheckoutSession(BillFnModel):
     provider_charge_id: Optional[str] = Field(default=None, alias="providerChargeId")
     status: str
     checkout_url: Optional[str] = Field(default=None, alias="checkoutUrl")
+    expires_at: Optional[str] = Field(default=None, alias="expiresAt")
     client_action: Optional[BillFnClientAction] = Field(default=None, alias="clientAction")
     metadata: Optional[Dict[str, Any]] = None
     created_at: str = Field(alias="createdAt")
