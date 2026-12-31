@@ -582,8 +582,8 @@ export interface BillFnVerifiedBillingState {
    * Set `true` only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
    * proof BillFn dates a purchase from (`purchasedAt`): no status counts as one, `active` included.
    *
-   * For a subscription, also say openly that nothing is paid yet, because BillFn dates one that it first stored unpaid
-   * only from a payment that follows such a state:
+   * For a subscription, `true` must prove its first positive payment. Also say openly when nothing is paid yet,
+   * because BillFn dates one that it first stored unpaid only from a payment that follows such a state:
    * - `false`: no payment of this subscription is confirmed so far. A charge the state names may still go through, and
    *   then only that charge gives the time.
    * - `'nothing_charged'`: as `false`, and the charge the state names has ended without taking money (a payment of zero,
@@ -593,6 +593,8 @@ export interface BillFnVerifiedBillingState {
    * without a paid time.
    */
   paymentConfirmed?: boolean | 'nothing_charged';
+  /** The provider checkout named by subscription payment evidence, when the adapter cannot match it to the local checkout. */
+  paymentProviderCheckoutId?: string;
   /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.

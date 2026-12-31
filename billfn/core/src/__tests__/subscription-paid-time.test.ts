@@ -280,6 +280,40 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBe(nov4);
   });
 
+  it('keeps the current unpaid charge when a zero payment from the trial arrives late', async () => {
+    const { start, event, row, paidTime } = setup();
+    const subscription = await start();
+    await event(subscription, nov3, { ...unpaid, providerChargeId: 'charge-first' });
+    await event(subscription, nov4, { ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' }, { occurredAt: nov2 });
+    expect((await row(subscription.id)).providerChargeId).toBe('charge-first');
+    await event(subscription, dec1, paid('charge-first'));
+    expect(await paidTime(subscription.id)).toBe(dec1);
+  });
+
+  it('does not date a charge from another provider checkout', async () => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start({ ...unpaid, providerChargeId: 'charge-first' });
+    const proof = paid('charge-first');
+    await event(subscription, nov2, { ...proof, paymentProviderCheckoutId: 'checkout-other' });
+    expect(await paidTime(subscription.id)).toBeUndefined();
+    await event(subscription, nov3, { ...proof, paymentProviderCheckoutId: subscription.providerCheckoutId });
+    expect(await paidTime(subscription.id)).toBe(nov3);
+  });
+
+  it('recovers the charge binding after a previous writer keeps only the paid timestamp', async () => {
+    const { start, event, row, olderCoreStores, paidTime, refundTime } = setup();
+    const subscription = await start(paid('charge-first'));
+    const { id } = subscription;
+    const { metadata } = await row(id);
+    await olderCoreStores(id, {
+      metadata: { ...metadata, [PURCHASED_AT_METADATA_KEY]: { subscriptionId: id, purchasedAt: nov1 } }
+    });
+    expect(await paidTime(id)).toBe(nov1);
+    expect(await refundTime('charge-first')).toBe(nov1);
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await refundTime('charge-renewal')).toBeUndefined();
+  });
+
   it('stays unknown when an overtaken event names a charge without saying whether it was paid', async () => {
     const { start, event, paidTime } = setup();
     const subscription = await start({ ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });

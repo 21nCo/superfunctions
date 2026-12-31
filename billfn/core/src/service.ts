@@ -4369,7 +4369,7 @@ async function describeSubscriptionPrice(deps: ServiceDeps, subscription: BillFn
   // The time belongs to the purchase it was stored for: a subscription through its renewals, a one-time purchase only
   // with its own charge. A row that changed between the two kinds, or took another one-time charge, holds another purchase.
   const ofThisPurchase = mark?.priceKind === described.priceKind && (
-    mark?.priceKind === 'subscription' || !mark?.providerChargeId || mark.providerChargeId === subscription.providerChargeId
+    mark?.priceKind === 'subscription' || mark?.legacy || mark?.providerChargeId === subscription.providerChargeId
   );
   return { ...described, ...(ofThisPurchase && mark?.purchasedAt ? { purchasedAt: mark.purchasedAt } : {}) };
 }
@@ -5122,12 +5122,12 @@ async function applyVerificationState(
     const facts = await unlessStateMustLand(input, async () => {
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
       const previousMark = keepsPurchaseTime ? undefined : await readPurchaseMark(deps, baseSubscription);
-      const mark = keepsPurchaseTime
+      let mark = keepsPurchaseTime
         ? undefined
         : purchaseMarkForWrite(deps, input, priceKind, status, baseSubscription, previousMark, writeTime);
       const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
       if (mark && !samePurchaseMark(mark, previousMark)) {
-        await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, purchaseMarkFacts(mark), writeTime);
+        mark = await attestPurchaseMark(deps, row, mark, writeTime);
       }
       if (chargePrice?.priceId && chargePrice !== storedChargePrice) {
         await attestSubscriptionFact(deps, row, CHARGE_PRICE_ATTESTATION, chargePriceFacts(chargePrice), writeTime);
@@ -5398,7 +5398,10 @@ type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' |
  * returned, does not wait for events that cannot be read or written: the result is then undefined and the caller
  * keeps the facts already stored.
  */
-async function unlessStateMustLand<T>({ state, committedAt }: ApplyVerificationStateInput | RetiredPriceStateInput, work: () => Promise<T>): Promise<T | undefined> {
+async function unlessStateMustLand<T>(
+  { state, committedAt }: Pick<ApplyVerificationStateInput, 'state' | 'committedAt'>,
+  work: () => Promise<T>
+): Promise<T | undefined> {
   try {
     return await work();
   } catch (error) {
@@ -5417,19 +5420,30 @@ function subscriptionFactId(subscription: SubscriptionIdentity, facts: unknown[]
 // Versions that did not reserve the metadata keys could store an identical object from a provider.
 // Attest each fact by primary key before publishing it in the ordered subscription write.
 // An attestation from a losing write is inert: readers only look up the facts on the persisted row.
-async function attestSubscriptionFact(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[], now: Date) {
+async function attestSubscriptionFact(
+  deps: ServiceDeps,
+  subscription: SubscriptionIdentity,
+  type: string,
+  facts: unknown[],
+  now: Date,
+  payload: BillFnBillingEvent['payload'] = { subscriptionId: subscription.id }
+) {
   await recordBillingEvent(deps, {
     id: subscriptionFactId(subscription, [type, ...facts]),
     billingAccountId: subscription.billingAccountId,
     type,
-    payload: { subscriptionId: subscription.id },
+    payload,
     createdAt: toIsoString(now)
   });
 }
 
-async function isSubscriptionFactAttested(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[]) {
+async function readSubscriptionFact(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[]) {
   const attestation = await findBillingEvent(deps.db, deps.namespace, subscriptionFactId(subscription, [type, ...facts]));
-  return attestation?.type === type && attestation.billingAccountId === subscription.billingAccountId;
+  return attestation?.type === type && attestation.billingAccountId === subscription.billingAccountId ? attestation : undefined;
+}
+
+async function isSubscriptionFactAttested(deps: ServiceDeps, subscription: SubscriptionIdentity, type: string, facts: unknown[]) {
+  return Boolean(await readSubscriptionFact(deps, subscription, type, facts));
 }
 
 /**
@@ -5444,6 +5458,8 @@ type PurchaseMark = {
   chargeOpen?: boolean;
   /** With null: the row was waiting for its payment (`awaitsPayment`). */
   waiting?: boolean;
+  /** BILL-109 paid timestamps predate the charge binding. */
+  legacy?: true;
 };
 
 /** Whether the row holds a time of its own, proven or not. */
@@ -5460,6 +5476,24 @@ function samePurchaseMark(left: PurchaseMark | undefined, right: PurchaseMark | 
   return left === right || Boolean(left && right && JSON.stringify(purchaseMarkFacts(left)) === JSON.stringify(purchaseMarkFacts(right)));
 }
 
+/** A previous core preserves the timestamp by its original attestation and writes back only the timestamp. */
+async function attestPurchaseMark(deps: ServiceDeps, row: SubscriptionIdentity, mark: PurchaseMark, now: Date) {
+  const { purchasedAt, priceKind, providerChargeId } = mark;
+  if (purchasedAt === null) {
+    await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, purchaseMarkFacts(mark), now);
+    return mark;
+  }
+  const facts = [purchasedAt];
+  await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, facts, now, {
+    subscriptionId: row.id, priceKind, ...(providerChargeId ? { providerChargeId } : {})
+  });
+  const attestation = await readSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, facts);
+  // Only publish a timestamp if the attestation belongs to this charge, including when writes use the same clock tick.
+  return attestation?.payload?.priceKind === priceKind && attestation.payload.providerChargeId === providerChargeId
+    ? mark
+    : undefined;
+}
+
 /** The stored mark; undefined when there is none, and when the row moved on without this version. */
 async function readPurchaseMark(deps: ServiceDeps, subscription: BillFnSubscription | null): Promise<PurchaseMark | undefined> {
   if (!subscription) return undefined;
@@ -5471,10 +5505,22 @@ async function readPurchaseMark(deps: ServiceDeps, subscription: BillFnSubscript
     // An older process moves the row on and leaves the mark: the payment it handled then has an unknown time.
     if (mark.waiting && !awaitsPayment(subscription.status)) return undefined;
     if (mark.priceKind === 'subscription' && (mark.providerChargeId ?? null) !== (subscription.providerChargeId ?? null)) return undefined;
-  } else if (typeof mark.purchasedAt !== 'string') {
-    return undefined;
+    if (await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, purchaseMarkFacts(mark))) return mark;
+    // BILL-109 used a timestamp-only attestation for a pending one-time purchase.
+    if (tracking.priceKind !== undefined || !awaitsPayment(subscription.status) || knownPriceKind(deps, subscription) !== 'one_time') {
+      return undefined;
+    }
+    return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, [null])
+      ? { purchasedAt: null, priceKind: 'one_time', waiting: true }
+      : undefined;
   }
-  return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, purchaseMarkFacts(mark)) ? mark : undefined;
+  if (typeof mark.purchasedAt !== 'string') return undefined;
+  const attestation = await readSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt]);
+  if (!attestation) return undefined;
+  const priceKind = attestation.payload?.priceKind === 'subscription' ? 'subscription' : 'one_time';
+  const providerChargeId = readString(attestation.payload ?? {}, 'providerChargeId');
+  const legacy = attestation.payload?.priceKind === undefined;
+  return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId, ...(legacy ? { legacy: true } : {}) };
 }
 
 function awaitsPayment(status: SubscriptionStatus) {
@@ -5541,11 +5587,14 @@ async function chargePriceForWrite(
     : { providerChargeId, reported: { planKey: next.planKey, priceId: next.priceId } };
 }
 
+function paymentMatchesBillingAccount(billingAccountId: string, { billfnBillingAccountId, raw }: VerifiedBillingState) {
+  const named = [billfnBillingAccountId, readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY)];
+  return named.every((account) => !account || account === billingAccountId);
+}
+
 /** Only the adapter's proof counts as a payment, no status does. One that names another billing account proves nothing. */
 function provesPayment(billingAccountId: string, state: VerifiedBillingState) {
-  const { paymentConfirmed, billfnBillingAccountId, raw } = state;
-  const named = [billfnBillingAccountId, readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY)];
-  return paymentConfirmed === true && named.every((account) => !account || account === billingAccountId);
+  return state.paymentConfirmed === true && paymentMatchesBillingAccount(billingAccountId, state);
 }
 
 /**
@@ -5568,7 +5617,12 @@ function purchaseMarkForWrite(
   if (!priceKind || previousKind !== priceKind) return undefined;
   // A row without the mark is history this version did not store, as is all of a purchase an import brings in.
   if (subscription ? !mark : input.importReference) return undefined;
-  if (priceKind === 'subscription') return subscriptionPurchaseMark(input.billingAccount.id, input.state, status, subscription, mark, now);
+  if (priceKind === 'subscription') {
+    const checkoutId = subscription?.providerCheckoutId ?? (input.price ? input.checkoutSession?.providerCheckoutId : undefined);
+    const next = subscriptionPurchaseMark(input.billingAccount.id, checkoutId, input.state, status, subscription, mark, now);
+    // A catalog-free write retains the row's charge, so it also retains an unpaid mark for that charge.
+    return !input.price && next?.purchasedAt === null && next.providerChargeId !== subscription?.providerChargeId ? mark : next;
+  }
   if (awaitsPayment(status)) return { purchasedAt: null, priceKind, waiting: true };
   const { providerChargeId } = input.state;
   const chargeMatches = !subscription || (Boolean(providerChargeId) && (subscription.providerChargeId ?? providerChargeId) === providerChargeId);
@@ -5584,13 +5638,14 @@ function purchaseMarkForWrite(
  */
 function subscriptionPurchaseMark(
   billingAccountId: string,
+  checkoutId: string | undefined,
   state: VerifiedBillingState,
   status: SubscriptionStatus,
   subscription: BillFnSubscription | null,
   mark: PurchaseMark | undefined,
   now: Date
 ): PurchaseMark | undefined {
-  const { paymentConfirmed, providerSubscriptionId, providerChargeId } = state;
+  const { paymentConfirmed, paymentProviderCheckoutId, providerSubscriptionId, providerChargeId } = state;
   const waiting = awaitsPayment(status);
   if (providerSubscriptionId && subscription?.providerSubscriptionId && providerSubscriptionId !== subscription.providerSubscriptionId) {
     return undefined;
@@ -5598,14 +5653,17 @@ function subscriptionPurchaseMark(
   // A state that names no charge says nothing new about the payment of a subscription already marked.
   if (mark && !providerChargeId) return { ...mark, waiting };
   const sameCharge = mark !== undefined && mark.providerChargeId === providerChargeId;
+  if ((paymentProviderCheckoutId && paymentProviderCheckoutId !== checkoutId) || !paymentMatchesBillingAccount(billingAccountId, state)) {
+    return sameCharge ? mark : undefined;
+  }
   // The marked charge may have been paid unseen, so another charge can be a renewal.
   if (mark?.chargeOpen && !sameCharge) return undefined;
   const unpaidState = awaitsPayment(state.subscriptionStatus) || state.subscriptionStatus === 'trialing';
   if (paymentConfirmed === true && !unpaidState) {
-    if (providerSubscriptionId && provesPayment(billingAccountId, state)) {
+    if (providerSubscriptionId && providerChargeId) {
       return { purchasedAt: toIsoString(now), priceKind: 'subscription', providerChargeId };
     }
-  } else if (paymentConfirmed !== undefined) {
+  } else if (paymentConfirmed === false || paymentConfirmed === 'nothing_charged') {
     // A charge that ended without money stays so when a later read only knows that nothing is paid yet.
     const chargeOpen = Boolean(providerChargeId) && paymentConfirmed !== 'nothing_charged' && (!sameCharge || mark?.chargeOpen === true);
     return { purchasedAt: null, priceKind: 'subscription', providerChargeId, chargeOpen, waiting };
@@ -5632,9 +5690,17 @@ async function metadataWithLatePurchaseMark(
   const previous = await readPurchaseMark(deps, current);
   const names = (field: 'providerSubscriptionId' | 'providerChargeId') => Boolean(state[field]) && state[field] === linked[field];
   if (!previous || !(names('providerSubscriptionId') || names('providerChargeId'))) return undefined;
-  const mark = subscriptionPurchaseMark(current.billingAccountId, state, current.status, current, previous, now);
+  if (state.providerChargeId !== linked.providerChargeId && (
+    state.paymentConfirmed === 'nothing_charged' ||
+    (state.paymentConfirmed === true && (
+      !state.providerSubscriptionId || !paymentMatchesBillingAccount(current.billingAccountId, state) ||
+      (state.paymentProviderCheckoutId && state.paymentProviderCheckoutId !== linked.providerCheckoutId)
+    ))
+  )) return undefined;
+  let mark = subscriptionPurchaseMark(current.billingAccountId, linked.providerCheckoutId, state, current.status, current, previous, now);
+  if (mark?.purchasedAt === null && mark.providerChargeId !== linked.providerChargeId) return undefined;
   if (samePurchaseMark(mark, previous)) return undefined;
-  if (mark) await attestSubscriptionFact(deps, current, PURCHASE_TIME_ATTESTATION, purchaseMarkFacts(mark), now);
+  if (mark) mark = await attestPurchaseMark(deps, current, mark, now);
   return { ...current.metadata, [PURCHASED_AT_METADATA_KEY]: mark && { subscriptionId: current.id, ...mark } };
 }
 
@@ -5748,7 +5814,9 @@ async function linkSkippedEventReferences(
     const data = await linkableMissingReferences(deps, current, references);
     const addsReferences = Object.keys(data).length > 0;
     const now = deps.now();
-    const markedMetadata = await metadataWithLatePurchaseMark(deps, current, { ...current, ...data }, state, now);
+    const markedMetadata = await unlessStateMustLand({ state }, () =>
+      metadataWithLatePurchaseMark(deps, current, { ...current, ...data }, state, now)
+    );
     if (!addsReferences && !markedMetadata) {
       return current;
     }
