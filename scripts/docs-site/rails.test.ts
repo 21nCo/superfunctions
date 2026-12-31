@@ -293,9 +293,15 @@ describe("Rails sites and the deploy config", () => {
     for (const [id, product] of Object.entries(docsProducts as Record<string, { docsDir: string; hosts: { live?: string } }>)) {
       const file = `${repoRoot}/${product.docsDir}/src/lib/rails-site.ts`;
       if (!existsSync(file)) continue;
-      // Only the shared docs site has no live host yet.
-      if (!product.hosts.live) { expect(id).toBe("superfunctions"); continue; }
-      const origin = /liveOrigin:\s*"([^"]+)"/.exec(readFileSync(file, "utf8"))?.[1];
+      const source = readFileSync(file, "utf8");
+      if (id === "superfunctions") {
+        expect(product.hosts.live).toBe("superfunctions.com");
+        expect(source).toMatch(/liveOrigin:\s*publicOrigin/);
+        expect(readFileSync(`${repoRoot}/docs/vite.config.ts`, "utf8")).toContain("process.env.CLOUDFLARE_DOCS_PUBLIC_ORIGIN");
+        checked.push(id);
+        continue;
+      }
+      const origin = /liveOrigin:\s*"([^"]+)"/.exec(source)?.[1];
       expect(origin, id).toBe(`https://${product.hosts.live}`);
       checked.push(id);
     }

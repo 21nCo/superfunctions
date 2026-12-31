@@ -27,6 +27,7 @@ jobs:
           - datafn-postgres
           - db-postgres
           - devfn-readiness-repeat
+          - docs-package-coverage
           - filefn-processing-container
           - iconfn-node20
           - mailfn-release
