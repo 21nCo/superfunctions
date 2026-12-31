@@ -1,4 +1,3 @@
-import { SecFnConfigError } from "@secfn/core";
 import { createServer, type SecFnServer } from "./app.js";
 import type { SecFnRequestContext, SecFnServerConfig, SecFnServerOptions } from "./types.js";
 
@@ -38,11 +37,7 @@ export function createSecFnServer<TContext extends SecFnRequestContext = SecFnRe
     | (SecFnServerConfig<TContext> & Partial<Pick<SecFnServerOptions<TContext>, "database">>)
     | (SecFnServerOptions<TContext> & Partial<Pick<SecFnServerConfig<TContext>, "db">>),
 ): SecFnServer<TContext> {
-  const { database, db } = config;
-  if (database !== undefined && db !== undefined && database !== db) {
-    throw new SecFnConfigError("SecFn server options database and db must refer to the same adapter");
-  }
-  return createServer(config, database ?? db);
+  return createServer(config, true);
 }
 
 export { getSecFnSchema, getSchema } from "@secfn/core";

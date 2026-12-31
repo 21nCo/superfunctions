@@ -39,7 +39,7 @@ export interface SecFnServer<TContext extends SecFnRequestContext = SecFnRequest
 export function secfn(): SecFnApp {
   const app: SecFnApp = {
     getSchema,
-    createServer: (options) => createServer(options, options.database),
+    createServer: (options) => createServer(options),
   };
   Object.defineProperty(app, superfunctionsAppMetadata, {
     value: { libraryName: "secfn", packageName: "@secfn/server" },
@@ -48,13 +48,18 @@ export function secfn(): SecFnApp {
 }
 
 export function createServer<TContext extends SecFnRequestContext>(
-  config: Omit<SecFnServerConfig<TContext>, "db">,
-  database: Adapter | undefined,
+  config: Omit<SecFnServerConfig<TContext>, "db"> & { database?: Adapter; db?: Adapter },
+  allowLegacyDb = false,
 ): SecFnServer<TContext> {
-  if (!database) {
+  const { database, db: legacyDb } = config;
+  if (database !== undefined && legacyDb !== undefined && database !== legacyDb) {
+    throw new SecFnConfigError("SecFn server options database and db must refer to the same adapter");
+  }
+  const adapter = database ?? (allowLegacyDb ? legacyDb : undefined);
+  if (!adapter) {
     throw new SecFnConfigError("SecFn server requires database");
   }
-  const db = wrapWithSchema(database, getSecFnSchema());
+  const db = wrapWithSchema(adapter, getSecFnSchema());
   const resolvedConfig = { ...config, db };
   const keyProvider = resolveKeyProvider(config);
   const audit = new AuditService({
