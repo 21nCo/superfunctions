@@ -50,7 +50,7 @@ const storage = createRoutedStorageAdapter({
 });
 ```
 
-Policies pin themselves to a target via `policy.storageTarget` and `policy.artifactStorageTarget`. See [Storage targets](../core-concepts/storage-targets).
+Policies pin themselves to a target via `policy.storageTarget` and `policy.artifactStorageTarget`. See [Storage targets](https://filefn.com/docs/core-concepts/storage-targets).
 
 ## Caveats
 
@@ -61,4 +61,4 @@ Policies pin themselves to a target via `policy.storageTarget` and `policy.artif
 ## See also
 
 - [@superfunctions/storage on npm](https://www.npmjs.com/package/@superfunctions/storage)
-- [storage-local](./storage-local), [storage-s3](./storage-s3), [storage-gcs](./storage-gcs), [storage-azure](./storage-azure), [storage-r2](./storage-r2), [storage-minio](./storage-minio).
+- [storage-local](https://filefn.com/docs/adapters/storage-local), [storage-s3](https://filefn.com/docs/adapters/storage-s3), [storage-gcs](https://filefn.com/docs/adapters/storage-gcs), [storage-azure](https://filefn.com/docs/adapters/storage-azure), [storage-r2](https://filefn.com/docs/adapters/storage-r2), [storage-minio](https://filefn.com/docs/adapters/storage-minio).

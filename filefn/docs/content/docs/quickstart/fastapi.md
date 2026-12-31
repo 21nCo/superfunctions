@@ -85,7 +85,7 @@ async def filefn_handler(path: str, request: Request) -> Response:
     )
 ```
 
-`rebuild_request` is a small adapter you write to convert FastAPI's `Request` into the `filefn` kernel's request shape — it's a thin one-time bridge documented in [Frameworks › FastAPI](../frameworks/fastapi).
+`rebuild_request` is a small adapter you write to convert FastAPI's `Request` into the `filefn` kernel's request shape — it's a thin one-time bridge documented in [Frameworks › FastAPI](https://filefn.com/docs/frameworks/fastapi).
 
 ## Authentication
 
@@ -115,5 +115,5 @@ curl http://127.0.0.1:8000/filefn/policies
 
 ## Next steps
 
-- [Frameworks › FastAPI](../frameworks/fastapi) — production wiring with Uvicorn workers, structured logging, and per-route rate limiting.
-- [SDKs › Python](../sdk/python) — the full `filefn` Python package reference.
+- [Frameworks › FastAPI](https://filefn.com/docs/frameworks/fastapi) — production wiring with Uvicorn workers, structured logging, and per-route rate limiting.
+- [SDKs › Python](https://filefn.com/docs/sdk/python) — the full `filefn` Python package reference.

@@ -69,5 +69,5 @@ If clients PUT directly to S3, the bucket needs CORS:
 
 ## See also
 
-- [Recipes › CDN integration](../recipes/cdn-integration).
-- [Storage targets](../core-concepts/storage-targets).
+- [Recipes › CDN integration](https://filefn.com/docs/recipes/cdn-integration).
+- [Storage targets](https://filefn.com/docs/core-concepts/storage-targets).

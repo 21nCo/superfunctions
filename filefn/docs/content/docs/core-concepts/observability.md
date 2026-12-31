@@ -7,7 +7,7 @@ description: How filefn handles request IDs, structured logging, metrics, and se
 
 filefn ships with three observability primitives:
 
-- **Structured events** — covered in [Events](./events).
+- **Structured events** — covered in [Events](https://filefn.com/docs/core-concepts/events).
 - **Pluggable logger** — `@filefn/server` exposes a `Logger` interface that defaults to `console`.
 - **Secret redaction** — every log line, every event payload, every error response gets the same redaction pass.
 
