@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryAtomicKVStore } from '@superfunctions/db/adapters/memory';
 import type { SqlAtomicKVStore } from '../../../../packages/db/src/adapters/sql-kv/index.js';
+import { WITHIN_LIMIT } from '../core/api-key-decision-events.js';
 import { createApiKeyRateLimitAdmission, type ApiKeyRateLimitAdmissionOptions } from '../core/api-key-limit-admission.js';
 import {
   AUTHFN_API_KEY_ADMISSION_TIMEOUT_MS,
@@ -114,13 +115,13 @@ describe('buckets', () => {
     ];
     const admission = step(config.namespace);
     for (const owner of owners) {
-      expect(await ask(admission, ...owner)).toEqual({ code: 'admitted' });
-      expect(await ask(admission, ...owner, { ...root, keyId: 'key_test-other-root' })).toEqual({ code: 'admitted' });
+      expect(await ask(admission, ...owner)).toEqual({ code: 'admitted', [WITHIN_LIMIT]: true });
+      expect(await ask(admission, ...owner, { ...root, keyId: 'key_test-other-root' })).toEqual({ code: 'admitted', [WITHIN_LIMIT]: true });
     }
     for (const owner of owners) expect(await ask(admission, ...owner)).toMatchObject({ code: 'rate_limited' });
 
     // The same database row read by an installation of another name on the same store.
-    expect(await ask(step('test-other'), 'user_a', 'org_one')).toEqual({ code: 'admitted' });
+    expect(await ask(step('test-other'), 'user_a', 'org_one')).toEqual({ code: 'admitted', [WITHIN_LIMIT]: true });
   });
 
   it('never admits more than the limit through several servers at once', async () => {

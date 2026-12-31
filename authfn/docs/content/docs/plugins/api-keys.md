@@ -763,6 +763,46 @@ A request with an [operation key](#retrying-an-operation) also has an `operation
 - **Keep it fast.** Every check waits for it. When the step admits the request, a full check still sees a change of the key or its owner stored during that time: it reads the owner, if there is one, once more, then the key. A refused request gets the step's code, or `expired` when the key expired meanwhile. A check from the cache sees it only on the next call.
 - **It covers nothing else.** Requests that authenticate with the key itself (`authenticateApiKey`, the auth provider) and the root key's own check do not call it. When you call `verifyApiKey` with a `config` of your own, set `apiKeyAdmission` there; without it every allowed key is admitted.
 
+#### Reporting decisions to LogFn
+
+Give `createServer` an `onApiKeyDecision` function and it gets one event for each answer of `POST /auth/api-keys/verify`. `verifyApiKey` with a `config` of your own and the [gateway's key check](../recipes/canonical-gateway-multi-region#api-keys-and-rate-limits) do not read the server's options: set `onApiKeyDecision` in the config of each, `createAuthFnGatewayKeyAdmission({ ...keys, apiKeyAdmission, onApiKeyDecision })` for the gateway. The event has the shape of LogFn's [key-decision event](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/README.md#key-decision-events), version 1, so AuthFn needs no dependency on LogFn. Send it through a LogFn logger:
+
+```ts
+import { createKeyDecisionEvent, createLogger } from '@logfn/core';
+
+// sinks and countRefusedEvent are yours.
+const logger = createLogger({ name: 'api-keys', level: 'info', sinks });
+
+const auth = authApp.createServer({
+  database,
+  apiKeyAdmission,
+  onApiKeyDecision(event) {
+    try {
+      const checked = createKeyDecisionEvent(event); // throws on an event that LogFn does not accept
+      logger[checked.decision === 'deny' ? 'warn' : 'info'](checked.eventType, { keyDecision: checked });
+    } catch {
+      countRefusedEvent();
+    }
+  }
+});
+```
+
+| Answer | `stage` | `decision` | `category` |
+| --- | --- | --- | --- |
+| `invalid`, `disabled`, `expired`, `revoked` | `verify` | `deny` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` |
+| `rate_limited` | `request_limit` | `deny` | `rate_limited` |
+| `usage_exceeded` | `quota` | `deny` | `quota_exceeded` |
+| `operation_repeated` | `quota` | `deny` | `operation_repeated` |
+| `allowed` | the last one known to have passed | `allow` | `allowed` |
+
+- **The stage of an `allowed` answer** is `quota` when the [quota step](#quota-from-billfn) admitted the request, with a reservation or because the key has no quota, or when a step of your own returned a reservation. It is `request_limit` when the answer came from the [rate limit step](#enforcing-it), and `verify` without a step or with another one of your own. A step that calls AuthFn's steps must return their answer, or a spread of it.
+- **One event for each answer**, for the final one and not for every stage on the way, also when the [verification cache](#verification-cache) is on. A retry is a check of its own and has its own event. A check that throws gave no answer and has no event; that includes a failed [admission step](#admit-each-request), and a request that the gateway refuses because its check took too long or because it has no well-formed key. Reading limits and quotas, counting usage, a request made with the key itself and the root key's own check have none either.
+- **What it holds.** Beside the table's fields: the version and type, the time, the key's ID unless the answer is `invalid`, and a hash of the request's ID. An unknown key and one outside the root key's scope look the same. AuthFn adds no secret, hash of a key, operation key, reservation, owner, external identity, root key, scope or address.
+- **The request ID** is `options.requestId`, or that of the request. A client can choose the latter with `X-Request-Id` and could write a key into it, so the event never holds the ID itself: `correlation.requestId` is `req_` and the first 32 lowercase hexadecimal digits of the SHA-256 of `authfn:request-id:` followed by the ID, in UTF-8. The prefix is there because AuthFn stores the plain SHA-256 of a key, and an ID can be a key. To find the event of a request, work out the same from the ID that AuthFn used: the `requestId` of `authfn.api_key.verified`, or the `x-request-id` header of an answer that AuthFn or its gateway wrote. An answer that the gateway relays from your backend has the backend's headers, so for that one take the `x-request-id` that the backend received. SecFn's key policy evaluator puts the ID that your `requestId` function returns into its events unchanged, so they can be joined with these only when that is the same ID: `'req_' + createHash('sha256').update('authfn:request-id:' + id).digest('hex').slice(0, 32)`. An ID that repeats the presented key or operation key, whatever its case, separators or a `req_` before it, is replaced by a new one, which cannot be worked out from the ID.
+- **Reporting cannot change an answer.** Your function is called last, after an allowed key is marked as used and `authfn.api_key.verified` is emitted, and it is not awaited. AuthFn ignores it when it throws, or when the native promise it returns, such as that of an `async` function, rejects or never settles, and retries nothing, so count failures in it, as above. A function that returns a promise-like object of its own must handle that object's rejections itself. What it does before it returns still holds up the answer, and a [reservation](#the-reservation) runs on meanwhile: keep that short. On Cloudflare Workers, pass work that goes on afterwards to `ctx.waitUntil()`.
+- **It is separate from `observability`**, which still gets `authfn.api_key.verified` for every answer. Without the function nothing changes.
+- **With SecFn's key policy evaluator**, turn on the `events` of only one of the two. The evaluator reports AuthFn's refusals as well, so with both a refused request has two events.
+
 #### Verification cache
 
 Verifying a user's key takes three reads, one after the other, and a write when the answer is `allowed`; a refused key can take fewer reads and is not marked as used. A request made with a key takes two reads and a write, one read less for an unowned key. A server that verifies the same keys again and again can turn on `apiKeyVerificationCache`. It is off by default.

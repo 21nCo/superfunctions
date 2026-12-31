@@ -22,6 +22,7 @@ import type {
   AuthFnSession
 } from './types.js';
 import { AuthFnConfigError, AuthFnUnauthenticatedError } from './types.js';
+import { readApiKeyDecisionListener } from './core/api-key-decision-events.js';
 import { assertValidApiKeyRateLimitConfig } from './core/api-key-rate-limits.js';
 import { assertValidScopeRegistry } from './core/scopes.js';
 import { pruneExpiredAuthRecords } from './core/pruning.js';
@@ -205,6 +206,11 @@ function createServer(
     stores,
     observability
   };
+  // The spread has read and copied it, unless the options inherit it. So it is read once in both cases.
+  if (!Object.prototype.propertyIsEnumerable.call(server, 'onApiKeyDecision')) {
+    resolvedConfig.onApiKeyDecision = server.onApiKeyDecision;
+  }
+  readApiKeyDecisionListener(resolvedConfig);
 
   const runner = createPluginRunner(resolvedConfig);
   const router = createAuthFnRouter(resolvedConfig, runner.hooks, runner.routes);
