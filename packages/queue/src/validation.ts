@@ -3,8 +3,8 @@ import type { EnqueueOptions, FailOptions, LeaseFence } from './types.js';
 export class QueueError extends Error {
   readonly code: string;
 
-  constructor(code: string) {
-    super(code);
+  constructor(code: string, message = code) {
+    super(message);
     this.name = 'QueueError';
     this.code = code;
   }

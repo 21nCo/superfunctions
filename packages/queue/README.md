@@ -3,6 +3,8 @@
 Lease-based job queues for Superfunctions libraries. `MemoryQueueAdapter` keeps jobs in process; `DatabaseQueueAdapter` stores them in a SQL table so they survive restarts on SQLite, Cloudflare D1 and Postgres. Callers drive `claim`; there is no worker loop or scheduler.
 
 ```ts
+import type { QueueJob } from "@superfunctions/queue";
+
 interface QueueAdapter<T> {
   enqueue(queue: string, payload: T, options?: { delayMs?: number; dedupeKey?: string }): Promise<{ id: string; deliveryId: string; deduplicated: boolean }>;
   claim(queue: string, options: { leaseMs: number }): Promise<{ id: string; deliveryId: string; payload: T; attempt: number } | null>;
@@ -28,41 +30,94 @@ interface QueueAdapter<T> {
 
 ## Durable adapter
 
-`DatabaseQueueAdapter` runs on a `@superfunctions/db` SQL adapter. `drizzleAdapter` and `kyselyAdapter` (0.3.1 or later) expose `rawSql`, a parameterized-statement executor on the adapter's own connection, because the CRUD API cannot express the single-statement claim. Pass the same adapter the rest of the app uses:
+`DatabaseQueueAdapter` runs on a `@superfunctions/db` SQL adapter. `drizzleAdapter` and `kyselyAdapter` (0.3.1 or later) expose `rawSql`, a parameterized-statement executor on the adapter's own connection, because the CRUD API cannot express the single-statement claim. Pass the same adapter the rest of the app uses.
+
+In a Node.js project with a `package.json`, run
+`npm install @superfunctions/queue@0.3.1 @superfunctions/db@0.6.3 drizzle-orm@0.44.7`.
+Install the driver for your database
+with `npm install better-sqlite3@12` or `npm install pg`.
+
+Save this worker example as `run-job.mts`. The handler prints the URL as its
+work, then the worker acknowledges the job. If the handler throws, the worker
+schedules another try, up to five attempts.
+
+```ts
+import type { QueueAdapter } from '@superfunctions/queue';
+
+type FetchJob = { url: string };
+
+function handle(payload: FetchJob): void {
+  console.log(`Handled ${payload.url}`);
+}
+
+export async function runJob(queue: QueueAdapter<FetchJob>): Promise<void> {
+  await queue.enqueue('fetch', { url: 'https://example.com' }, { dedupeKey: 'https://example.com' });
+
+  const job = await queue.claim('fetch', { leaseMs: 30_000 });
+  if (!job) return;
+
+  try {
+    handle(job.payload);
+  } catch (error) {
+    await queue.fail(job.id, job.attempt >= 5
+      ? { deadLetter: true, reason: String(error), attempt: job.attempt }
+      : { retryAt: Date.now() + 2 ** job.attempt * 1_000, reason: String(error), attempt: job.attempt });
+    return;
+  }
+  await queue.ack(job.id, { attempt: job.attempt });
+}
+```
+
+For SQLite, save the following as `queue-sqlite.mts` next to `run-job.mts` and
+run it with `node queue-sqlite.mts` on Node.js 22.18+.
 
 ```ts
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
 import { DatabaseQueueAdapter } from '@superfunctions/queue';
+import { runJob } from './run-job.mts';
 
 const sqlite = new Database('app.db');
 sqlite.pragma('journal_mode = WAL');
 sqlite.pragma('busy_timeout = 5000');
 const db = drizzleAdapter({ db: drizzle(sqlite), dialect: 'sqlite' });
 
-const queue = new DatabaseQueueAdapter<{ url: string }>({ db });
-await queue.migrate();
-
-await queue.enqueue('fetch', { url: 'https://example.com' }, { dedupeKey: 'https://example.com' });
-
-const job = await queue.claim('fetch', { leaseMs: 30_000 });
-if (job) {
-  try {
-    await handle(job.payload);
-    await queue.ack(job.id, { attempt: job.attempt });
-  } catch (error) {
-    await queue.fail(job.id, job.attempt >= 5
-      ? { deadLetter: true, reason: String(error), attempt: job.attempt }
-      : { retryAt: Date.now() + 2 ** job.attempt * 1_000, reason: String(error), attempt: job.attempt });
-  }
+try {
+  const queue = new DatabaseQueueAdapter<{ url: string }>({ db });
+  await queue.migrate();
+  await runJob(queue);
+} finally {
+  sqlite.close();
 }
 ```
 
-The same works for the other backends:
+For PostgreSQL, set `DATABASE_URL` to your database's connection URL, save this
+as `queue-postgres.mts` next to `run-job.mts`, and run `node queue-postgres.mts`.
+
+```ts
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import { DatabaseQueueAdapter } from '@superfunctions/queue';
+import { runJob } from './run-job.mts';
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const db = drizzleAdapter({ db: drizzle(pool), dialect: 'postgres' });
+
+try {
+  const queue = new DatabaseQueueAdapter<{ url: string }>({ db });
+  await queue.migrate();
+  await runJob(queue);
+} finally {
+  await pool.end();
+}
+```
+
+The other connection options work with the same worker:
 
 - D1: `drizzleAdapter({ db: drizzle(env.DB), dialect: 'sqlite' })` with `drizzle-orm/d1`.
-- Postgres: `drizzleAdapter({ db: drizzle(pool), dialect: 'postgres' })` with `drizzle-orm/node-postgres` (or `drizzle-orm/pglite`), or `kyselyAdapter({ db: new Kysely({ dialect: new PostgresDialect({ pool }) }), dialect: 'postgres', schema: {} })`.
+- Postgres through Kysely: `kyselyAdapter({ db: new Kysely({ dialect: new PostgresDialect({ pool }) }), dialect: 'postgres', schema: {} })`.
 - SQLite through Kysely: `kyselyAdapter({ db: new Kysely({ dialect: new SqliteDialect({ database }) }), dialect: 'sqlite', schema: {} })`.
 
 An adapter without `rawSql` (memory, Prisma, DynamoDB, Cloudflare KV) is rejected with `FLOWFN_QUEUE_RAW_SQL_UNAVAILABLE`, and a MySQL one with `FLOWFN_QUEUE_DIALECT_INVALID`. `rawSql` bypasses the db adapter's schema mapping and row-level namespaces, so the queue table is shared by every namespace; use `tableName` to separate queues per app.
@@ -86,6 +141,11 @@ The `queue_jobs` table (`id`, `queue`, `payload` JSON, `state`, `attempt`, `avai
 - `await queue.migrate()`, which creates what is missing, upgrades a table created by 0.2, and is safe to run again. Run it once at deploy time, not from many processes at once.
 - The shipped files `0001_queue_jobs.sql` and `0002_queue_delivery_id.sql`, applied in order, from `@superfunctions/queue/migrations/sqlite/` (SQLite and D1, for example with `wrangler d1 migrations`) or `@superfunctions/queue/migrations/postgres/`.
 - `queueJobsMigrationSql(dialect, tableName)` for a custom table name, which must match the adapter's `tableName` option.
+
+If the jobs table is missing, the adapter returns a `QueueError` with code
+`FLOWFN_QUEUE_TABLE_MISSING`. Run `queue.migrate()`, or apply the shipped SQL for
+the default table or the SQL from `queueJobsMigrationSql(dialect, tableName)`
+for a custom table.
 
 #### Upgrading a 0.2 table
 
