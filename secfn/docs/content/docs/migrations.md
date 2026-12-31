@@ -26,7 +26,7 @@ Install the CLI and TypeScript in your project and generate the schema.
 
 ```sh
 npm install --save-dev superfunctions typescript@^5.5.0
-npx superfunctions generate-schema --library secfn
+npx superfunctions generate-schema --config superfunctions.config.mjs --library secfn
 ```
 
 The declaration supplies `{ version, schemas }` and uses the CLI's default
