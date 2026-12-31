@@ -49,12 +49,20 @@ export interface AdoptionEntry {
 
 export type AdoptionMap = Record<string, AdoptionEntry>;
 
+interface LibraryInitializer {
+  fn: string;
+  packageName: string;
+  directory: string;
+}
+
 export interface InferAdoptionOptions {
   cwd: string;
   config?: unknown;
   dependencies?: readonly Dependency[];
   physicalRoot?: string;
   dependenciesAt?: (directory: string) => readonly Dependency[] | undefined;
+  /** Report each recognized initializer with its import name and physical importing directory. */
+  onLibraryInitializer?: (initializer: LibraryInitializer) => void;
 }
 
 export interface AdoptionInference {
@@ -77,7 +85,9 @@ function nonemptyString(value: unknown): string | undefined {
 }
 
 /** Infer adoption from local declarations. Library calls are read as source when TypeScript is available. */
-export async function inferAdoption({ cwd, config, dependencies = [], physicalRoot, dependenciesAt }: InferAdoptionOptions): Promise<AdoptionInference> {
+export async function inferAdoption({
+  cwd, config, dependencies = [], physicalRoot, dependenciesAt, onLibraryInitializer,
+}: InferAdoptionOptions): Promise<AdoptionInference> {
   const cfg = record(config);
   const adoption = new Map<string, AdoptionEntry>();
   const resolutionContexts = new Map<string, {
@@ -168,6 +178,7 @@ export async function inferAdoption({ cwd, config, dependencies = [], physicalRo
         const { fn, builtIn, initFunction } = await describePackage(pkg, directory, declaredTargets);
         if (fn && (name === initFunction || (builtIn && knownInits.get(builtIn)?.includes(name)))) {
           add(fn, 'libraries');
+          onLibraryInitializer?.({ fn, packageName: pkg, directory });
         }
       }
     }

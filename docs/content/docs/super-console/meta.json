@@ -1,0 +1,11 @@
+{
+  "title": "Super Console",
+  "pages": [
+    "index",
+    "install-and-connect",
+    "modules",
+    "permissions-audit-and-confirmations",
+    "rest-typescript-and-mcp",
+    "add-your-own-module"
+  ]
+}

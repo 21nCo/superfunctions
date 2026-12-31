@@ -5,7 +5,7 @@ description: A durable, principal-scoped OPFS queue with holds, verification, pu
 
 # Offline
 
-See [Core Concepts › Offline](../core-concepts/offline) for the overview. This page is the contract of `@filefn/client` 0.5 and later.
+See [Core Concepts › Offline](https://filefn.com/docs/core-concepts/offline) for the overview. This page is the contract of `@filefn/client` 0.5 and later.
 
 ## Enabling
 

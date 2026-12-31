@@ -54,12 +54,13 @@ test("the README covers each required live docs site and is the source of the pu
   const required = sites.filter(([, product]) => product.directoryVisibility !== "while-listed").map(([slug]) => slug);
   assert.deepEqual(required.filter((slug) => !statuses.has(slug)), []);
   assert.deepEqual(new Set(index.map(({ slug }) => slug)), new Set(sites.map(([slug]) => slug).filter((slug) => statuses.has(slug))));
-  assert.equal(docsProducts.superfunctions.hosts.live, undefined);
+  assert.equal(docsProducts.superfunctions.hosts.live, "superfunctions.com");
+  assert.ok(!index.some(({ slug }) => slug === "superfunctions"));
 
   const rendered = (await render(statuses))["functions/index.md"];
   assert.ok(rendered.includes(`Browse ${index.length} functions`));
   for (const { name, slug, href } of index) {
-    assert.ok(rendered.includes(`| ${name} | ${statuses.get(slug).status} |`));
+    assert.ok(rendered.includes(`| ${name}<br><small>${statuses.get(slug).status}</small> |`));
     assert.ok(rendered.includes(`[Docs](${href})`));
   }
   const entry = index.find(({ slug }) => slug === "authfn");
@@ -71,7 +72,7 @@ test("the README covers each required live docs site and is the source of the pu
 `;
   const changedReadme = statusReadme.replace(`| ${entry.status} |`, `| ${changedStatus} |`);
   assert.notEqual(changedReadme, statusReadme);
-  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn | ${changedStatus} |`));
+  assert.ok((await render(readStatuses(changedReadme)))["functions/index.md"].includes(`| AuthFn<br><small>${changedStatus}</small> |`));
   const internal = new Map(statuses).set("authfn", { ...statuses.get("authfn"), description: "See SFNS-1." });
   await assert.rejects(render(internal), /internal text from README\.md: "SFNS-1"/);
 });
@@ -129,14 +130,84 @@ test("package facts use only the registry release and the local manifest exports
   assert.doesNotMatch(page, /99\.0\.0/);
 });
 
+const noPause = async () => {};
+
 test("registry lookups distinguish missing releases from errors and handle PyPI", async () => {
   const mock = (status) => () => new Response(null, { status });
   const name = "test-package";
   assert.equal((await registryRelease("npm", name, mock(404))).version, null);
-  await assert.rejects(registryRelease("npm", name, mock(503)), /HTTP 503/);
+  await assert.rejects(registryRelease("npm", name, mock(503), noPause), /HTTP 503/);
   const release = await registryRelease("pypi", name, (url) => {
     assert.equal(url, "https://pypi.org/pypi/test-package/json");
     return Response.json({ info: { version: "1.2.0rc1" } });
   });
   assert.deepEqual(release, { url: "https://pypi.org/project/test-package/", version: "1.2.0rc1" });
+});
+
+// Each step is one request: an Error is a request that fails, a number is the status of an empty answer.
+function registry(...steps) {
+  const asked = [];
+  const pauses = [];
+  const fetchRegistry = async (url) => {
+    const step = steps[asked.push(url) - 1] ?? 200;
+    if (step instanceof Error) throw step;
+    return step === 200 ? Response.json({ info: { version: "1.2.3" } }) : new Response(null, { status: step });
+  };
+  const lookup = () => registryRelease("pypi", "test-package", fetchRegistry, async (attempt) => pauses.push(attempt));
+  return { asked, pauses, lookup };
+}
+
+const networkFault = new TypeError("fetch failed");
+const timeLimit = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+
+test("a registry lookup asks again after a short fault", async (t) => {
+  for (const [label, fault] of [["network fault", networkFault], ["time limit", timeLimit], ["429", 429], ["503", 503]]) {
+    await t.test(label, async () => {
+      const { asked, pauses, lookup } = registry(fault);
+      assert.equal((await lookup()).version, "1.2.3");
+      assert.equal(asked.length, 2);
+      assert.deepEqual(pauses, [1]);
+    });
+  }
+
+  await t.test("a connection lost while the answer is read", async () => {
+    let asked = 0;
+    const release = await registryRelease("pypi", "test-package", () => {
+      asked += 1;
+      if (asked > 1) return Response.json({ info: { version: "1.2.3" } });
+      return new Response(new ReadableStream({ start: (stream) => stream.error(new TypeError("terminated")) }));
+    }, noPause);
+    assert.equal(release.version, "1.2.3");
+    assert.equal(asked, 2);
+  });
+});
+
+test("a registry lookup fails after three faults and names the package and the address", async (t) => {
+  for (const [label, fault, reason] of [["network fault", networkFault, "fetch failed"], ["503", 503, "HTTP 503"]]) {
+    await t.test(label, async () => {
+      const { asked, pauses, lookup } = registry(fault, fault, fault);
+      await assert.rejects(lookup(), {
+        message: `Cannot read pypi metadata for test-package (${reason}) at https://pypi.org/pypi/test-package/json`,
+      });
+      assert.equal(asked.length, 3);
+      assert.deepEqual(pauses, [1, 2]);
+    });
+  }
+});
+
+test("a registry lookup asks only once when the registry has answered", async () => {
+  const missing = registry(404);
+  assert.equal((await missing.lookup()).version, null);
+  assert.equal(missing.asked.length, 1);
+
+  const refused = registry(403);
+  await assert.rejects(refused.lookup(), /HTTP 403/);
+  assert.equal(refused.asked.length, 1);
+
+  let asked = 0;
+  await assert.rejects(registryRelease("pypi", "test-package", () => {
+    asked += 1;
+    return new Response("not JSON");
+  }, noPause), /Cannot read pypi metadata for test-package/);
+  assert.equal(asked, 1);
 });

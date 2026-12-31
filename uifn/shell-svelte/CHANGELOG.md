@@ -3,6 +3,8 @@
 ## 0.1.0-experimental.10
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.
+- `SidebarItem` and `SidebarSection` also work outside `AppShell`: labels stay visible, and lists can be nested.
+- Update exact UIfn dependency pins for this release.
 
 ## 0.1.0-experimental.9
 

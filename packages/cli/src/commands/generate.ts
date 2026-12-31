@@ -51,8 +51,8 @@ import { parseLibraryInitializations, type ParsedLibraryInit } from '../utils/pa
 import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../utils/discover-packages.js';
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
-import { resolveSQLiteAuthFnTarget, sqliteQuery, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
-import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
+import { resolveSQLiteAuthFnTarget, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
+import { assertSQLiteFreshAuthFnClaims, assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -290,8 +290,7 @@ export async function introspectCurrentTables(connection: AdapterConnection): Pr
     return introspectMySQL(rawConn, await mysqlConnectionDatabase(rawConn));
   }
   if (connection.dialect === 'sqlite') {
-    // better-sqlite3 and Prisma clients have no all(); read through the shared SQLite query helper.
-    return introspectSQLite({ all: sqliteQuery(rawConn) });
+    return introspectSQLite(rawConn);
   }
   throw new Error(`Unsupported dialect: ${connection.dialect}`);
 }
@@ -751,6 +750,10 @@ export async function generateMigrations(
     }
 
     assertSQLiteVerifiedSiblings(pendingMigrations);
+    if (connection.dialect === 'sqlite') {
+      const freshAuth = new Set(pendingMigrations.filter(({ library, plan }) => isAuthFn(library) && plan.fromVersion === 0).map(({ plan }) => plan));
+      await assertSQLiteFreshAuthFnClaims(db, pendingMigrations, freshAuth, adapterType === 'drizzle' && !config.adapter.drizzle?.schemaVersionsTable);
+    }
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     const isBatchRetry = batch !== undefined;

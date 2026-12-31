@@ -48,15 +48,16 @@ export interface DatafnPublicLinksApi {
  * Creates the DataFn public-link client API backed by the configured remote adapter.
  */
 export function createDatafnPublicLinksApi(
-  remote: DatafnPublicLinksRemoteAdapter
+  remote: DatafnPublicLinksRemoteAdapter,
+  duringWrite: <T>(write: () => Promise<T>) => Promise<T> = (write) => write()
 ): DatafnPublicLinksApi {
   return {
     async create(input) {
-      const result = await postPublicLink(remote, "public-links", input);
+      const result = await duringWrite(() => postPublicLink(remote, "public-links", input));
       return result as DatafnPublicLinkGrant;
     },
     async revoke(input) {
-      await postPublicLink(remote, "public-links/revoke", input);
+      await duringWrite(() => postPublicLink(remote, "public-links/revoke", input));
     },
     async resolve(input) {
       const result = await postPublicLink(remote, "public-links/resolve", input);

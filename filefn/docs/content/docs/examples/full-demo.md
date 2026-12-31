@@ -83,4 +83,4 @@ The script walks the full lifecycle (init → upload → list → download → d
 
 ## Next step
 
-For something closer to production, read [Production](./production).
+For something closer to production, read [Production](https://filefn.com/docs/examples/production).

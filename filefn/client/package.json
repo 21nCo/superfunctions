@@ -1,6 +1,6 @@
 {
   "name": "@filefn/client",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "FileFn client SDK for browser file uploads",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,6 +43,7 @@
     "access": "public"
   },
   "devDependencies": {
+    "@superfunctions/storage": "0.3.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

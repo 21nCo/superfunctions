@@ -35,6 +35,14 @@ Rule IDs must be unique across all packs in a run because fingerprints use the r
 
 The engine scans `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.sql` files, plus Svelte, Vue and Astro scripts. Use `formatJson(findings)` for schema-versioned output with a fingerprint that stays stable when a finding moves within a file.
 
+Pass `{ includeCounts: true }` as the second argument to `formatJson` when your consumer expects severity counts on every run. A clean run then includes zero counts.
+
+Supply-only runs and runs with a function pack include dependency-only adoption notes by default. For runs with only generic packs, pass `includeAdoptionNotes: true` to `runLint` to receive those notes.
+
+`runLint` contacts npm to check dependency version lag only when `lint.versionLag` is set.
+
+If the project's `lint` configuration fails schema validation, `runLint` rejects with a `LintConfigurationError`. It provides `exitCode: 2` for command callers and includes the JSON pointer for each schema validation issue.
+
 Imports and calls are read most accurately when TypeScript 5.5 or later, below 7, is installed. TypeScript 7 has no compiler API. Without a usable version, JSX text such as `Use legacy()` can count as a call. Calls written as `client['name']()` are not found with any version.
 
 Tests are skipped unless you pass `includeTests: true`. They are files named `*.test.*` or `*.spec.*`, the folders `__tests__` and `__mocks__`, and a `test` or `tests` folder directly inside the project root, a workspace member or a folder with a Superfunctions config.

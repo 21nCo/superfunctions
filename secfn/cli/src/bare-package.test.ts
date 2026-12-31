@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { resolveLockEntry } from "../../../scripts/resolve-npm-lock-entry.mjs";
+
+type Dependencies = Record<string, string>;
+interface Manifest {
+  name: string;
+  version: string;
+  type?: string;
+  main?: string;
+  bin?: Record<string, string>;
+  exports?: unknown;
+  frontDoor?: { cli: string };
+  frontDoorCli?: { checksExpectedVersion: boolean };
+  dependencies?: Dependencies;
+  devDependencies?: Dependencies;
+  optionalDependencies?: Dependencies;
+  peerDependencies?: Dependencies;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+}
+
+const root = resolve(__dirname, "../../..");
+const read = (file: string) => readFileSync(resolve(root, file), "utf8");
+const manifest = (dir: string) => JSON.parse(read(`${dir}/package.json`)) as Manifest;
+
+/** What npm installs for `pkg`: its dependencies, and its peers unless they are optional. */
+function installedBy(pkg: Partial<Manifest>): string[] {
+  const peers = Object.keys(pkg.peerDependencies ?? {}).filter((name) => !pkg.peerDependenciesMeta?.[name]?.optional);
+  return [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...peers];
+}
+
+/** Every package a default install of the workspace package at `dir` brings, read from the lockfile. */
+function installGraph(dir: string): Set<string> {
+  const { packages } = JSON.parse(read("package-lock.json")) as {
+    packages: Record<string, Partial<Manifest> & { link?: boolean; resolved?: string }>;
+  };
+  const names = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (location: string): void => {
+    if (seen.has(location)) return;
+    seen.add(location);
+    for (const name of installedBy(packages[location])) {
+      names.add(name);
+      // npm records no entry for an optional dependency it left out.
+      const found = resolveLockEntry(packages, location, name);
+      if (found) visit(found);
+    }
+  };
+  visit(dir);
+  return names;
+}
+
+describe("the bare secfn package", () => {
+  it("maps the secfn command to the CLI at the same version", () => {
+    const bare = manifest("secfn/bare");
+    const cli = manifest("secfn/cli");
+    expect(bare.name).toBe("secfn");
+    expect(bare.bin).toEqual({ secfn: "./bin/cli.mjs" });
+    expect(bare.frontDoor).toEqual({ cli: "@secfn/cli" });
+    expect(bare.devDependencies).toEqual({ "@secfn/cli": bare.version });
+    expect(cli.version).toBe(bare.version);
+    expect(cli.bin).toHaveProperty("secfn");
+    expect(cli.frontDoorCli).toEqual({ checksExpectedVersion: true });
+  });
+
+  it("exports the core at the same version", () => {
+    const bare = manifest("secfn/bare");
+    expect(bare.type).toBe("module");
+    expect(bare.main).toBeUndefined();
+    expect(bare.exports).toEqual({ ".": { types: "./index.d.ts", import: "./index.js", default: "./index.js" } });
+    for (const file of ["index.js", "index.d.ts"]) {
+      expect(read(`secfn/bare/${file}`)).toBe("export * from '@secfn/core';\n");
+    }
+    expect(manifest("secfn/core").version).toBe(bare.version);
+  });
+
+  it("installs only the core by default, and no CLI-only package", () => {
+    const bare = manifest("secfn/bare");
+    expect(installedBy(bare)).toEqual(["@secfn/core"]);
+    expect(bare.dependencies).toEqual({ "@secfn/core": bare.version });
+
+    const core = installGraph("secfn/core");
+    const cliOnly = [...installGraph("secfn/cli"), "@secfn/cli"].filter((name) => name !== "@secfn/core" && !core.has(name));
+    expect(cliOnly).toContain("@secfn/runtime");
+    const installed = installGraph("secfn/bare");
+    expect(installed).toContain("fast-glob");
+    expect(cliOnly.filter((name) => installed.has(name))).toEqual([]);
+  });
+});

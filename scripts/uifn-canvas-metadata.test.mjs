@@ -76,7 +76,7 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   }
 
   const badge = metadata.primitives.find(({ id }) => id === 'badge');
-  assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success']);
+  assert.deepEqual(badge.variants, ['default', 'secondary', 'outline', 'destructive', 'success', 'warning', 'info']);
   assert.equal(badge.props.find(({ name }) => name === 'variant').type, badge.variants.map((value) => JSON.stringify(value)).join(' | '));
   for (const [id, name, type] of [
     ['accordion', 'value', 'string | string[]'],

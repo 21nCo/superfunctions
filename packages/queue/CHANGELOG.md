@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- A missing jobs table raises `FLOWFN_QUEUE_TABLE_MISSING` and tells callers how to apply the migration.
+- The optional `@superfunctions/db` peer also accepts `^0.4.0`, `^0.5.0` and `^0.6.0`. `^0.3.1` works as before.
+
 ## 0.3.0
 
 Breaking: every job carries a `deliveryId`, and the jobs table gains a `delivery_id` column.

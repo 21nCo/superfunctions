@@ -17,10 +17,18 @@ npm install -D @plugfn/cli
 ## Core setup
 
 ```ts
-import { plugFn } from 'plugfn';
-import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+// plugfn-app.ts
+import { plugfn } from 'plugfn';
 
-const plug = plugFn({
+export const plugApp = plugfn();
+```
+
+```ts
+// server.ts
+import { githubProvider, linearProvider, notionProvider } from '@plugfn/providers';
+import { plugApp } from './plugfn-app.js';
+
+const plug = plugApp.createServer({
   database: adapter,
   auth: {
     async authenticate(request) {
@@ -57,6 +65,31 @@ plug.providers.register(githubProvider);
 plug.providers.register(linearProvider);
 plug.providers.register(notionProvider);
 ```
+
+Install the CLI and TypeScript, which it needs to start:
+
+```sh
+npm install --save-dev superfunctions typescript@^5.5.0
+```
+
+List the module under `libraries` in `superfunctions.config.mjs`:
+
+```js
+export default { libraries: ["./plugfn-app.ts"] };
+```
+
+Then generate the tables:
+
+```sh
+npx superfunctions generate-schema --config superfunctions.config.mjs --library plugfn --dialect postgres
+```
+
+The command writes the Drizzle tables to `superfunctions/plugfn-schema.ts`. The declaration loads without a database, network, or secrets. Start the server only
+after provisioning its tables and await `plug.ready` before serving requests.
+
+Existing apps can still call the deprecated `plugFn(options)`. To migrate, pass the same options to
+`plugApp.createServer(options)`. If you create migrations with `superfunctions generate-migration`, keep the
+`plugFn(options)` call for now: that command looks for this call and does not read `plugApp` yet.
 
 ## Shared persistence and HTTP adapters
 
