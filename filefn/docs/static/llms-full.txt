@@ -3795,7 +3795,9 @@ const ctx = {
 const descriptor = await downloads.describe({ fileId, ctx, disposition, requestId, correlationId });
 
 // GET /files/:fileId/raw?disposition=inline|attachment
-const bytes = await downloads.proxy({ fileId, ctx, disposition, requestId, correlationId });
+// GET /files/:fileId/versions/:versionId/raw?disposition=inline|attachment
+// Pass the version ID from the route, or undefined on the current-version route.
+const bytes = await downloads.proxy({ fileId, versionId, ctx, disposition, requestId, correlationId });
 ```
 
 The `url` in a mount descriptor is whatever your `proxyUrl` returned, or a signed storage URL. The `proxyUrl` above returns a path from the root of your origin, so resolve it as is. Do not prepend FileFn's base path, which only the paths returned by FileFn's own router (`/proxy/...`) need:
@@ -10725,8 +10727,8 @@ confirmed the abort or while the session's own object may remain.
 ## Bound domain services
 
 The public `FileFn.services` bundle is available in `@filefn/server` 0.2.0.
-It contains `files`, `downloads`, `uploads`, `grants`, `shares`, `processing`, and `policies`.
-`downloads` is the file source for [`createDownloadMount`](https://filefn.com/docs/features/downloads#mounting-downloads-in-your-own-routes).
+It contains `files`, `uploads`, `grants`, `shares`, `processing`, and `policies`.
+The bundle gained `downloads` in a later version. It is the file source for [`createDownloadMount`](https://filefn.com/docs/features/downloads#mounting-downloads-in-your-own-routes).
 These are the same instances used by the facade and router, bound to the same
 schema, namespace, database, storage, policies, quota provider, and event emitter.
 No separately constructed service or table access is needed.

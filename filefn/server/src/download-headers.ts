@@ -499,7 +499,12 @@ function asFileFnError(error: unknown): { code: string; status: number } | null 
  * credentials cannot leak through them.
  */
 function failureOf(error: unknown): FailureShape {
-  const fileFnError = asFileFnError(error);
+  let fileFnError: ReturnType<typeof asFileFnError> = null;
+  try {
+    fileFnError = asFileFnError(error);
+  } catch {
+    // Upstream error properties may throw when read. Use the generic failure.
+  }
   if (fileFnError && KNOWN_ERROR_CODES.has(fileFnError.code)) {
     const status =
       Number.isInteger(fileFnError.status) && fileFnError.status >= 400 && fileFnError.status <= 599

@@ -140,8 +140,16 @@ describe('download mount proxy', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
-  it('sanitizes a storage failure after the first chunk', async () => {
+  it.each(['ordinary error', 'unreadable error metadata'] as const)('sanitizes a storage failure with %s after the first chunk', async (kind) => {
     const fakeCredential = 'test-storage-credential';
+    const storageError = new Error(`Storage request failed with ${fakeCredential}`);
+    if (kind === 'unreadable error metadata') {
+      Object.defineProperty(storageError, 'name', {
+        get() {
+          throw new Error('Storage error metadata is unavailable');
+        },
+      });
+    }
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({
       start(upstream) {
@@ -155,7 +163,7 @@ describe('download mount proxy', () => {
 
     expect(response.status).toBe(200);
     expect(await reader.read()).toEqual({ done: false, value: RASTER_BYTES });
-    controller.error(new Error(`Storage request failed with ${fakeCredential}`));
+    controller.error(storageError);
     await expect(reader.read()).rejects.toBeInstanceOf(FileFnError);
     await expect(reader.read()).rejects.toMatchObject({
       code: 'FILEFN_DOWNLOAD_UNAVAILABLE',

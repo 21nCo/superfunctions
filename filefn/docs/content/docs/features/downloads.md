@@ -109,7 +109,9 @@ const ctx = {
 const descriptor = await downloads.describe({ fileId, ctx, disposition, requestId, correlationId });
 
 // GET /files/:fileId/raw?disposition=inline|attachment
-const bytes = await downloads.proxy({ fileId, ctx, disposition, requestId, correlationId });
+// GET /files/:fileId/versions/:versionId/raw?disposition=inline|attachment
+// Pass the version ID from the route, or undefined on the current-version route.
+const bytes = await downloads.proxy({ fileId, versionId, ctx, disposition, requestId, correlationId });
 ```
 
 The `url` in a mount descriptor is whatever your `proxyUrl` returned, or a signed storage URL. The `proxyUrl` above returns a path from the root of your origin, so resolve it as is. Do not prepend FileFn's base path, which only the paths returned by FileFn's own router (`/proxy/...`) need:
