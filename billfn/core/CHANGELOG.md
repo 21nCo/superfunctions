@@ -61,12 +61,16 @@
   Existing rows need no backfill.
 - A catalog trial (`trialDays`) is offered once per billing account and plan
   family. The family is the plan's `family`, or its `planKey` when none is set.
-  An account that already had a trial in that family, also one it canceled, gets
-  the checkout without a trial. Checkouts opened before a completed trial is
-  recorded can each offer one. The checkout response says in `trialApplied`
-  whether BillFn applied the trial. The rule applies to Dodo prices with
-  `trialDays`; Apple manages its own introductory offers. Upgrade
-  `@billfn/provider-dodo` together with this version.
+  An account with a recorded trial in that family, also one it canceled, gets
+  the checkout without a trial. BillFn counts a subscription from a completed
+  checkout for which this version offered the trial, and a subscription stored
+  as `trialing` or with a `trialEnd`. A Dodo trial started with core 0.9.x is
+  not recorded this way, so that account can get one more trial. Checkouts
+  opened before a completed trial is recorded can each offer one. The checkout
+  response says in `trialApplied` whether BillFn applied the trial. The rule
+  applies to prices with `trialDays` whose adapter sets `checkoutTrialOverride`,
+  as `@billfn/provider-dodo` does; Apple manages its own introductory offers.
+  Upgrade `@billfn/provider-dodo` together with this version.
 - `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
   part, and a config with any other provider is refused at start-up. While the reservation holds,
   a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
