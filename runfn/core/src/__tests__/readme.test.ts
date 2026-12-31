@@ -67,8 +67,8 @@ it("type-checks the Node examples in all five READMEs", async () => {
   expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, host)).toBe("");
 }, 20_000);
 
-it("runs the README quick start with the settings file and stops its machine", async () => {
-  const { readme, examples } = await readExamples("core");
+it.each(["core", "ssh"])("runs the %s README quick start with the settings file and stops its machine", async (name) => {
+  const { readme, examples } = await readExamples(name);
   const config = examples.get("ssh-config.mjs")!.replace(/^export /m, "");
   const quickStart = examples.get("quick-start.mjs")!.replace(/^import .*;\n/gm, "");
 

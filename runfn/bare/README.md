@@ -14,7 +14,7 @@ npm install runfn
 
 Install the [SSH adapter](https://github.com/21nCo/superfunctions/blob/dev/runfn/ssh/README.md) with `npm install @runfn/ssh`. Use Node.js 20.19 or later and a reachable Linux host with a dedicated SSH login.
 
-On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
+On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the listing reports `Missing privilege separation directory: /run/sshd`, start SSH on the trusted console with `sudo systemctl start ssh.service` on Debian or Ubuntu (or `sudo systemctl start sshd.service` on distributions such as Fedora and RHEL), then run the listing again. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
 
 If the configured host key file is already public, fingerprint it directly. If a private host key has no matching `.pub` file, derive and fingerprint its public key on the trusted console with `sudo ssh-keygen -y -f /path/to/active_host_key | ssh-keygen -l -E sha256 -f -`.
 
@@ -108,7 +108,7 @@ If SSH refused the connection or did not answer in time, check the host and port
 
 If `systemctl --user show default.target --property=LoadState --value` fails to print `loaded` as the dedicated login, ask the administrator to run `sudo systemctl start "user@$(id -u runner).service"` on the server, replacing `runner` with your SSH login. Rerun the check as the dedicated login and look for `loaded`.
 
-RunFn requires lingering, which keeps the user manager available after a restart. As the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
+RunFn requires lingering, which keeps the user manager available after a restart. In a signed-in session as the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
 
 Save this as `files.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env files.mjs`. It creates a fresh local directory and prints where the downloaded copies landed.
 

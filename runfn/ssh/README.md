@@ -6,7 +6,7 @@
 
 Use Node.js 20.19 or later and OpenSSH 8.5 or later on your computer. Install the SDK and the SSH adapter with `npm install @runfn/core @runfn/ssh`.
 
-On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
+On the server's trusted console, run `sudo sshd -T | grep '^hostkey '` to list the configured host key files. If the listing reports `Missing privilege separation directory: /run/sshd`, start SSH on the trusted console with `sudo systemctl start ssh.service` on Debian or Ubuntu (or `sudo systemctl start sshd.service` on distributions such as Fedora and RHEL), then run the listing again. If the running SSH server uses a custom configuration, pass its `-f` and `-o` options to `sshd -T`. Run `ssh-keygen -l -E sha256 -f /path/to/active_host_key.pub` on the `.pub` file beside a key the server uses, or ask the administrator for the fingerprint. Use that independently verified `SHA256:…` value for `RUNFN_SSH_HOST_FINGERPRINT`.
 
 If the configured host key file is already public, fingerprint it directly. If a private host key has no matching `.pub` file, derive and fingerprint its public key on the trusted console with `sudo ssh-keygen -y -f /path/to/active_host_key | ssh-keygen -l -E sha256 -f -`.
 
@@ -64,15 +64,46 @@ Run these commands on the Linux server as the dedicated SSH login. RunFn names t
 | --- | --- |
 | Node.js 20.19 or later on the SSH login's PATH | `node --version` |
 | cgroup v2 | `if test -r /sys/fs/cgroup/cgroup.controllers; then echo "cgroup v2 available"; else echo "no cgroup v2"; false; fi` |
-| Lingering enabled for the login | `loginctl show-user "$(id -u)" -p Linger --value` should print `yes`. |
+| Lingering enabled for the login | In a signed-in session, `loginctl show-user "$(id -u)" -p Linger --value` should print `yes`. |
 | systemd user manager available | `systemctl --user show default.target --property=LoadState --value` should print `loaded`. |
 | `flock` available | `flock --version` |
 
 If `systemctl --user show default.target --property=LoadState --value` fails to print `loaded` as the dedicated login, ask the administrator to run `sudo systemctl start "user@$(id -u runner).service"` on the server, replacing `runner` with your SSH login. Rerun the check as the dedicated login and look for `loaded`.
 
-RunFn requires lingering, which keeps the user manager available after a restart. As the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
+RunFn requires lingering, which keeps the user manager available after a restart. In a signed-in session as the dedicated login, run `loginctl show-user "$(id -u)" -p Linger --value`. If it prints `no`, ask the administrator to run `sudo loginctl enable-linger runner` on the server for your SSH login, then rerun the check and look for `yes`.
 
 Commands and services start with `PATH=/usr/local/bin:/usr/bin:/bin`. Run `env PATH=/usr/local/bin:/usr/bin:/bin node --version` on the server to check that the examples can find Node.js there.
+
+## Run one command
+
+Save this as `quick-start.mjs` next to `ssh-config.mjs` and run `node --env-file=runfn-ssh.env quick-start.mjs`.
+
+<!-- example:quick-start.mjs -->
+```js
+import { runfn } from "@runfn/core";
+import { ssh } from "@runfn/ssh";
+import { sshConfig } from "./ssh-config.mjs";
+
+const adapter = await ssh({ ...sshConfig(), mode: "folder", isolation: "none" });
+try {
+  const run = runfn({ providers: [adapter] });
+  const output = await run.machines.use({
+    provider: "ssh",
+    maxLifeMs: 120_000,
+    leaseMs: 60_000,
+  }, async (machine) => {
+    const result = await machine.exec(["printf", "%s", "Hello from RunFn"], { timeoutMs: 5_000 });
+    if (result.reason !== "exited" || result.exitCode !== 0)
+      throw new Error(`Command ${result.reason} (exit code ${result.exitCode ?? "unavailable"}). stderr: ${result.stderr || "(empty)"}`);
+    return result.stdout;
+  });
+  console.log(output);
+} finally {
+  await adapter.close();
+}
+```
+
+`machines.use` asks the provider to stop the machine after the callback returns or throws.
 
 ## Start a lasting service
 
