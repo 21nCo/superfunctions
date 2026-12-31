@@ -279,7 +279,8 @@ export function createSveltePartAction(
           emptyTextField(node, typedText);
         } else if (typedText && (nextValue === null ? isNew : typedText.isOwn(nextValue))) {
           // The field's own text is not its default, so it is no attribute. An element the app swapped in gets it here.
-          if (typedText.text !== undefined && !holdsValue(field, nextValue ?? typedText.text)) field.value = typedText.text;
+          // Writing the edit makes a replacement stop following its default, even when the values match.
+          if (typedText.text !== undefined && (isNew || !holdsValue(field, nextValue ?? typedText.text))) field.value = typedText.text;
           delete attributes.value;
         }
       }

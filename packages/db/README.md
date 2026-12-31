@@ -190,6 +190,31 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Text searches with `contains`, `starts_with` and `ends_with`
+
+On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
+backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only
+when the text contains one of these three characters.
+Drizzle always adds `ESCAPE '!'`. The notes below describe Kysely.
+
+- On a PostgreSQL `bytea` column, `ESCAPE` fails with error 42883 under default
+  parameter inference. Plain `LIKE` works when the pattern resolves to `bytea`,
+  as it does with node-postgres. PGlite needs a type-17 serializer that returns the
+  string.
+- On SQLite, plain `LIKE` calls a replaced two-argument `like` function. A
+  search with `ESCAPE` uses SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+- `ESCAPE` prevents SQLite from using the trigram index of a full-text table
+  for `LIKE`. Plain `LIKE` can use it.
+- SQLite's built-in `LIKE` limits the pattern to 50,000 bytes by default, and a
+  longer pattern makes the query fail. When Kysely adds `ESCAPE`, each
+  `%`, `_`, `!` and `\` in the search text takes one more byte.
+
+SQLite's built-in `LIKE` compares the pattern and stored text only up to a NUL
+character. A replacement `like` function handles NUL characters according to its
+own implementation.
+The built-in length limit counts the whole pattern, including bytes after a NUL.
+
 ### Case-insensitive substring filters
 
 Use `operator: 'icontains'` with a string value to select rows whose text field
@@ -370,6 +395,34 @@ With Drizzle, `upsert` and `deleteManyReturning`
 still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
+
+### NULL placement in ordering
+
+Databases disagree on where `NULL` sorts: PostgreSQL puts it last in ascending
+order, SQLite and MySQL put it first. Set `nulls` on an `orderBy` term to choose:
+
+```typescript
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [],
+  orderBy: [
+    { field: 'dueDate', direction: 'asc', nulls: 'last' },
+    { field: 'id', direction: 'asc' },
+  ],
+});
+```
+
+- `nulls` is `'first'` or `'last'` and does not depend on `direction`. On an adapter
+  that supports it, any other value throws a `TypeError` before a query runs.
+- Each term has its own setting. A term without `nulls` keeps the adapter's
+  default order.
+- `NULL` values of one field are equal, so the next term orders those rows.
+
+Check `adapter.capabilities.operations.orderNullPlacement === true` before using
+`nulls`. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+it. An adapter without this capability, such as Kysely or Prisma, throws
+`OperationNotSupportedError` before a query runs whenever `nulls` is set, even to an
+invalid value.
 
 ### Namespace Isolation
 

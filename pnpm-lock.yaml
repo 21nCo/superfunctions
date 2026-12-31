@@ -2423,6 +2423,9 @@ importers:
       '@types/node':
         specifier: ^20.0.0
         version: 20.19.43
+      '@watchfn/browser':
+        specifier: 0.0.4
+        version: link:../../watchfn/agents/browser
       ajv:
         specifier: 8.17.1
         version: 8.17.1
@@ -3555,7 +3558,7 @@ importers:
         specifier: 0.1.1
         version: link:../../packages/files
       '@superfunctions/storage-local':
-        specifier: 0.3.0
+        specifier: 0.3.1
         version: link:../../packages/storage-local
       '@types/node':
         specifier: ^22.0.0
@@ -3893,7 +3896,7 @@ importers:
         specifier: 0.4.4
         version: link:../processing
       '@superfunctions/storage-local':
-        specifier: 0.3.0
+        specifier: 0.3.1
         version: link:../../packages/storage-local
       '@types/node':
         specifier: ^22.0.0
@@ -5193,7 +5196,7 @@ importers:
         specifier: 0.1.3
         version: link:../react
       '@uifn/components-react':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../../uifn/components-react
     devDependencies:
       '@mdfn/markdown':
@@ -5236,7 +5239,7 @@ importers:
         specifier: 0.1.3
         version: link:../solid
       '@uifn/components-solid':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../../uifn/components-solid
     devDependencies:
       '@mdfn/markdown':
@@ -5273,7 +5276,7 @@ importers:
         specifier: 0.1.3
         version: link:../svelte
       '@uifn/components-svelte':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../../uifn/components-svelte
     devDependencies:
       '@mdfn/markdown':
@@ -8324,7 +8327,7 @@ importers:
   secfn/admin:
     dependencies:
       '@secfn/server':
-        specifier: 0.0.4
+        specifier: 0.0.6
         version: link:../server
       '@superfunctions/admin':
         specifier: 0.1.9
@@ -8343,7 +8346,7 @@ importers:
   secfn/cli:
     dependencies:
       '@secfn/core':
-        specifier: 0.0.5
+        specifier: 0.0.6
         version: link:../core
       '@secfn/runtime':
         specifier: 0.0.2
@@ -8519,14 +8522,14 @@ importers:
   secfn/server:
     dependencies:
       '@secfn/core':
-        specifier: 0.0.5
+        specifier: 0.0.6
         version: link:../core
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
       '@superfunctions/middleware':
-        specifier: 0.3.2
-        version: 0.3.2(@superfunctions/db@0.4.0(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.2))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4))
+        specifier: 0.4.1
+        version: link:../../packages/middleware
     devDependencies:
       '@superfunctions/db':
         specifier: 0.4.0
@@ -8706,7 +8709,7 @@ importers:
         specifier: 0.0.34
         version: link:../uifn/components
       '@uifn/components-svelte':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../uifn/components-svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -8800,7 +8803,7 @@ importers:
   uifn/adapter-kit:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
     devDependencies:
       '@types/node':
@@ -8819,11 +8822,11 @@ importers:
   uifn/bare:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
     devDependencies:
       '@uifn/registry':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../registry
 
   uifn/catalog: {}
@@ -8994,7 +8997,7 @@ importers:
         specifier: 0.0.34
         version: link:../components
       '@uifn/react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../react
       '@uifn/recipes':
         specifier: 0.0.19
@@ -9028,16 +9031,16 @@ importers:
         specifier: 0.0.34
         version: link:../components
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/solid':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../solid
     devDependencies:
       '@testing-library/jest-dom':
@@ -9074,7 +9077,7 @@ importers:
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/svelte':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../svelte
     devDependencies:
       '@sveltejs/package':
@@ -9087,7 +9090,7 @@ importers:
         specifier: ^5.3.1
         version: 5.4.2(svelte@5.56.10(@typescript-eslint/types@8.47.0))(vite@8.2.6(@types/node@20.19.43)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3))(vitest@4.1.12)
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
       jsdom:
         specifier: ^27.0.1
@@ -9139,13 +9142,13 @@ importers:
         specifier: 0.0.34
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../components-react
       '@uifn/react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../react
       '@uifn/registry':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../registry
       react:
         specifier: ^19.0.0
@@ -9186,7 +9189,7 @@ importers:
         specifier: ^18.2.0
         version: 18.3.31
       '@uifn/components-react':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../components-react
       '@uifn/components-svelte':
         specifier: 0.0.33
@@ -9286,7 +9289,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       tabbable:
         specifier: ^6.5.0
@@ -9345,16 +9348,16 @@ importers:
         version: link:shared
     devDependencies:
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../react
       '@uifn/solid':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../solid
       '@uifn/svelte':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../svelte
       axe-core:
         specifier: 4.13.0
@@ -9601,13 +9604,13 @@ importers:
   uifn/react:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
     devDependencies:
       '@testing-library/dom':
@@ -9725,7 +9728,7 @@ importers:
   uifn/shell:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/theme':
         specifier: 0.0.16
@@ -9747,16 +9750,16 @@ importers:
   uifn/shell-svelte:
     dependencies:
       '@uifn/components-svelte':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../components-svelte
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
       '@uifn/shell':
         specifier: 0.1.0-experimental.16
         version: link:../shell
       '@uifn/svelte':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -9793,13 +9796,13 @@ importers:
   uifn/solid:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
     devDependencies:
       '@testing-library/jest-dom':
@@ -9833,7 +9836,7 @@ importers:
   uifn/storybook:
     dependencies:
       '@uifn/registry':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../registry
       '@uifn/theme':
         specifier: 0.0.16
@@ -9864,13 +9867,13 @@ importers:
         specifier: 0.0.34
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../components-react
       '@uifn/components-solid':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../components-solid
       '@uifn/components-svelte':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../components-svelte
       react:
         specifier: 18.3.1
@@ -9909,13 +9912,13 @@ importers:
   uifn/svelte:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.51
+        specifier: 0.0.53
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.50
+        specifier: 0.0.52
         version: link:../dom
     devDependencies:
       '@sveltejs/package':
@@ -28949,12 +28952,6 @@ snapshots:
       '@superfunctions/observability': link:packages/observability
     optionalDependencies:
       '@superfunctions/db': 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
-
-  '@superfunctions/middleware@0.3.2(@superfunctions/db@0.4.0(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.2))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4))':
-    dependencies:
-      '@superfunctions/observability': link:packages/observability
-    optionalDependencies:
-      '@superfunctions/db': 0.4.0(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.2))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
 
   '@superfunctions/oauth-core@0.1.0(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)':
     dependencies:

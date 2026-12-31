@@ -7,6 +7,16 @@ search text has `%`, `_` or a backslash in it. Each character now stands for
 itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
 Before, such a search could miss rows or match other rows.
 
+Kysely uses `LIKE … ESCAPE '!'` when the search text contains `%`, `_` or a
+backslash and plain `LIKE` for other text.
+
+- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the pattern
+  resolves to `bytea`. With default parameter inference, adding `ESCAPE` fails
+  with error 42883, including a search for a byte escape such as `\000`.
+- On SQLite, plain `LIKE` still calls a replaced two-argument `like` function.
+  Searches that need `ESCAPE` use SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,

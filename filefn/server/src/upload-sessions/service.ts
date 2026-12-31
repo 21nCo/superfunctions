@@ -1018,8 +1018,8 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return storageRef(target ?? resolveStorageTarget({}), key);
   }
 
-  // 'claimed' while the file of an import an earlier version left unfinished
-  // exists: the import is never finished, but the object can still be copied, so
+  // 'claimed' while the file still points at an import an earlier version left
+  // unfinished: the import cannot finish, but the object can still be copied, so
   // it and the session row that records it both stay. It wins over a reference,
   // which may be to a copy under the same key on another target. 'referenced'
   // when a version or artifact uses the object: its file owns it.

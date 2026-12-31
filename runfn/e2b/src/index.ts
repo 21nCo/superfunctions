@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { ConnectionOpts, SandboxOpts, SnapshotInfo as E2BSnapshot } from "e2b";
 import {
-  RunFnError, validateWorkspacePath, type AdapterCreateOptions, type AdapterMachine,
+  protectAdapterText, RunFnError, validateWorkspacePath, type AdapterCreateOptions, type AdapterMachine,
   type MachineMetadata, type RunFnAdapter, type RunFnErrorCode,
 } from "@runfn/core";
 import { runCommand } from "./execution.js";
@@ -77,9 +77,12 @@ export function e2b(options: E2BOptions): E2BAdapter {
 export function makeAdapter(options: E2BOptions, makeSandbox: (connection: ConnectionOpts) => E2BSandbox): E2BAdapter {
   const { apiKey, domain = "e2b.app", plan = "pro" } = options;
   if (typeof apiKey !== "string" || !apiKey.trim() || /[^\x21-\x7e]/.test(apiKey) ||
-      typeof domain !== "string" || domain.includes(apiKey) ||
+      typeof domain !== "string" ||
       !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(domain) || domain.includes("..") ||
       (plan !== "pro" && plan !== "hobby")) throw new RunFnError("INVALID_INPUT");
+  const text = protectAdapterText([apiKey]);
+  if (text.contains(domain)) throw new RunFnError("INVALID_INPUT");
+  const safeError = (error: unknown, fallback?: RunFnErrorCode) => text.error(mapError(error, fallback));
   const maxLifeMs = plan === "hobby" ? HOUR : 24 * HOUR;
   const keyBytes = Buffer.from(apiKey);
   let sdk: E2BSandbox;
@@ -87,14 +90,14 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     sdk = makeSandbox({ apiKey, domain, apiUrl: `https://api.${domain}`, debug: false, retries: 0,
       requestTimeoutMs: CONTROL_TIMEOUT });
   } catch (error) {
-    throw mapError(error);
+    throw safeError(error);
   }
   const attempts = new Map<string, Creation>();
   const handles = new Map<string, SandboxHandle>();
   const mutations = new Map<string, Promise<unknown>>();
 
   function safeText(value: string, code: RunFnErrorCode = "INVALID_INPUT"): string {
-    if (typeof value !== "string" || !value || value.includes(apiKey)) throw new RunFnError(code);
+    if (typeof value !== "string" || !value || text.contains(value)) throw new RunFnError(code);
     return value;
   }
 
@@ -106,7 +109,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     const entries = Object.entries(labels ?? {});
     for (const [key, value] of entries) {
       safeText(key);
-      if (typeof value !== "string" || value.includes(apiKey) || INTERNAL_LABELS.has(key)) {
+      if (typeof value !== "string" || text.contains(value) || INTERNAL_LABELS.has(key)) {
         throw new RunFnError("INVALID_INPUT");
       }
     }
@@ -117,7 +120,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     try {
       return await call();
     } catch (error) {
-      throw mapError(error, fallback);
+      throw safeError(error, fallback);
     }
   }
 
@@ -126,7 +129,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     try {
       return await call();
     } catch (error) {
-      throw wasRefused(error) ? mapError(error) : unknown();
+      throw wasRefused(error) ? safeError(error) : unknown();
     }
   }
 
@@ -147,7 +150,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
     const leaseMs = Number(metadata[META.lease]);
     if (!positive(leaseMs)) return null;
     const visible = Object.fromEntries(Object.entries(metadata).filter(([key, value]) =>
-      !INTERNAL_LABELS.has(key) && !key.includes(apiKey) && !value.includes(apiKey)));
+      !INTERNAL_LABELS.has(key) && !text.contains(key) && !text.contains(value)));
     return { id, state, expiresAt, metadata: visible,
       ...(state === "running" && { leaseMs, leaseExpiresAt: Math.min(endAt, expiresAt) }) };
   }
@@ -242,7 +245,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       await adapter.stop(id);
       if (await lookup(id)) throw new RunFnError("STOP_FAILED");
     } catch (error) {
-      const failure = mapError(error);
+      const failure = safeError(error);
       throw new RunFnError(failure.code, { ...failure, mayHaveRun: true });
     }
     throw unknown();
@@ -257,7 +260,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       if (error instanceof E2BResponseError && error.semanticCode === "idempotency_request_mismatch") {
         return resolveLost(creation);
       }
-      throw wasRefused(error) ? mapError(error) : unknown();
+      throw wasRefused(error) ? safeError(error) : unknown();
     }
     try {
       const id = safeText(allocation.sandboxId, "PROVIDER_UNAVAILABLE");
@@ -380,7 +383,7 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
       } catch {
         throw unknown();
       }
-      throw mapError(error);
+      throw safeError(error);
     }
   }
 
@@ -563,14 +566,14 @@ export function makeAdapter(options: E2BOptions, makeSandbox: (connection: Conne
 
     exec: (id, options) => invoke(async () => {
       const { sandbox } = await running(id);
-      return runCommand(sandbox, apiKey, options);
+      return runCommand(sandbox, text, options);
     }),
 
     upload: (id, path, source) => transfer(id, path, undefined, (sandbox, target, signal) =>
-      singleFile(sandbox, keyBytes, signal).upload(target, source)),
+      singleFile(sandbox, keyBytes, text, signal).upload(target, source)),
 
     download: (id, path) => transfer(id, path, undefined, (sandbox, origin, signal) =>
-      singleFile(sandbox, keyBytes, signal).download(origin)),
+      singleFile(sandbox, keyBytes, text, signal).download(origin)),
 
     archiveUpload: (id, path, source, options) => transfer(id, path, options?.signal, (sandbox, target, signal) =>
       archiveTransfer(sandbox, keyBytes, signal).upload(target, source)),
