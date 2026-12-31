@@ -9,17 +9,10 @@ const READER_PLACE = "docs-site:reader-place";
 
 const EARLY_READER = "docsSiteReaderScrolled";
 
-/** Runs in the page's head: notes a reader who scrolls the heading away before the page's own scripts have started. */
+/** Runs in the page's head: notes a reader who scrolls before the page's own scripts have started. */
 export const earlyReaderScript = `<script>(() => {
-  let top;
-  const headingTop = () => {
-    try { return document.getElementById(decodeURIComponent(location.hash.slice(1)))?.getBoundingClientRect().top; } catch {}
-  };
-  const input = () => { top ??= headingTop(); };
-  for (const type of ${JSON.stringify(READER_INPUT)}) addEventListener(type, input, { capture: true, passive: true });
-  addEventListener("scroll", () => {
-    if (top !== undefined && Math.abs(headingTop() - top) > 2) window.${EARLY_READER} = true;
-  }, { passive: true });
+  const input = () => addEventListener("scroll", () => { window.${EARLY_READER} = true; }, { once: true, passive: true });
+  for (const type of ${JSON.stringify(READER_INPUT)}) addEventListener(type, input, { once: true, capture: true, passive: true });
 })()</${"script"}>`;
 
 const keepReaderPlace = () => history.replaceState({ ...history.state, [READER_PLACE]: true }, "");
