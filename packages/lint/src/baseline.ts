@@ -93,11 +93,12 @@ function parseBaseline(text: string): BaselineEntry[] {
   return entries;
 }
 
-async function readBaseline(cwd: string, file: string, atBase?: () => Promise<string | undefined>) {
+async function readBaseline(cwd: string, file: string, atBase?: () => Promise<string | undefined>, update?: boolean) {
   try {
     const read = atBase ?? (async () => readProjectSourceFile(file, await realpath(cwd)));
     let source = await read();
     const stat = atBase ? undefined : await fileStat(file);
+    if (update) await requireCompleteCheckout(cwd, source === undefined && !stat ? file : undefined);
     // Another update may have just published the first baseline.
     if (stat && (!stat.isFile() || (source ??= await read()) === undefined)) throw new Error(BASELINE_FILE_ERROR);
     return new Map((source === undefined ? [] : parseBaseline(source)).map(entry => [key(entry), entry]));
@@ -166,7 +167,6 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const policy = createPolicy(project, at.slice(0, 10));
   const mode = flags.ratchet ?? policy.ratchet?.scope ?? 'adopted';
   const file = resolveProjectPath(cwd, flags.baseline ?? policy.ratchet?.baseline ?? DEFAULT_BASELINE, 'lint baseline');
-  if (flags.updateBaseline) await requireCompleteCheckout(cwd);
   const [changed, exceptionText] = await Promise.all([
     flags.changedSince === undefined ? undefined : changedSince(cwd, flags.changedSince),
     flags.changedSince === undefined ? '' : readExceptionText(cwd, flags.exceptionText),
@@ -174,7 +174,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   // A change under review cannot raise its own allowance. Updates still modify the local baseline.
   const atBase = flags.updateBaseline ? undefined : changed?.baseFile(file);
   const [previous, proposed] = await Promise.all([
-    readBaseline(cwd, file, atBase),
+    readBaseline(cwd, file, atBase, flags.updateBaseline),
     atBase ? readBaseline(cwd, file) : undefined,
   ]);
   if (changed && flags.updateBaseline) {

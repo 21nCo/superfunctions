@@ -787,6 +787,26 @@ describe('changed files and exception evidence', () => {
 
   const incomplete = 'Updating the lint baseline requires a complete Git checkout.';
 
+  it('refuses to recreate a tracked baseline after an unstaged deletion', async () => {
+    const baseline = '.superfunctions/saved counts.json';
+    const path = join(cwd, baseline);
+    await write(source, 'legacy();');
+    await lint({ ...allow, baseline });
+    const saved = await readFile(path, 'utf8');
+    commit('Save tracked lint allowances');
+    await rm(path);
+    await write(source, 'modern();');
+    await write('src/new.ts', 'legacy();');
+
+    for (const flags of [allow, confirm, { updateBaseline: true }]) {
+      await expect(lint({ ...flags, baseline })).rejects.toThrow(
+        "The saved lint baseline is missing. Run git restore -- ':(literal).superfunctions/saved counts.json' to recover it.");
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    git('restore', '--', `:(literal)${baseline}`);
+    expect(await readFile(path, 'utf8')).toBe(saved);
+  });
+
   it.each(['source', 'baseline', 'skip-worktree'])('refuses all updates when Git skips the %s', async omitted => {
     await write(source, 'legacy();');
     await lint(allow);

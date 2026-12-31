@@ -3,7 +3,7 @@ import { realpath } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { contains } from './severity.js';
+import { contains, relativePath } from './severity.js';
 
 const exec = promisify(execFile);
 const physicalPath = promisify(realpath.native);
@@ -35,7 +35,7 @@ function uniqueUnicodePaths(files: Iterable<string>) {
   return paths;
 }
 
-export async function requireCompleteCheckout(cwd: string) {
+export async function requireCompleteCheckout(cwd: string, missingBaseline?: string) {
   const options = { env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 };
   const root = await exec('git', ['rev-parse', '--show-toplevel'], { ...options, cwd })
     .then(({ stdout }) => stdout.replace(/\r?\n$/, ''))
@@ -54,7 +54,17 @@ export async function requireCompleteCheckout(cwd: string) {
       await check(submodule, ['--git-dir=.git', '--work-tree=.']);
     }
   }
-  if (root !== undefined) await check(root);
+  if (root === undefined) return;
+  await check(root);
+  if (missingBaseline !== undefined) {
+    const path = relativePath(cwd, missingBaseline);
+    const pathspec = `:(literal)${path}`;
+    const { stdout } = await exec('git', ['ls-files', '-z', '--', pathspec], { ...options, cwd });
+    if (stdout.split('\0').includes(path)) {
+      const quoted = `'${pathspec.replaceAll("'", "'\\''")}'`;
+      throw new Error(`The saved lint baseline is missing. Run git restore -- ${quoted} to recover it.`);
+    }
+  }
 }
 
 /** Git can precompose names even after the directory entry that supplied the baseline spelling is gone. */
