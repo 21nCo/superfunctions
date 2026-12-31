@@ -486,6 +486,15 @@ describe("Authorization echoes (SEC-75)", () => {
     expect(context.clean(later)).toBe(`echo ${replacement} ${safe}`);
   }
 
+  function checksEcho(first: string, expected: string, later: string, echo: string, replacement = marker) {
+    const context = createRedactionContext({ marker: replacement });
+    const clean = context.clean(first);
+    expect(clean).toBe(expected);
+    expect(context.clean(later)).toBe(echo);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(later)).toBe(echo);
+  }
+
   it.each(["Basic", "Bot"])("1: remembers a credential after %s and a marker", (scheme) => {
     const shown = scheme === "Basic" ? "Basic " : "";
     hidesInPlaceAndOnEcho(`Authorization: ${scheme} ${marker} ${credential}`, credential, `Authorization: ${shown}${marker}`);
@@ -505,8 +514,8 @@ describe("Authorization echoes (SEC-75)", () => {
     expect(context.clean(later)).toBe(`echo ${marker} ${marker} configured`);
   });
 
-  it("4: remembers a schemeless credential and keeps the following prose", () => {
-    hidesInPlaceAndOnEcho("Authorization: test/cred+1= rejected", "test/cred+1=", `Authorization: ${marker}`);
+  it("4: remembers both candidates after an ambiguous schemeless credential", () => {
+    checksEcho("Authorization: test/cred+1= rejected", `Authorization: ${marker}`, "echo test/cred+1= request rejected", `echo ${marker} request ${marker}`);
   });
 
   it.each([
@@ -526,11 +535,11 @@ describe("Authorization echoes (SEC-75)", () => {
 
   it("8: reads the marker in source text when it contains a written escape", () => {
     const replacement = String.raw`~\x78~`;
-    hidesInPlaceAndOnEcho(`Authorization: ${replacement} Basic ${credential}`, credential, `Authorization: ${replacement}`, "Basic configured", replacement);
+    checksEcho(`Authorization: ${replacement} Basic ${credential}`, `Authorization: ${replacement}`, `echo ${credential} Basic configured`, `echo ${replacement} ${replacement} configured`, replacement);
   });
 
   it("9: skips the whole two-word placeholder before the scheme", () => {
-    hidesInPlaceAndOnEcho(`Authorization: [not shown] Basic ${credential}`, credential, `Authorization: ${marker}`, "shown] Basic configured");
+    checksEcho(`Authorization: [not shown] Basic ${credential}`, `Authorization: ${marker}`, `echo ${credential} shown] Basic configured`, `echo ${marker} ${marker} Basic configured`);
   });
 
   it("10: remembers a parameter-shaped credential after a marker and Basic", () => {
@@ -542,7 +551,7 @@ describe("Authorization echoes (SEC-75)", () => {
   });
 
   it("12: uses the marker before matching a scheme of the same spelling", () => {
-    hidesInPlaceAndOnEcho("Authorization: Digest Basic disabled", "disabled", "Authorization: Digest Digest", "Basic auth", "Digest");
+    checksEcho("Authorization: Digest Basic disabled", "Authorization: Digest Digest", "echo disabled Basic auth", "echo Digest Digest auth", "Digest");
   });
 
   it.each(["AWS4-HMAC-SHA256", "Basic"])("13: keeps public scheme %s and its comma-separated suffix readable on echo", (scheme) => {

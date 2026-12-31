@@ -1403,6 +1403,14 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     const replacement = valueStart >= 0 ? replacementEnd(valueStart, to, true) : -1;
     let afterReplacement = replacement >= 0;
     if (afterReplacement) {
+      // The first word can be both the renderer's scheme and the marker. Keep the original credential candidate.
+      if (from > valueStart) learnToken(from, to, quotes, false, scheme);
+      else if (replacement !== valueStart + marker.length || !written.startsWith(marker, valueStart)) {
+        const firstEnd = wordEnd(valueStart);
+        const closesPlaceholder = input[firstEnd - 1] === PLACEHOLDER_END.get(input[valueStart]);
+        // The old word boundary can split an escaped marker or a placeholder with spaces.
+        if (firstEnd !== replacement || !closesPlaceholder) learnToken(skipBlanks(firstEnd), to, quotes, false, "");
+      }
       start = skipBlanks(replacement);
       if (start === to) return false;
       const word = wordEnd(start);
@@ -1431,8 +1439,6 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
         }
         if (TOKEN68.test(first) && !SCHEME_TOKEN.test(first)) {
           learnToken(start, to, quotes, true, "");
-          // A malformed prefix can precede a second candidate or a known scheme word.
-          if (!isSchemeName(written.slice(next, wordEnd(next))) && !credentialLike(next, to, quotes)) return false;
         }
         scheme = first.toLowerCase();
         start = next;
