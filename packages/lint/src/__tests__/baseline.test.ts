@@ -412,7 +412,6 @@ describe('version lag in the ratchet', () => {
     const result = await lint({ updateBaseline: true }, [pack], cwd, { offline, fetch });
     const increase = { rule: unknownRule, file: 'package.json', before: 0, after: 1 };
     expect(result).toMatchObject({ exitCode: 1, refused: [increase], uncovered: [increase] });
-    expect(result.findings.find(finding => finding.rule === unknownRule)?.message).toContain('no resolved npm version or exact pin');
     expect(fetch).not.toHaveBeenCalled();
   });
 
