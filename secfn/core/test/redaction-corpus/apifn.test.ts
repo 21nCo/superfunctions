@@ -131,6 +131,8 @@ describe("ApiFn corpus cases", () => {
     expect(runSourceCheck({ ...spec, sourceOverride: changed }).passed).toBe(false);
   });
 
+  // Block 1207 is now also replayed in full through public redactUrl and required by the 34-block test below;
+  // partialReportBlocks records the earlier split of that list.
   it("accounts for 90 split-reference report blocks, including the partial benchmark, and all 14 logfn-boundary blocks", async () => {
     const uniqueReportBlocks = [
       138, 184, 193, 281, 295, 438, 445, 452, 544, 552,
@@ -707,6 +709,200 @@ describe("ApiFn corpus cases", () => {
       echo: undefined,
     }]);
     expect(run.details).toEqual({ member: true, withheld: false });
+  });
+
+  it.each([
+    ["report/1207-scheme-values-work-public", "redactUrl"],
+  ] as const)("times the large work input of %s through public %s", async (id, entry) => {
+    const testCase = replayCase(id);
+    const work = workInputs.get(testCase.id)!;
+    expect(work.publicRedactor).toBe(true);
+    expect(work.mode).toBe("fastest-3");
+    expect(work.sizes).toEqual([2000, 16_000]);
+    const smallInput = work.at(work.sizes[0]);
+    const largeInput = work.at(work.sizes[1]);
+    const spy = vi.spyOn(redactors, entry);
+    try {
+      const run = await apifnDriver.run(testCase, buildInput(testCase));
+      expect(spy.mock.calls.map(([input]) => input)).toEqual([
+        largeInput, largeInput, largeInput,
+        smallInput, smallInput, smallInput, smallInput,
+      ]);
+      expect(run.details?.linear).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("requires dedicated manifest entries for all 34 split-reference report blocks including 1207", () => {
+    const dedicatedReportBlocks = [
+      53, 138, 184, 193, 262, 281, 295, 357, 438, 445, 452, 544, 552,
+      631, 648, 660, 818, 828, 838, 848, 861, 873, 990, 1017, 1028, 1048,
+      1068, 1135, 1140, 1167, 1199, 1207, 1243, 1255,
+    ];
+    const reportCovered = new Set(
+      apifnReportCases
+        .filter((c) => c.origin.source === SPLIT_FAMILIES_SOURCE)
+        .map((c) => Number(c.id.split("/")[2]!.split("-")[0])),
+    );
+    expect(dedicatedReportBlocks).toHaveLength(34);
+    expect(dedicatedReportBlocks.filter((line) => !reportCovered.has(line))).toEqual([]);
+  });
+
+  it.each([
+    ["report/1135-non-integer-lengths-capped-attempts", "attempts", { attempt: 1 }, { attempt: 2, error: WITHHELD }],
+    ["report/1135-non-integer-lengths-capped-assertions", "assertions", { passed: true }, { passed: false, expected: WITHHELD }],
+  ] as const)("keeps withheld %s fields and empty slots on block 1135 Infinity and 2**32 rows", async (id, field, slot0, slot1) => {
+    const testCase = replayCase(id);
+    const inputs = buildInput(testCase) as Array<{ results: Array<Record<string, { length: unknown }>> }>;
+    expect(inputs.map((row) => row.results[0]![field]!.length)).toEqual([Number.POSITIVE_INFINITY, 2 ** 32]);
+    const run = await apifnDriver.run(testCase, inputs);
+    expect(run.details).toEqual({ absent: true, complete: true, reportShape: true });
+    for (const report of run.value as Array<{ results: Array<Record<string, unknown>> }>) {
+      const list = report.results[0]![field] as unknown[];
+      expect(list).toHaveLength(READ_CAP);
+      expect(list[0]).toEqual(slot0);
+      expect(list[1]).toEqual(slot1);
+      expect(list.slice(2).every((slot) => slot === undefined)).toBe(true);
+      expect(JSON.parse(JSON.stringify(list.slice(0, 3)))).toEqual([slot0, slot1, null]);
+      expect(report.results[1]!.error).toBe(WITHHELD);
+    }
+    // Reverting withholdListFields drops the withheld error/expected field, fills empty slots with WITHHELD, and fails reportShape.
+    const withoutFields = await apifnDriver.run(
+      { ...testCase, context: { ...testCase.context, options: { ...testCase.context?.options, withholdListFields: false } } },
+      buildInput(testCase),
+    );
+    expect(withoutFields.details?.reportShape).toBe(false);
+  }, 20_000);
+
+  it.each([
+    "2007-ledger-triggers-form-internal",
+    "2030-dot-segment-form-internal",
+    "2176-count-spellings-masked-internal",
+    "2176-count-spellings-kept-internal",
+    "2339-url-token-json-internal",
+    "2339-url-token-form-internal",
+  ] as const)("replays %s through redactBodyIn instead of public redactBody", async (id) => {
+    const testCase = replayCase(`families/${id}`);
+    const input = buildInput(testCase) as unknown[];
+    const bodyInSpy = vi.spyOn(redactors, "redactBodyIn");
+    const bodySpy = vi.spyOn(redactors, "redactBody");
+    try {
+      const run = await apifnDriver.run(testCase, input);
+      expect(bodyInSpy.mock.calls.length).toBeGreaterThanOrEqual(input.length);
+      expect(bodySpy).not.toHaveBeenCalled();
+      if (testCase.expect) expect(expectedDetails(run.details, testCase.expect)).toEqual(testCase.expect);
+    } finally {
+      bodyInSpy.mockRestore();
+      bodySpy.mockRestore();
+    }
+  });
+
+  it("checks block 2339 internal form suffix after one strict decode and absence after a separate decode", async () => {
+    const testCase = replayCase("families/2339-url-token-form-internal");
+    const opts = testCase.context?.options as { decoded?: unknown; decodedKeeps?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.decodedKeeps).toBe("strict-once");
+    expect(opts.decoded).toBe("strict-then-safe");
+    const inputs = buildInput(testCase) as string[];
+    const queryRowIndex = inputs.findIndex((row) => row.includes("%3Fr%3D1"));
+    expect(queryRowIndex).toBeGreaterThanOrEqual(0);
+    const oneRowCase = {
+      ...testCase,
+      context: {
+        ...testCase.context,
+        options: {
+          ...opts,
+          keeps: [opts.keeps[queryRowIndex]],
+          registers: [opts.registers[queryRowIndex]],
+        },
+      },
+    };
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue("next=https%3A%2F%2Fh.example.test%2Fa%2F%5BREDACTED%5D%3Fr%253D1&x=1");
+      const doubleEncodedSuffix = await apifnDriver.run(oneRowCase, [inputs[queryRowIndex]]);
+      expect(doubleEncodedSuffix.details?.keeps).toBe(false);
+      expect(doubleEncodedSuffix.details?.absent).toBe(true);
+      spy.mockReturnValue("next=https%3A%2F%2Fh.example.test%2Fa%2F%2568idden%3Fr%3D1&x=1");
+      const doubleEncodedSecret = await apifnDriver.run(oneRowCase, [inputs[queryRowIndex]]);
+      expect(doubleEncodedSecret.details?.keeps).toBe(true);
+      expect(doubleEncodedSecret.details?.absent).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("checks top-level other === 1 on block 2176 internal masked rows and rejects nested or string values", async () => {
+    const testCase = replayCase("families/2176-count-spellings-masked-internal");
+    const opts = testCase.context?.options as { jsonFields?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.jsonFields).toEqual({ other: 1 });
+    expect(testCase.expect?.jsonFields).toBe(true);
+    const singleRow = {
+      ...testCase,
+      context: { ...testCase.context, options: { ...opts, keeps: [opts.keeps[0]], registers: [opts.registers[0]] } },
+    };
+    const [firstInput] = buildInput(testCase) as string[];
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue('{\n  "nested": {\n    "other": 1\n  }\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, keeps: true, jsonFields: false });
+      spy.mockReturnValue('{\n  "other": "1"\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, jsonFields: false });
+      spy.mockReturnValue('{\n  "other": 1\n}');
+      expect((await apifnDriver.run(singleRow, [firstInput])).details).toMatchObject({ parses: true, keeps: true, jsonFields: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("checks block 2339 internal JSON absence with single strict-safe decode and fails on invalid %FF escapes", async () => {
+    const testCase = replayCase("families/2339-url-token-json-internal");
+    const opts = testCase.context?.options as { decoded?: unknown; keeps: string[]; registers: string[][] };
+    expect(opts.decoded).toBe("strict-safe");
+    const inputs = buildInput(testCase) as string[];
+    const rowIdx = inputs.findIndex((row) => row.includes("?r=1"));
+    expect(rowIdx).toBeGreaterThanOrEqual(0);
+    const singleRow = {
+      ...testCase,
+      context: { ...testCase.context, options: { ...opts, keeps: [opts.keeps[rowIdx]], registers: [opts.registers[rowIdx]] } },
+    };
+    const spy = vi.spyOn(redactors, "redactBodyIn");
+    try {
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/[REDACTED]%FF?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: false });
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/[REDACTED]%2?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: true });
+      spy.mockReturnValue(JSON.stringify({ next: "https://h.example.test/a/%68idden?r=1" }));
+      expect((await apifnDriver.run(singleRow, [inputs[rowIdx]])).details).toMatchObject({ keeps: true, absent: false });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["2140-candidate-masks-url", 1, 17, /;x=c:/g],
+    ["2320-candidate-over-bound-url", 1, 80, /;x=c\d+:/g],
+    ["2430-candidate-kinds-sibling-url", 12, 200, /;(?:access_token|token|x)=/g],
+  ] as const)("replays %s through public redactUrl on a fresh reference apart from collection", async (id, rowCount, candidateCount, candidateRe) => {
+    const testCase = replayCase(`families/${id}`);
+    const inputs = buildInput(testCase) as string[];
+    expect(inputs).toHaveLength(rowCount);
+    for (const url of inputs) expect(url.match(candidateRe) ?? []).toHaveLength(candidateCount);
+    const urlSpy = vi.spyOn(redactors, "redactUrl");
+    const regSpy = vi.spyOn(redactors, "createCredentialRegistry");
+    try {
+      const run = await apifnDriver.run(testCase, inputs);
+      expect(urlSpy).toHaveBeenCalledTimes(rowCount);
+      expect(regSpy).not.toHaveBeenCalled();
+      for (let i = 0; i < rowCount; i += 1) {
+        expect(urlSpy.mock.calls[i]?.[0]).toBe(inputs[i]);
+        expect(urlSpy.mock.calls[i]?.[1]?.registry).toBeUndefined();
+      }
+      expect(run.details).toEqual({ absent: true });
+    } finally {
+      urlSpy.mockRestore();
+      regSpy.mockRestore();
+    }
   });
 
   it.skipIf(RECORD)("hides every intended span on dev and shows the provenance and stability its source test asserts", () => {

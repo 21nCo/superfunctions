@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.54
+
+- Update the exact Core, DOM, and adapter-kit dependencies.
+
+## 0.0.53
+
+- Preserve what the user typed or cleared in an Input or Textarea when the app replaces its element and later changes the reset default.
+
 ## 0.0.52
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.

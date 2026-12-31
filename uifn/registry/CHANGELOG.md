@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.53
+
+- Pin the Solid preset to the component package with declared Core and DOM type dependencies.
+
+## 0.0.52
+
+- Refresh the catalog and preset pins for the Svelte Input and Textarea fix and the matching UIfn package versions.
+
 ## 0.0.51
 
 - Align the Registry version with Core and the UIfn front door for the styling hooks on headless parts.

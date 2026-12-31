@@ -65,5 +65,5 @@ For domain-specific events (share-clicked, virus-detected, sentiment-scored), em
 
 ## See also
 
-- [Core Concepts › Events](../core-concepts/events).
-- [Core Concepts › Observability](../core-concepts/observability).
+- [Core Concepts › Events](https://filefn.com/docs/core-concepts/events).
+- [Core Concepts › Observability](https://filefn.com/docs/core-concepts/observability).

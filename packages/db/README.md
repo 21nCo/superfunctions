@@ -190,6 +190,31 @@ index. To narrow an indexed lookup on a text column, callers can add an ordinary
 `eq` clause for the same text alongside `eq_exact`. The exact clause still
 determines whether a collating alias matches.
 
+### Text searches with `contains`, `starts_with` and `ends_with`
+
+On Drizzle and Kysely these operators run as a SQL `LIKE`, and `%`, `_` and a
+backslash in the search text stand for themselves. Kysely adds `ESCAPE '!'` only
+when the text contains one of these three characters.
+Drizzle always adds `ESCAPE '!'`. The notes below describe Kysely.
+
+- On a PostgreSQL `bytea` column, `ESCAPE` fails with error 42883 under default
+  parameter inference. Plain `LIKE` works when the pattern resolves to `bytea`,
+  as it does with node-postgres. PGlite needs a type-17 serializer that returns the
+  string.
+- On SQLite, plain `LIKE` calls a replaced two-argument `like` function. A
+  search with `ESCAPE` uses SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+- `ESCAPE` prevents SQLite from using the trigram index of a full-text table
+  for `LIKE`. Plain `LIKE` can use it.
+- SQLite's built-in `LIKE` limits the pattern to 50,000 bytes by default, and a
+  longer pattern makes the query fail. When Kysely adds `ESCAPE`, each
+  `%`, `_`, `!` and `\` in the search text takes one more byte.
+
+SQLite's built-in `LIKE` compares the pattern and stored text only up to a NUL
+character. A replacement `like` function handles NUL characters according to its
+own implementation.
+The built-in length limit counts the whole pattern, including bytes after a NUL.
+
 ### Case-insensitive substring filters
 
 Use `operator: 'icontains'` with a string value to select rows whose text field
@@ -367,19 +392,27 @@ const tasks = await adapter.findMany({
   most 256 clauses. An empty group counts as one clause. Beyond either limit the
   adapter throws `WhereGroupLimitError` before any read or write. Flat lists
   have no limit.
-- On Cloudflare D1, Drizzle reports `whereGroups: false` and throws
-  `OperationNotSupportedError` for any filter containing a group before sending
-  a query. Flat filters work as before.
+- Cloudflare D1 allows less in one statement: 100 bound values, 100,000 bytes of
+  SQL, 50 bytes in a LIKE pattern, and expressions nested 100 levels deep. For a
+  filter with a group, Drizzle throws `SchemaValidationError` before sending a
+  statement beyond one of them. Everything the statement binds counts, including
+  the namespace, `limit`, `offset`, and the values an `updateMany` sets. For the
+  depth, a clause counts as 5 levels, and in the top-level list each run of
+  neighbours with the same connector adds one, so only a list that keeps changing
+  between AND and OR gets near it. Grouped statements require bound values in
+  comparisons and assignments. A raw SQL expression from a caller, column
+  encoder or update default raises `SchemaValidationError`. Flat filters keep
+  D1's own errors.
 - `update` and `delete` refuse a tree without clauses that selects every row, such
   as an empty `and` group, before any read or write. The error is
   `OperationNotSupportedError` from an adapter that refuses groups there, or the
   plain "requires a non-empty where clause" `Error` that an empty list gets, from
   an adapter that accepts them or from the row-level namespace wrapper.
 - Drizzle supports groups in reads, counts, `updateMany` and `deleteMany` on
-  PostgreSQL, SQLite and MySQL. A grouped single-row `update` throws
-  `OperationNotSupportedError` before running any SQL on all three.
+  PostgreSQL, SQLite, D1 and MySQL. A grouped single-row `update` throws
+  `OperationNotSupportedError` before running any SQL on all of them.
 - With Drizzle on MySQL, a grouped single-row `delete` removes at most one row
-  in a single statement. On PostgreSQL and SQLite it throws
+  in a single statement. On PostgreSQL, SQLite and D1 it throws
   `OperationNotSupportedError` before running any SQL.
 - In SQL, comparing a `NULL` field with a value is neither true nor false, so `not`
   around it leaves out that row. The memory adapter decides it as true or false:
@@ -395,12 +428,40 @@ const tasks = await adapter.findMany({
   A group that filters on the namespace column is rejected with a `TypeError`.
 
 Check `adapter.capabilities.operations.whereGroups === true` before using
-groups. The memory adapter and Drizzle on PostgreSQL, SQLite and MySQL support
-them. Kysely, Prisma and Drizzle on D1 throw `OperationNotSupportedError`.
+groups. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+them. Kysely and Prisma throw `OperationNotSupportedError`.
 With Drizzle, `upsert` and `deleteManyReturning`
 still throw it for groups. A custom adapter that handles only flat lists can
 call `assertNoWhereGroups(where, adapterId)`, which throws the same error and
 narrows the list to `WhereClause[]`.
+
+### NULL placement in ordering
+
+Databases disagree on where `NULL` sorts: PostgreSQL puts it last in ascending
+order, SQLite and MySQL put it first. Set `nulls` on an `orderBy` term to choose:
+
+```typescript
+const tasks = await adapter.findMany({
+  model: 'tasks',
+  where: [],
+  orderBy: [
+    { field: 'dueDate', direction: 'asc', nulls: 'last' },
+    { field: 'id', direction: 'asc' },
+  ],
+});
+```
+
+- `nulls` is `'first'` or `'last'` and does not depend on `direction`. On an adapter
+  that supports it, any other value throws a `TypeError` before a query runs.
+- Each term has its own setting. A term without `nulls` keeps the adapter's
+  default order.
+- `NULL` values of one field are equal, so the next term orders those rows.
+
+Check `adapter.capabilities.operations.orderNullPlacement === true` before using
+`nulls`. The memory adapter and Drizzle on PostgreSQL, SQLite, D1 and MySQL support
+it. An adapter without this capability, such as Kysely or Prisma, throws
+`OperationNotSupportedError` before a query runs whenever `nulls` is set, even to an
+invalid value.
 
 ### Namespace Isolation
 
@@ -1083,6 +1144,16 @@ try {
   }
 }
 ```
+
+On MySQL, and with Prisma on every database, `update()` writes first and then
+reads the row back with the same `where`. When the write changes a field that
+`where` tests, such as `status` from `pending` to `done`, it can throw
+`NotFoundError` although the row was changed. To know whether a guarded write
+happened, call `updateMany()` with the row's unique key and the guard in `where`:
+a count above 0 means that this call wrote the row. A read by its key afterwards
+can already show a later write.
+Adapters with `capabilities.operations.returning === true` return the written row
+from `update()` itself.
 
 ## License
 

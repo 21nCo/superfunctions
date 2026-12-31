@@ -136,6 +136,8 @@ function round15(): RedactionCase[] {
       (n: number) => candParams.map(([c, d]) => request(candidateUrl(c, d, n, "c:"))), [],
       { safe: [H], work: [8_000, 32_000], times: "request", workMode: "url-chars", workPlain: (n) => candParams.map(([c, d]) => request(candidateUrl(c, d, n, "q"))) }),
     captured(2140, "candidate-masks-captured", "round 15: keeps the candidates' masks and captures (round 14 cases)", P, [request(candRef)]),
+    row(2140, "candidate-masks-url", "round 15: keeps the candidates' masks (public redactUrl)", "apifn.redactUrl",
+      [candRef], [P], { options: { absent: [P] } }),
     row(2162, "overlap-work-query", "round 15: known values and structural masks merge linearly (query)", "apifn.redactUrl",
       (n: number) => overlapUnits.map(([, u]) => `${H}/cb?${Array(n).fill(u).join("&")}`), [known],
       { register: overlapReg, workPublic: true, work: [2_000, 16_000] }),
@@ -262,6 +264,8 @@ function rounds16And17(): RedactionCase[] {
       (n: number) => budgetShapes.map((shape) => shape(n)), [], { safe: [H], workPublic: true, work: [4_000, 32_000], workMinBaseMs: 1 }),
     row(2320, "candidate-over-bound", "round 16: fails closed past the bound without capturing as complete", "apifn.collectThenScrub",
       request(overBound), [P], { options: { complete: false } }),
+    row(2320, "candidate-over-bound-url", "round 16: fails closed past the bound (public redactUrl)", "apifn.redactUrl",
+      [overBound], [P], { options: { absent: [P] } }),
     row(2339, "url-token-text", "round 16: URL token in text gets redactUrl ledger reading", "apifn.redactText",
       refs16.map((r) => `see ${r.ref} done`), ["hidden", "left", "right"],
       { options: { registers: refs16.map((r) => [r.reg]), absent: ["hidden", "left", "right"], decoded: true, keeps: refs16.map((r) => r.keep) } }),
@@ -294,6 +298,8 @@ function rounds16And17(): RedactionCase[] {
       (n: number) => candShapes17.map((shape) => shape(n)), [sibling17], { workPublic: true, work: [4_000, 32_000], workMinBaseMs: 1 }),
     captured(2430, "candidate-kinds-sibling", "round 17: the readable sibling after the run is masked and captured", sibling17,
       candShapes17.map((shape) => request(shape(200)))),
+    row(2430, "candidate-kinds-sibling-url", "round 17: the readable sibling after the run is masked (public redactUrl, 200 candidates)", "apifn.redactUrl",
+      candShapes17.map((shape) => shape(200)), [sibling17], { options: { absent: [sibling17] } }),
     row(2455, "known-host-bounds-location", "round 17: a known host's mask ends where the recognized host ends (Location)", "apifn.redactHeaders",
       hostRows17.map((r) => location(`../x;next=${r.tail}`)), ["idden", qVal],
       { register: ["hidden.example.test"], options: { base: "https://e.test/a/b/c", segments: "masked", stable: true, absent: ["idden", qVal], decoded: true, keeps: hostRows17.map((r) => r.keeps) } }),
@@ -800,4 +806,34 @@ function api71AndRound23(): RedactionCase[] {
   ];
 }
 
-export const apifnFamilyPart2Cases: RedactionCase[] = [...round15(), ...rounds16And17(), ...rounds18To20(), ...api71AndRound23()];
+const part2Base: RedactionCase[] = [...round15(), ...rounds16And17(), ...rounds18To20(), ...api71AndRound23()];
+
+const INTERNAL_BODY_IDS = [
+  "2007-ledger-triggers-form",
+  "2030-dot-segment-form",
+  "2176-count-spellings-masked",
+  "2176-count-spellings-kept",
+  "2339-url-token-json",
+  "2339-url-token-form",
+] as const;
+
+const internalBodyCases: RedactionCase[] = INTERNAL_BODY_IDS.map((id) => {
+  const base = part2Base.find((entry) => entry.id === `apifn/families/${id}`)!;
+  const extraOptions: Record<string, unknown> = id === "2339-url-token-form"
+    ? { decoded: "strict-then-safe", decodedKeeps: "strict-once" }
+    : id === "2339-url-token-json"
+      ? { decoded: "strict-safe" }
+      : id === "2176-count-spellings-masked"
+        ? { jsonFields: { other: 1 } }
+        : {};
+  const extraExpect = id === "2176-count-spellings-masked" ? { jsonFields: true } : undefined;
+  return {
+    ...base,
+    id: `${base.id}-internal`,
+    origin: { ...base.origin, test: `${base.origin.test} (redactBodyIn)` },
+    context: { ...base.context, options: { ...base.context?.options, ...extraOptions, internalEmitter: true } },
+    ...(extraExpect ? { expect: { ...base.expect, ...extraExpect } } : {}),
+  };
+});
+
+export const apifnFamilyPart2Cases: RedactionCase[] = [...part2Base, ...internalBodyCases];

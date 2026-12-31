@@ -267,6 +267,11 @@ export type WhereNode = WhereClause | WhereGroup;
 export interface OrderBy {
   field: string;
   direction: 'asc' | 'desc';
+  /**
+   * Where `findMany` puts rows whose field is NULL, in either direction. Unset keeps
+   * the database's default. Requires `capabilities.operations.orderNullPlacement`.
+   */
+  nulls?: 'first' | 'last';
 }
 
 export interface JoinConfig {

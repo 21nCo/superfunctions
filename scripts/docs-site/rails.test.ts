@@ -267,6 +267,13 @@ describe("Rails site source links", () => {
   });
 });
 
+describe("Rails shell typography", () => {
+  it("wraps long words in article headings", () => {
+    const css = readFileSync(`${repoRoot}/scripts/docs-site/rails/rails.css`, "utf8");
+    expect(css).toMatch(/:is\(\.docsfn-main, \.rails-home-body\) :is\(h1, h2, h3\) \{\s*overflow-wrap: break-word;\s*\}/);
+  });
+});
+
 describe("Rails shell brand", () => {
   it("draws the tab icon's mark in the text colour, hidden from screen readers", () => {
     const read = (name: string) => readFileSync(`${repoRoot}/scripts/docs-site/rails/${name}`, "utf8");
@@ -286,9 +293,15 @@ describe("Rails sites and the deploy config", () => {
     for (const [id, product] of Object.entries(docsProducts as Record<string, { docsDir: string; hosts: { live?: string } }>)) {
       const file = `${repoRoot}/${product.docsDir}/src/lib/rails-site.ts`;
       if (!existsSync(file)) continue;
-      // Only the shared docs site has no live host yet.
-      if (!product.hosts.live) { expect(id).toBe("superfunctions"); continue; }
-      const origin = /liveOrigin:\s*"([^"]+)"/.exec(readFileSync(file, "utf8"))?.[1];
+      const source = readFileSync(file, "utf8");
+      if (id === "superfunctions") {
+        expect(product.hosts.live).toBe("superfunctions.com");
+        expect(source).toMatch(/liveOrigin:\s*publicOrigin/);
+        expect(readFileSync(`${repoRoot}/docs/vite.config.ts`, "utf8")).toContain("process.env.CLOUDFLARE_DOCS_PUBLIC_ORIGIN");
+        checked.push(id);
+        continue;
+      }
+      const origin = /liveOrigin:\s*"([^"]+)"/.exec(source)?.[1];
       expect(origin, id).toBe(`https://${product.hosts.live}`);
       checked.push(id);
     }

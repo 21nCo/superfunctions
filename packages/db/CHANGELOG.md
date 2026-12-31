@@ -14,6 +14,31 @@ too. Kysely, Prisma, `upsert` and `deleteManyReturning` throw
 `OperationNotSupportedError`. On D1, a pattern is limited to 50 bytes.
 `contains` and `icontains` are unchanged.
 
+Drizzle now supports where groups in reads, counts, `updateMany` and `deleteMany`
+on Cloudflare D1. One statement allows 100 bound values, 100,000 bytes of SQL,
+50 bytes in a LIKE pattern and an expression depth of 100. Grouped statements
+that exceed these limits, or use SQL expressions in place of bound values,
+throw `SchemaValidationError` before preparation. Grouped `update`, `delete`
+and `upsert` still throw `OperationNotSupportedError`. `deleteManyReturning` is
+not available on D1.
+
+## 0.6.2
+
+On Kysely, `contains`, `starts_with` and `ends_with` find the right rows when the
+search text has `%`, `_` or a backslash in it. Each character now stands for
+itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
+Before, such a search could miss rows or match other rows.
+
+Kysely uses `LIKE … ESCAPE '!'` when the search text contains `%`, `_` or a
+backslash and plain `LIKE` for other text.
+
+- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the pattern
+  resolves to `bytea`. With default parameter inference, adding `ESCAPE` fails
+  with error 42883, including a search for a byte escape such as `\000`.
+- On SQLite, plain `LIKE` still calls a replaced two-argument `like` function.
+  Searches that need `ESCAPE` use SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,

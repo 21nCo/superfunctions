@@ -1,4 +1,4 @@
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { validateLintConfig, type LintConfig, type LintConfigError, type LintSeverity, type ProjectScope } from '@superfunctions/project';
 import { createFileMatcher } from '@superfunctions/project/files';
 import type { LintProject } from './pack.js';
@@ -63,26 +63,37 @@ export function createPolicy(project: LintProject, today: string) {
     ));
   }
 
-  function forFile(file: string) {
+  function adoptionFor(ancestors: typeof scopes, file: string, fn: string, ignoreAdoptionPaths = false) {
+    let hasEntry = false;
+    let matchesAdoption = false;
+    let inScope = true;
+    for (const { scope, config } of ancestors) {
+      if (Object.hasOwn(config.decline ?? {}, fn)) return { declined: true, adopted: false, inScope: false };
+      const entry = Object.hasOwn(scope.adoption, fn) ? scope.adoption[fn] : undefined;
+      const scopePaths = config.scopes && Object.hasOwn(config.scopes, fn) ? config.scopes[fn] : entry?.scopePaths;
+      if (entry) {
+        hasEntry = true;
+        matchesAdoption ||= ignoreAdoptionPaths || !entry.paths || matches(scope.cwd, entry.paths, file);
+      }
+      if (!ignoreAdoptionPaths && scopePaths && !matches(scope.cwd, scopePaths, file)) inScope = false;
+    }
+    if (hasEntry && !matchesAdoption) inScope = false;
+    return { declined: false, adopted: matchesAdoption && inScope, inScope };
+  }
+
+  function isAdopted(file: string, fn: string, { ignoreAdoptionPaths = false } = {}): boolean {
+    const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
+    return adoptionFor(ancestors, file, fn, ignoreAdoptionPaths).adopted;
+  }
+
+  function forFile(file: string, { ignoreAdoptionPaths = false } = {}) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
     const severities = new Map<string, LintSeverity | undefined>();
 
     function evaluate(rule: string, fn?: string, fallback?: LintSeverity): LintSeverity | undefined {
-      let adoption: LintSeverity | undefined = fn ? 'info' : undefined;
-      let adopted = false;
-      let matchesAdoption = false;
-      let inScope = true;
+      const adoption = fn ? adoptionFor(ancestors, file, fn, ignoreAdoptionPaths) : undefined;
+      if (adoption?.declined) return 'off';
       for (const { scope, config } of ancestors) {
-        if (fn) {
-          if (config.decline && Object.hasOwn(config.decline, fn)) return 'off';
-          const entry = Object.hasOwn(scope.adoption, fn) ? scope.adoption[fn] : undefined;
-          const scopePaths = config.scopes && Object.hasOwn(config.scopes, fn) ? config.scopes[fn] : entry?.scopePaths;
-          if (entry) {
-            adopted = true;
-            matchesAdoption ||= !entry.paths || matches(scope.cwd, entry.paths, file);
-          }
-          if (scopePaths && !matches(scope.cwd, scopePaths, file)) inScope = false;
-        }
         const allow = config.allow && Object.hasOwn(config.allow, rule) ? config.allow[rule] : undefined;
         const adapterPaths = fn === 'db' || fn === 'filefn' ? config.adapterDirs?.flatMap(directoryGlobs) : undefined;
         for (const patterns of [allow, adapterPaths]) {
@@ -93,12 +104,12 @@ export function createPolicy(project: LintProject, today: string) {
               matches(scope.cwd, exception.paths, file)) return 'off';
         }
       }
-      if (adopted && !matchesAdoption) inScope = false;
-      if (matchesAdoption && inScope) adoption = 'error';
       for (const { config } of ancestors) {
         if (config.rules && Object.hasOwn(config.rules, rule)) return config.rules[rule];
       }
-      return inScope ? (fallback === 'info' ? fallback : adoption ?? fallback) : 'info';
+      if (adoption?.inScope === false) return 'info';
+      if (fallback === 'info' || fallback === 'warn') return fallback;
+      return adoption ? (adoption.adopted ? 'error' : 'info') : fallback;
     }
 
     return (rule: string, fn?: string, fallback?: LintSeverity) => {
@@ -108,5 +119,16 @@ export function createPolicy(project: LintProject, today: string) {
     };
   }
 
-  return { functions, expired, forFile, hasAdoptionDecision };
+  function versionLagForFile(file: string, name: string) {
+    const settings = scopes.filter(({ scope }) => contains(scope.cwd, file));
+    const configured = settings.some(({ config }) => config.versionLag !== undefined);
+    const maxMinorsBehind = settings.find(({ config }) => config.versionLag?.maxMinorsBehind !== undefined)
+      ?.config.versionLag?.maxMinorsBehind;
+    const ignored = settings.some(({ scope, config }) => config.versionLag?.ignore &&
+      matches(scope.cwd, config.versionLag.ignore, join(scope.cwd, name)));
+    return { configured, maxMinorsBehind, ignored };
+  }
+
+  const ratchet = scopes.find(({ scope }) => scope.cwd === project.cwd)?.config.ratchet;
+  return { functions, expired, forFile, hasAdoptionDecision, versionLagForFile, isAdopted, ratchet };
 }

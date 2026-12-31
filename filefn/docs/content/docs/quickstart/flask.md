@@ -57,12 +57,12 @@ app = Flask(__name__)
 app.register_blueprint(bp)
 ```
 
-`build_forwarded_request` and `await_run` are the same pattern as in [FastAPI](./fastapi) — the kernel API is `async`, Flask's WSGI handlers are sync, so you bridge through a small `asyncio.run` wrapper. ASGI / Quart deployments can call the kernel directly.
+`build_forwarded_request` and `await_run` are the same pattern as in [FastAPI](https://filefn.com/docs/quickstart/fastapi) — the kernel API is `async`, Flask's WSGI handlers are sync, so you bridge through a small `asyncio.run` wrapper. ASGI / Quart deployments can call the kernel directly.
 
 ## Why this pattern
 
-Flask's request model predates the Fetch standard. The shim is the smallest possible bridge that preserves headers, body, and method. If you're starting fresh, use [FastAPI](./fastapi) — it's already async-native.
+Flask's request model predates the Fetch standard. The shim is the smallest possible bridge that preserves headers, body, and method. If you're starting fresh, use [FastAPI](https://filefn.com/docs/quickstart/fastapi) — it's already async-native.
 
 ## Next steps
 
-- [Frameworks › Flask](../frameworks/flask) — production wiring (gunicorn workers, ASGI shim, request streaming).
+- [Frameworks › Flask](https://filefn.com/docs/frameworks/flask) — production wiring (gunicorn workers, ASGI shim, request streaming).

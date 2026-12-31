@@ -182,25 +182,45 @@ function renderFunctionIndex(functions, content) {
     if (!sections.has(item.group)) sections.set(item.group, []);
     const primer = ["md", "mdx"].some((extension) =>
       [item.slug, `${item.slug}/index`].some((page) => Object.hasOwn(content, `functions/${page}.${extension}`)));
-    const docs = primer
-      ? `[Primer](/docs/functions/${item.slug})<br>[Docs](${item.href})`
-      : `[Docs](${item.href})`;
-    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${docs} |`);
+    const links = [
+      ...(primer ? [`[Primer](/docs/functions/${item.slug})`] : []),
+      `[Docs](${item.href})`,
+      `[Source](https://github.com/21nCo/superfunctions/tree/dev/${item.slug})`,
+    ];
+    sections.get(item.group).push(`| ${item.name}<br><small>${item.status}</small> | ${item.description} | ${links.join("<br>")} |`);
   }
   return [
     `Browse ${functions.length} functions with public documentation.`,
     ...Array.from(sections, ([group, rows]) => [
-      `## ${group}`, "", "| Function | Description | Docs |",
+      `## ${group}`, "", "| Function | Description | Links |",
       "| --- | --- | --- |", ...rows,
     ].join("\n")),
   ].join("\n\n");
 }
 
-async function registryMetadata(registry, name, endpoint, fetchRegistry, headers) {
-  const response = await fetchRegistry(endpoint, { signal: AbortSignal.timeout(15_000), headers });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Cannot read ${registry} metadata for ${name} (HTTP ${response.status})`);
-  return response.json();
+const shortPause = (attempt) => new Promise((resolve) => setTimeout(resolve, attempt * 1_000));
+
+// A short registry fault must not fail the build, so it gets two more tries. Nothing stands in for an answer.
+async function registryMetadata(registry, name, endpoint, fetchRegistry, pause, headers) {
+  for (let attempt = 1; ; attempt += 1) {
+    let failure;
+    let temporary;
+    try {
+      const response = await fetchRegistry(endpoint, { signal: AbortSignal.timeout(15_000), headers });
+      if (response.status === 404) return null;
+      if (response.ok) return await response.json();
+      failure = new Error(`HTTP ${response.status}`);
+      temporary = response.status === 429 || response.status >= 500;
+    } catch (error) {
+      failure = error;
+      // A body that is not JSON is an answer. A lost connection or a time limit is not.
+      temporary = !(error instanceof SyntaxError);
+    }
+    if (!temporary || attempt === 3) {
+      throw new Error(`Cannot read ${registry} metadata for ${name} (${failure.message}) at ${endpoint}`, { cause: failure });
+    }
+    await pause(attempt);
+  }
 }
 
 function publishedVersion(version, registry, name) {
@@ -212,24 +232,24 @@ function publishedVersion(version, registry, name) {
 
 const isNpmPrerelease = (version) => version.split("+", 1)[0].includes("-");
 
-export async function registryRelease(registry, name, fetchRegistry = fetch) {
+export async function registryRelease(registry, name, fetchRegistry = fetch, pause = shortPause) {
   const key = encodeURIComponent(name);
   if (registry === "pypi") {
     const url = `https://pypi.org/project/${key}/`;
-    const metadata = await registryMetadata(registry, name, `https://pypi.org/pypi/${key}/json`, fetchRegistry);
+    const metadata = await registryMetadata(registry, name, `https://pypi.org/pypi/${key}/json`, fetchRegistry, pause);
     return { url, version: metadata === null ? null : publishedVersion(metadata.info?.version, registry, name) };
   }
 
   const url = `https://www.npmjs.com/package/${name}`;
   const endpoint = `https://registry.npmjs.org/${key}`;
-  const latest = await registryMetadata(registry, name, `${endpoint}/latest`, fetchRegistry);
+  const latest = await registryMetadata(registry, name, `${endpoint}/latest`, fetchRegistry, pause);
   if (latest !== null && latest.version !== "0.0.0") {
     const version = publishedVersion(latest.version, registry, name);
     return { url, version, ...(isNpmPrerelease(version) && { prerelease: true, tag: "latest" }) };
   }
 
   // A reserved name can have a placeholder at latest while another tag offers an actual prerelease.
-  const metadata = await registryMetadata(registry, name, endpoint, fetchRegistry, {
+  const metadata = await registryMetadata(registry, name, endpoint, fetchRegistry, pause, {
     Accept: "application/vnd.npm.install-v1+json",
   });
   const tags = Object.entries(metadata?.["dist-tags"] ?? {});
@@ -282,6 +302,16 @@ export async function resolvePackageSource(name, registry, { readManifest, ...so
   return { ...source, manifest };
 }
 
+export async function resolveCliFrontDoor(name, cli, sources) {
+  const { manifest, registered } = await resolvePackageSource(name, "npm", sources);
+  const entry = sources.releases.find((release) => release.name === name);
+  const cliEntry = sources.releases.find((release) => release.slug === entry?.cli);
+  if (!registered || entry?.kind !== "bare" || entry.core || cliEntry?.name !== cli ||
+      manifest.frontDoor?.cli !== cli || manifest.frontDoor?.core || !manifest.bin?.[name]) {
+    throw new Error(`${name} is not a registered CLI front door for ${cli}`);
+  }
+}
+
 function packageRenderer({ fetchRegistry, readPythonProject, ...sources }) {
   const lookups = new Map();
   return function facts(name, registry) {
@@ -319,13 +349,16 @@ export function readPackagePage(path, text) {
   assertYamlFrontMatter(text, path);
   const page = matter(text);
   if (!Object.hasOwn(page.data, "package")) return null;
-  const { package: name, registry = "npm", ...frontmatter } = page.data;
+  const { package: name, registry = "npm", cliFrontDoor, ...frontmatter } = page.data;
   if (typeof name !== "string" || !/^(?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
     throw new Error(`Invalid package name in ${path}`);
   }
   if (registry !== "npm" && registry !== "pypi") throw new Error(`Invalid package registry in ${path}`);
+  if (cliFrontDoor !== undefined && (registry !== "npm" || typeof cliFrontDoor !== "string" || !/^[a-z0-9][a-z0-9._-]*$/.test(cliFrontDoor))) {
+    throw new Error(`Invalid CLI front door in ${path}`);
+  }
   if (!page.content.includes("<!-- package-facts -->")) throw new Error(`Missing package facts marker in ${path}`);
-  return { name, registry, frontmatter, body: page.content };
+  return { name, registry, cliFrontDoor, frontmatter, body: page.content };
 }
 
 export async function renderDocsContent(content, {
@@ -333,9 +366,8 @@ export async function renderDocsContent(content, {
   readManifest = (path) => readNpmManifest(path, root), ...packages
 }) {
   const visible = new Set(functions.map(({ slug }) => slug));
-  const publishedFacts = packageRenderer({
-    ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root),
-  });
+  const sources = { ...packages, readManifest, sharedManifests: sharedManifests ?? await readSharedManifests(root) };
+  const publishedFacts = packageRenderer(sources);
   const rendered = await Promise.all(Object.entries(content).map(async ([path, text]) => {
     // A function's page, or everything in its folder.
     const primer = /^functions\/([^/]+)(?:\.mdx?$|\/)/.exec(path);
@@ -351,11 +383,14 @@ export async function renderDocsContent(content, {
     if (!/\.mdx?$/.test(path)) return [path, text];
     const page = readPackagePage(path, text);
     if (!page) return [path, text];
-    const { name, registry, frontmatter } = page;
+    const { name, registry, cliFrontDoor, frontmatter } = page;
+    const frontDoor = cliFrontDoor ? await resolveCliFrontDoor(cliFrontDoor, name, sources)
+      .then(() => publishedFacts(cliFrontDoor, "npm")) : undefined;
     const { exports, release } = await publishedFacts(name, registry);
     const label = releaseLabel(release);
     const body = [
       release.version !== null && !release.prerelease ? `Published version: ${label}` : `Status: ${label}`,
+      ...(frontDoor ? [`\`${cliFrontDoor}\` CLI release: ${releaseLabel(frontDoor.release)}`] : []),
       ...(exports.length ? ["## Package exports", exports.map((entry) => `- \`${entry}\``).join("\n")] : []),
     ].join("\n\n");
     const data = { ...frontmatter, title: name };
@@ -363,12 +398,12 @@ export async function renderDocsContent(content, {
       collection: "docs", sourcePath: stripSourceExtension(path), frontmatter: data, config: docsConfig,
     }).path;
     return [path, matter.stringify(page.body.replace("<!-- package-facts -->", () => body), data), {
-      key: packageKey(name, registry), link,
+      keys: [packageKey(name, registry), ...(cliFrontDoor ? [packageKey(cliFrontDoor, "npm")] : [])], link,
     }];
   }));
   const files = rendered.filter(Boolean);
   const result = Object.fromEntries(files);
-  const packagePages = new Map(files.filter(([, , page]) => page).map(([, , { key, link }]) => [key, link]));
+  const packagePages = new Map(files.filter(([, , page]) => page).flatMap(([, , { keys, link }]) => keys.map((key) => [key, link])));
   const pythonPackages = sharedPackages.filter(({ registry }) => registry === "pypi");
   for (const [path, listed] of [["packages/index.md", sharedPackages], ["packages/python/index.md", pythonPackages]]) {
     if (!result[path]?.includes("<!-- package-map -->")) continue;

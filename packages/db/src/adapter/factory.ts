@@ -22,6 +22,7 @@ import type {
   FindManyParams,
   LibraryOptions,
   Logger,
+  OrderBy,
   TransactionAdapter,
   UpsertParams,
   WhereNode,
@@ -218,6 +219,18 @@ function wrapAdapter(
     return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
   }
 
+  function assertNullPlacement(orderBy: OrderBy[] | undefined): void {
+    for (const { field, nulls } of orderBy ?? []) {
+      if (nulls === undefined) continue;
+      if (!capabilities.operations.orderNullPlacement) {
+        throw new OperationNotSupportedError('orderBy nulls', config.adapterId);
+      }
+      if (nulls !== 'first' && nulls !== 'last') {
+        throw new TypeError(`orderBy nulls for field "${field}" must be 'first' or 'last'`);
+      }
+    }
+  }
+
   return {
     // Metadata
     id: config.adapterId,
@@ -244,6 +257,7 @@ function wrapAdapter(
 
     async findMany(params) {
       logQuery(context, 'findMany', params);
+      assertNullPlacement(params.orderBy);
       const results = await implementation.findMany({
         ...params,
         where: prepareWhere(params.model, params.where),

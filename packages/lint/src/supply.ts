@@ -2,6 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { classifySpec, findNodeModulesPaths, inferAdoption, readWorkspaces, type LintSeverity, type ProjectDependency } from '@superfunctions/project';
 import { createFileMatcher, readProjectSourceFile } from '@superfunctions/project/files';
+import { versionCore, type VersionLagCandidate } from './lag.js';
 import { satisfies, type LintProject } from './pack.js';
 import { contains, type createPolicy } from './severity.js';
 
@@ -99,14 +100,37 @@ function pinsWithResolutions(declared: VersionFiles, installed: VersionFiles): V
   return result;
 }
 
-function incompatible(version: string, range: string): boolean {
-  const exact = exactVersion(range.replace(/^=\s*/, ''));
-  if (exact) return version !== exact;
+function npmComparator(comparator: string): string {
+  const [, operator, spec] = /^(\^|~|[<>]=?|=)?(.*)$/.exec(comparator)!;
+  if (VERSION.test(spec) && versionCore(spec)) return (operator ?? '') + spec;
+  if ((spec === '' && !operator) || /^[x*]$/i.test(spec)) return comparator;
+  const partial = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*|[xX*]))?(?:\.[xX*])?$/.exec(spec);
+  if (!partial) throw new Error('Unsupported npm comparator');
+
+  // Expand partial lower bounds before comparing a prerelease to the stable boundary.
+  if (operator !== '>' && operator !== '>=') return comparator;
+  const major = Number(partial[1]);
+  const hasMinor = /^\d+$/.test(partial[2] ?? '');
+  const minor = hasMinor ? Number(partial[2]) : 0;
+  const lower = operator === '>=' ? [major, minor, 0] : hasMinor ? [major, minor + 1, 0] : [major + 1, 0, 0];
+  if (!lower.every(Number.isSafeInteger)) throw new Error('Unsupported npm comparator');
+  return '>=' + lower.join('.');
+}
+
+/** An unsupported range provides no evidence about the installed version. */
+function matchesRange(version: string, range: string, verifyNpm = false): boolean | undefined {
+  const pin = range.replace(/^=\s*/, '');
+  const exact = !verifyNpm || versionCore(pin) ? exactVersion(pin) : undefined;
+  if (exact) return version === exact;
   const [, release, prerelease] = VERSION.exec(version)!;
   try {
-    return !range.split('||').some(branch => {
-      const comparators = branch.trim().replace(/(\S+)\s+-\s+(\S+)/g, '>=$1 <=$2')
-        .replace(/([<>=~^]+)\s+/g, '$1').split(/\s+/);
+    const branches = range.split('||').map(branch => {
+      // Start hyphen ranges at a token boundary so a failed match cannot rescan a token's suffixes.
+      const comparators = branch.trim().replace(/(^|\s)(\S+)\s+-\s+(\S+)/g, '$1>=$2 <=$3')
+        .replace(/([<>=~^])\s+/g, '$1').split(/\s+/);
+      return verifyNpm ? comparators.map(npmComparator) : comparators;
+    });
+    return branches.some(comparators => {
       let allowsPrerelease = !prerelease;
       const matches = comparators.map(comparator => {
         const [, operator, spec] = /^([<>=~^]*)(.*)$/.exec(comparator)!;
@@ -123,8 +147,7 @@ function incompatible(version: string, range: string): boolean {
       return allowsPrerelease && matches.every(Boolean);
     });
   } catch {
-    // An unsupported range cannot prove a mismatch.
-    return false;
+    return undefined;
   }
 }
 
@@ -146,15 +169,24 @@ function comparePrerelease(left?: string, right?: string): number {
   return firstDifference ?? left.split('.').length - parts.length;
 }
 
+export const SUPPLY_RULES = {
+  localSource: 'superfunctions/no-local-source',
+  mixedVersions: 'superfunctions/mixed-versions',
+  dependencyAdoption: 'superfunctions/adopted-by-dependency-only',
+  declaredNotInstalled: 'superfunctions/declared-not-installed',
+} as const;
+
 export async function checkSupply(project: LintProject, includeAdoptionNotes: boolean,
   policy: Pick<ReturnType<typeof createPolicy>, 'hasAdoptionDecision' | 'forFile'>, physicalRoot: string,
-  sourcePaths: () => Promise<string[]>): Promise<SupplyFinding[]> {
+  sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
+  const versionCandidates: VersionLagCandidate[] = [];
+  const unidentified: { file: string; name: string; local: boolean }[] = [];
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
   if (project.localWorktreeLock) {
-    findings.push({ rule: 'superfunctions/no-local-source', file: join(project.cwd, 'superfunctions.lock.json'),
+    findings.push({ rule: SUPPLY_RULES.localSource, file: join(project.cwd, 'superfunctions.lock.json'),
       match: 'local-worktree', message: 'Replace the local-worktree lock with npm releases.', severity: 'error' });
   }
   const installedByScope = new Map<string, Set<string>>();
@@ -196,29 +228,14 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const installedName = installed.manifest.name;
     pending.push({ ...installed, name: typeof installedName === 'string' ? installedName : name, cwd });
   }
-  const mixedRule = 'superfunctions/mixed-versions';
+  const mixedRule = SUPPLY_RULES.mixedVersions;
   const scopes = [...project.scopes].sort((a, b) => b.cwd.length - a.cwd.length);
-  // Like loadProject, only pnpm workspace members use alternate manifests.
-  const pnpmMembers = project.workspaces?.directories.length &&
-    await regularProjectFile(join(project.cwd, 'pnpm-workspace.yaml'), physicalRoot)
-    ? new Set(project.workspaces.directories) : new Set<string>();
-  const manifestFiles = new Map<string, string>();
-  for (const { cwd } of scopes) {
-    const names = pnpmMembers.has(cwd) ? ['package.json', 'package.json5', 'package.yaml'] : ['package.json'];
-    for (const name of names) {
-      const file = join(cwd, name);
-      if (await regularProjectFile(file, physicalRoot)) {
-        manifestFiles.set(cwd, file);
-        break;
-      }
-    }
-  }
+  const manifestFiles = new Map(scopes.map(({ cwd, manifestPath }) => [cwd, manifestPath]));
   const manifestAt = (cwd: string) => manifestFiles.get(cwd) ?? join(cwd, 'package.json');
   const workspaceDirectories = new Set(project.workspaces?.directories);
-  const packageScopes = scopes.filter(({ cwd, dependencies }) =>
-    manifestFiles.has(cwd) || workspaceDirectories.has(cwd) || dependencies.length > 0);
-  for (const scope of project.scopes) {
-    const { cwd, dependencies } = scope;
+  const packageScopes = scopes.filter(({ cwd, manifestPath, dependencies }) =>
+    manifestPath !== undefined || workspaceDirectories.has(cwd) || dependencies.length > 0);
+  for (const { cwd, dependencies } of project.scopes) {
     const file = manifestAt(cwd);
     const functions = new Set<string>();
     installedByScope.set(cwd, functions);
@@ -233,20 +250,34 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       if (installed) visit(installed, target, cwd);
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
       const fn = Object.keys(identities)[0];
-      if (!fn) continue;
+      const local = source.kind === 'local' || source.kind === 'git';
+      if (!fn) {
+        unidentified.push({ file, name: target, local });
+        continue;
+      }
       const declarations = packagesByFunction.get(fn) ?? new Set<ProjectDependency>();
       declarations.add(dependency);
       packagesByFunction.set(fn, declarations);
       if (installed) functions.add(fn);
-      if (source.kind === 'local' || source.kind === 'git') {
+      if (local) {
         const spec = dependency.source.spec === source.spec ? source.spec : `${dependency.source.spec} → ${source.spec}`;
-        findings.push({ rule: 'superfunctions/no-local-source', file, severity: 'error', fn,
+        findings.push({ rule: SUPPLY_RULES.localSource, file, severity: 'error', fn,
           match: `${section}: ${name}@${spec}`, message: `Use an npm release for ${name} instead of ${spec}.` });
       }
 
       const declaredVersion = 'range' in source ? exactVersion(source.range.replace(/^=\s*/, '')) : undefined;
+      const installedVersion = exactVersion(installed?.manifest.version);
       recordVersion(target, fn, file, 'declared', declaredVersion);
-      recordVersion(target, fn, file, 'installed', exactVersion(installed?.manifest.version));
+      recordVersion(target, fn, file, 'installed', installedVersion);
+      if (source.kind === 'npm' || source.kind === 'alias') {
+        const pin = source.range.replace(/^=\s*/, '');
+        const version = versionCore(pin) ? declaredVersion
+          : installedVersion && versionCore(installed?.manifest.version) && installed?.manifest.name === target &&
+            matchesRange(installedVersion, source.range, true) === true ? installedVersion : undefined;
+        versionCandidates.push({ name: target, fn, file, version });
+      } else if (source.kind === 'catalog') {
+        versionCandidates.push({ name: target, fn, file });
+      }
     }
   }
 
@@ -260,7 +291,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       const coreSource = declaredCore && resolvedSource(declaredCore);
       const core = exactVersion((await lookup(root, 'authfn'))?.manifest.version)
         ?? (coreSource && 'range' in coreSource ? exactVersion(coreSource.range) : undefined);
-      if (core && incompatible(core, range)) {
+      if (core && matchesRange(core, range) === false) {
         findings.push({ rule: mixedRule, file, fn: 'authfn', severity: 'error', match: `${packageName}@${range} vs authfn@${core}`,
           message: `${packageName} requires authfn ${range}, but this scope resolves authfn ${core}.` });
       }
@@ -295,7 +326,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const directories = await Promise.all(scopes.map(async ({ cwd, dependencies }) => {
       const directory = await realpath(cwd).catch(() => undefined);
       if (!directory || !contains(physicalRoot, directory)) return undefined;
-      if (!manifestFiles.has(cwd) && !pnpmMembers.has(cwd) && dependencies.length === 0) return undefined;
+      if (manifestFiles.get(cwd) === undefined && !workspaceDirectories.has(cwd) && dependencies.length === 0) return undefined;
       return { directory, dependencies };
     }));
     const owners = directories.filter(owner => owner !== undefined)
@@ -356,12 +387,12 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const file = manifestAt(cwd);
     for (const [fn, { sources, paths, scopePaths }] of Object.entries(adoption)) {
       if (includeAdoptionNotes && sources.length === 1 && sources[0] === 'dependency' && !policy.hasAdoptionDecision(cwd, fn)) {
-        findings.push({ rule: 'superfunctions/adopted-by-dependency-only', file, match: fn, fn, severity: 'info',
+        findings.push({ rule: SUPPLY_RULES.dependencyAdoption, file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
       const missingExplicit = sources.includes('lint.adopt') && await missingExplicitInstall(cwd, fn, paths, scopePaths);
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
-        findings.push({ rule: 'superfunctions/declared-not-installed', file: configPath ?? file, match: fn, fn,
+        findings.push({ rule: SUPPLY_RULES.declaredNotInstalled, file: configPath ?? file, match: fn, fn,
           severity: pnp ? 'info' : 'error',
           message: pnp ? `Verify that Yarn Plug'n'Play can resolve a dependency for ${fn}.`
             : `Install a dependency for ${fn} or remove its adoption declaration.` });
@@ -382,5 +413,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return findings;
+  return { findings, versionCandidates, unidentified };
 }

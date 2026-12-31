@@ -32,6 +32,8 @@ export interface AdapterCapabilities {
     likePatterns?: boolean;
     /** Nested `and`, `or` and `not` where groups wherever a where list is accepted. */
     whereGroups?: boolean;
+    /** Explicit NULL placement (`nulls`) in the `orderBy` terms of `findMany`. */
+    orderNullPlacement?: boolean;
     strictUpdateNotFound?: boolean; // update() throws NotFoundError/canonical not-found on zero matched rows
   };
 

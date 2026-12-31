@@ -355,6 +355,8 @@ const PENDING_ADMISSION = 'pending';
 // at most 90 session IDs (D1 binds at most 100 parameters).
 const LEGACY_KEY_BATCH = 90;
 const LEGACY_KEY_BATCHES = 10;
+// This column only holds `idem_` hashes for uploads, even with a custom ID generator.
+const LEGACY_KEY_CURSOR_MARKER = 'filefn:legacy-key-sweep';
 const SWEEP_READ_BATCH = 16;
 
 /**
@@ -567,8 +569,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     databaseIdentity = db,
   } = config;
 
-  let legacyKeyCursor: string | undefined;
-
   // The per-fileId commit key. A holder stuck forever (for example a Workers
   // request cancelled when its client disconnected) stops blocking it where an
   // overlap is harmless: on adapters with unique constraints a call that has
@@ -718,11 +718,59 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   const completionTimeoutMs = completionTimeoutSeconds * 1000;
 
   async function readSession(uploadSessionId: string): Promise<UploadSession | null> {
-    return db.findOne<UploadSession>({
+    const session = await db.findOne<UploadSession>({
       model: 'uploadSessions',
       where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
       namespace,
     });
+    return session?.scopedIdempotencyKey === LEGACY_KEY_CURSOR_MARKER ? null : session;
+  }
+
+  type LegacyKeyCursor = { uploadSessionId: string; completionVersionId: string };
+  const legacyKeyCursorQuery = {
+    model: 'uploadSessions', namespace,
+    where: [{ field: 'scopedIdempotencyKey', operator: 'eq' as const, value: LEGACY_KEY_CURSOR_MARKER }],
+  };
+
+  function readLegacyKeyCursor(): Promise<LegacyKeyCursor | null> {
+    return db.findOne<LegacyKeyCursor>({
+      ...legacyKeyCursorQuery, select: ['uploadSessionId', 'completionVersionId'],
+    });
+  }
+
+  async function saveLegacyKeyCursor(start: LegacyKeyCursor | null, after: string | undefined, now: string) {
+    if (after === start?.completionVersionId) return;
+    if (start) {
+      // Match the same checkpoint and position, even if another sweep has since wrapped.
+      const query = { ...legacyKeyCursorQuery, where: [
+        ...legacyKeyCursorQuery.where,
+        { field: 'uploadSessionId', operator: 'eq' as const, value: start.uploadSessionId },
+        { field: 'completionVersionId', operator: 'eq' as const, value: start.completionVersionId },
+      ] };
+      if (after === undefined) await db.deleteMany(query);
+      else await db.updateMany({ ...query, data: { completionVersionId: after } });
+      return;
+    }
+
+    // A completed record without a file, key or parts is inert to upload and
+    // storage cleanup, including on earlier servers. Its version slot holds
+    // the last scanned ID. A stalled insert can be overtaken. If an adapter
+    // without unique constraints saves both checkpoints, each can advance and
+    // retire independently because writes match the checkpoint's own ID.
+    await runSerialized(`legacy-key-sweep\u0000${fileCommitLock.scope}`, async () => {
+      if (await readLegacyKeyCursor()) return;
+      try {
+        await db.create({ model: legacyKeyCursorQuery.model, namespace, data: {
+          uploadSessionId: generateDefaultId(), scopedIdempotencyKey: LEGACY_KEY_CURSOR_MARKER,
+          status: 'completed', completionVersionId: after,
+          policy: '', fileName: '', mimeType: 'application/octet-stream', size: 0,
+          uploadMode: 'proxy', chunkSizeBytes: 0, totalParts: 0, storageKey: '', ownerId: '',
+          expiresAt: now, createdAt: now,
+        } });
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) throw error;
+      }
+    }, { evictableAt: 0 });
   }
 
   // A claim older than the completion timeout belongs to a completion that
@@ -1018,11 +1066,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     return storageRef(target ?? resolveStorageTarget({}), key);
   }
 
-  // 'claimed' while an unfinished import may still publish the object, or be
-  // deleted and leave nothing that names it: the object and the session row
-  // that records it both stay. It wins over a reference, which may be to a copy
-  // under the same key on another target. 'referenced' when a version or
-  // artifact uses the object: its file owns it.
+  // 'claimed' while the file still points at an import an earlier version left
+  // unfinished: the import cannot finish, but the object can still be copied, so
+  // it and the session row that records it both stay. It wins over a reference,
+  // which may be to a copy under the same key on another target. 'referenced'
+  // when a version or artifact uses the object: its file owns it.
   function objectUse(check: ReferenceCheck, key: string): 'referenced' | 'claimed' | 'unused' {
     const ref = attemptRef(key, check.target);
     if (check.use.claimed.has(ref)) return 'claimed';
@@ -1098,15 +1146,6 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     try {
       const stat = await storage.statObject({ key: session.storageKey, target });
       return stat.size === session.size;
-    } catch {
-      return false;
-    }
-  }
-
-  // Whether the object is in the target. A look that fails answers no.
-  async function isStored(key: string, target: StorageTargetName): Promise<boolean> {
-    try {
-      return Boolean(await storage.statObject?.({ key, target }));
     } catch {
       return false;
     }
@@ -2924,11 +2963,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       expiresAt: string;
       completionStarted?: boolean;
     }> {
-      let session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+      let session = await readSession(uploadSessionId);
 
       if (!session) {
         throw errors.sessionNotFound();
@@ -2984,11 +3019,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
       headers?: Record<string, string>;
       expiresAt: string;
     }> {
-      const session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+      const session = await readSession(uploadSessionId);
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
@@ -3068,11 +3099,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     },
 
     async uploadPartBytes(uploadSessionId: string, partNumber: number, body: ReadableStream | Blob | Buffer, contentLength: number, ctx: FileProviderContext, uploadSessionToken?: string): Promise<{ etag: string; size: number }> {
-      const session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+      const session = await readSession(uploadSessionId);
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
@@ -3207,11 +3234,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
     },
 
     async completePart(uploadSessionId: string, partNumber: number, etag: string, size: number, ctx: FileProviderContext, uploadSessionToken?: string): Promise<void> {
-      const session = await db.findOne<UploadSession>({
-        model: 'uploadSessions',
-        where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-        namespace,
-      });
+      const session = await readSession(uploadSessionId);
 
       if (!session) throw errors.sessionNotFound();
       this.assertSessionAccess(session, ctx, uploadSessionToken);
@@ -3600,32 +3623,18 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
           throw errors.uploadSizeMismatch(session.size, storedSize);
         }
 
-        // Check for deduplication
-        let finalStorageKey = attemptKey;
+        // Every upload publishes its own object. With `dedup.enabled` its
+        // checksum is still recorded.
         let checksumSha256Base64: string | null = null;
 
         const storageTarget = policy || session.uploadtarget != null ? policyStorageTarget : undefined;
         if (dedup && dedup.isEnabled()) {
-          const dedupResult = await dedup.computeAndCheckDuplicate(
-            attemptKey,
-            session.tenantId,
-            policyStorageTarget ?? null,
-            storage
-          );
-
-          checksumSha256Base64 = dedupResult.checksumSha256Base64;
-
-          // Reuses equal content only when the object is in the upload's store.
-          // Otherwise, also when the look fails or the policy (and so the
-          // store) is unknown, the upload keeps its own object.
-          if (storageTarget !== undefined && dedupResult.isDuplicate && dedupResult.existingStorageKey
-            && await isStored(dedupResult.existingStorageKey, storageTarget)) {
-            // Reuse existing storage key (reference to existing object). This
-            // call's own object is deleted once the session is completed (it
-            // is in the publication's unusedKeys), so a call that takes the
-            // session over after this one stalled or crashed still finds it.
-            finalStorageKey = dedupResult.existingStorageKey;
+          if (!storage.openDownloadStream) {
+            throw new Error('Storage adapter does not support streaming downloads required for deduplication');
           }
+          checksumSha256Base64 = await dedup.computeHashFromStream(
+            await storage.openDownloadStream({ key: attemptKey, target: policyStorageTarget }),
+          );
         }
 
         // Publish. Under the fileId key (only database steps, see
@@ -3645,11 +3654,11 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         }
         // A legacy retake may have omitted a previous plain stitch from its claim.
         if (session.completionVersionId && !unused.has(session.storageKey)) unused.set(session.storageKey, undefined);
-        unused.delete(finalStorageKey);
+        unused.delete(attemptKey);
         const unusedKeyTargets = Object.fromEntries([...unused].filter((entry): entry is [string, RecordedStitchTarget] => entry[1] !== undefined));
         const publication: CompletionPublication = {
           versionId,
-          storageKey: finalStorageKey,
+          storageKey: attemptKey,
           ...(storageTarget !== undefined ? { storageTarget } : {}),
           checksumSha256Base64,
           baseVersionId: null,
@@ -4179,11 +4188,12 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
         // row stays, as every completed session's does: a completion call
         // resuming late and a running file delete still read it. Last and in
         // bounded batches, since an upgraded app has all its old rows at once;
-        // carry the cursor across sweeps on this server so unreadable rows
-        // cannot fill every batch. Start again at the beginning after the end.
+        // save the cursor when unreadable rows would otherwise fill those
+        // batches again. Start again at the beginning after reaching the end.
         try {
-            const start = legacyKeyCursor;
-            let after = start;
+            const start = await readLegacyKeyCursor();
+            let after = start?.completionVersionId;
+            let needsCursor = start !== null;
             const eligible: WhereClause[] = [
                 { field: 'expiresAt', operator: 'lt', value: now },
                 { field: 'status', operator: 'eq', value: 'completed' },
@@ -4208,6 +4218,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 const sessions = ids.length === 0 ? [] : await findForSweep([
                     ...eligible, { field: 'uploadSessionId', operator: 'in', value: ids },
                 ]);
+                needsCursor ||= rows.some(({ uploadSessionId }) => unreadable.has(uploadSessionId));
                 if (sessions.length > 0) {
                     await db.updateMany({
                         model: 'uploadSessions',
@@ -4224,7 +4235,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
                 }
                 after = rows[rows.length - 1].uploadSessionId;
             }
-            if (legacyKeyCursor === start) legacyKeyCursor = after;
+            if (needsCursor) await saveLegacyKeyCursor(start, after, now);
         } catch (err) {
             logger?.warn('Expired idempotency keys of earlier servers not cleared; the next sweep retries it', {
                 error: err instanceof Error ? err.message : String(err),
@@ -4250,11 +4261,7 @@ export function createUploadSessionService(config: UploadSessionServiceConfig) {
   service.completeSession = async (uploadSessionId, ctx, uploadSessionToken) => {
     const complete = () => completeSessionNow.call(service, uploadSessionId, ctx, uploadSessionToken);
     // expiresAt never changes after init; status is read again inside.
-    const session = await db.findOne<UploadSession>({
-      model: 'uploadSessions',
-      where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }],
-      namespace,
-    });
+    const session = await readSession(uploadSessionId);
     if (!session) {
       return complete();
     }

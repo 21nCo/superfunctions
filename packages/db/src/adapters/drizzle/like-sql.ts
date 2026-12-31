@@ -1,5 +1,5 @@
 import type { LikeOperator } from '../../adapter/icontains.js';
-import { assertD1Pattern, holdsTextSql } from '../icontains-sql.js';
+import { assertD1LikePattern, holdsTextSql } from '../icontains-sql.js';
 
 /** The same pattern for GLOB, SQLite's case-sensitive match. A bracket makes GLOB's own wildcards literal. */
 const globPattern = (pattern: string): string => pattern
@@ -32,7 +32,7 @@ export function likeSql<T>(
           : sql`format('%s', ${column}) COLLATE "C" LIKE ${pattern}::text ESCAPE ''`;
       case 'sqlite': {
         const compiled = ignoreCase ? pattern : globPattern(pattern);
-        if (platform === 'd1') assertD1Pattern(operator, field, compiled);
+        if (platform === 'd1') assertD1LikePattern(operator, field, compiled);
         // SQLite's LIKE has no escape character unless the query names one.
         return ignoreCase ? sql`lower(${column}) LIKE lower(${compiled})` : sql`${column} GLOB ${compiled}`;
       }
