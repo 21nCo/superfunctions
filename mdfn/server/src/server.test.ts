@@ -15,13 +15,17 @@ function reorderObjectKeys<T>(value: T): T {
 }
 
 describe("mdfn server", () => {
-  it.each([true, false])("saves without RETURNING when batch is %s", async (batch) => {
+  it.each([
+    { batch: true, exactStringEquality: true },
+    { batch: false, exactStringEquality: true },
+    { batch: true, exactStringEquality: undefined },
+  ])("saves without RETURNING with batch=$batch and exact equality=$exactStringEquality", async ({ batch, exactStringEquality }) => {
     const memory = memoryAdapter();
     const database: typeof memory = {
       ...memory,
       capabilities: {
         ...memory.capabilities,
-        operations: { ...memory.capabilities.operations, returning: false, batch },
+        operations: { ...memory.capabilities.operations, returning: false, batch, exactStringEquality },
         transactions: { supported: false },
       },
       update(params) {
@@ -42,9 +46,20 @@ describe("mdfn server", () => {
     await expect(service.read(principal, id)).resolves.toMatchObject({ markdown: "After", version: 2 });
     if (batch) {
       const [write] = vi.mocked(database.updateMany).mock.calls[0]!;
-      expect.soft(write.where).toContainEqual({ field: "collaborationGeneration", operator: "eq_exact", value: expect.any(String) });
+      expect.soft(write.where).toContainEqual({ field: "collaborationGeneration", operator: exactStringEquality ? "eq_exact" : "eq", value: expect.any(String) });
       expect(Object.keys(write.data).sort()).toEqual(["markdown", "schemaHash", "sidecar", "sourceHash", "title", "updatedAt", "version"]);
     }
+  });
+
+  it("rejects a malformed generation before creating the document", async () => {
+    const database = memoryAdapter();
+    const service = createMdfnService({
+      database, durability: "ephemeral", authorize: () => true,
+      createCollaborationGeneration: () => String.fromCharCode(0xd800),
+    });
+    await expect(service.create({ id: "test-author" }, { markdown: "Before" }))
+      .rejects.toMatchObject({ code: "MDFN_COLLAB_GENERATION_INVALID" });
+    await expect(database.findMany({ model: "mdfnDocuments" })).resolves.toEqual([]);
   });
 
   it("returns HTTP 409 to the save that loses the version-guarded write", async () => {

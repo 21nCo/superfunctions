@@ -191,6 +191,8 @@ async function allowed(config: MdfnServerConfig, action: MdfnServerAction, princ
   if (!(await config.authorize(action, principal, document))) throw new MdfnServerError("MDFN_FORBIDDEN", 403);
 }
 
+const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
+
 function whereId(id: string) { return [{ field: "id", operator: "eq" as const, value: id }]; }
 
 export function createMdfnService(config: MdfnServerConfig): MdfnService {
@@ -202,6 +204,11 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     if (!database.capabilities.schema.constraints) {
       throw new MdfnServerError("MDFN_RELATIONAL_CONSTRAINTS_REQUIRED", 500);
     }
+  }
+  const { operations, transactions } = database.capabilities;
+  const memory = database.id === "memory";
+  if (!operations.exactStringEquality && !transactions.supported && !memory) {
+    throw new MdfnServerError("MDFN_EXACT_GENERATION_REQUIRED", 500);
   }
   const registry = resolveExtensions(config.extensions ?? []);
   const markdownOptions: MarkdownOptions = { ...config.markdown, extensions: registry };
@@ -518,10 +525,7 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       }
       const latest = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
       if (latest?.id !== id || latest.version !== input.expectedVersion || latest.collaborationGeneration !== current.collaborationGeneration) throw conflict();
-      const operations = database.capabilities?.operations;
-      const transactional = database.capabilities.transactions.supported;
-      const exact = operations?.exactStringEquality;
-      if (!exact && !transactional) throw new Error("MDFn saves require exact text equality or transactions");
+      const exact = operations.exactStringEquality && !(memory && UNPAIRED_SURROGATE.test(current.collaborationGeneration));
       const where: WhereClause[] = [
         ...whereId(id),
         { field: "version", operator: "eq", value: input.expectedVersion },
@@ -529,9 +533,9 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       ];
       const write = { model: DOCUMENTS, where, data: patch };
       let updated = next;
-      if (operations?.returning === false && operations.batch !== false) {
+      if (operations.returning === false && operations.batch !== false) {
         if (await storage.updateMany(write) !== 1) throw conflict();
-        if (transactional) {
+        if (transactions.supported) {
           const saved = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
           if (!saved) throw conflict();
           updated = saved;
@@ -589,7 +593,7 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       }
       const createdAt = now();
       const collaborationGeneration = createCollaborationGeneration();
-      if (typeof collaborationGeneration !== "string" || collaborationGeneration.length === 0) {
+      if (typeof collaborationGeneration !== "string" || collaborationGeneration.length === 0 || UNPAIRED_SURROGATE.test(collaborationGeneration)) {
         throw new MdfnServerError("MDFN_COLLAB_GENERATION_INVALID", 500);
       }
       const document: MdfnDocumentRecord = { id: input.id ?? createId(), collaborationGeneration, ownerId: principal.id, tenantId: principal.tenantId, title: input.title, markdown: input.markdown, sourceHash: hashString(input.markdown), schemaHash: registry.schemaHash, sidecar: input.sidecar, version: 1, createdAt, updatedAt: createdAt };
@@ -638,14 +642,22 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
         const current = await loadScoped(principal, id);
         await allowed(config, "delete", principal, current);
         await withStorage(async (storage) => {
-          const documentWhere = [{ field: "documentId", operator: "eq" as const, value: id }];
-          // Collaboration updates can have a restrictive foreign key, so remove them before the document.
+          const where = whereId(current.id);
+          if (transactions.supported) {
+            // A no-op update takes the document's write lock even when MySQL reports zero changed rows.
+            const lock = { model: DOCUMENTS, where, data: { id: current.id } };
+            if (operations.batch === false) await storage.update(lock);
+            else await storage.updateMany(lock);
+            const locked = await loadScopedFrom(storage, principal, current.id);
+            if (locked.collaborationGeneration !== current.collaborationGeneration) {
+              throw new MdfnServerError("MDFN_DOCUMENT_NOT_FOUND", 404);
+            }
+          }
+          const documentWhere = [{ field: "documentId", operator: "eq" as const, value: current.id }];
           await storage.deleteMany({ model: COLLAB_UPDATES, where: documentWhere });
-          // In a transaction, delete the document before receipts and versions so concurrent saves cannot add rows after cleanup.
-          if (database.capabilities.transactions.supported) await storage.delete({ model: DOCUMENTS, where: whereId(id) });
           await storage.deleteMany({ model: RECEIPTS, where: documentWhere });
           await storage.deleteMany({ model: VERSIONS, where: documentWhere });
-          if (!database.capabilities.transactions.supported) await storage.delete({ model: DOCUMENTS, where: whereId(id) });
+          await storage.delete({ model: DOCUMENTS, where });
         });
       });
     },

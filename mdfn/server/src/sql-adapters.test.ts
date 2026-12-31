@@ -25,13 +25,16 @@ for (const entry of liveSqlCases) {
     beforeAll(async () => {
       const fixture = await openLiveSqlDatabase(entry, "mdfn", schemas as never, (statement) =>
         entry.dialect === "mysql" ? statement.replace(/^  update TEXT/m, "  `update` TEXT") : statement, publishedAdapters);
-      // Match the restrictive foreign key emitted by the generated Drizzle schema.
-      await fixture.db.schema.alterTable("mdfn_collaboration_updates")
-        .addForeignKeyConstraint("mdfn_collab_document_fk", ["documentId"], "mdfn_documents", ["id"])
-        .execute().catch(async (error) => {
-          await fixture.close();
-          throw error;
-        });
+      try {
+        for (const table of ["mdfn_collaboration_updates", "mdfn_versions", "mdfn_receipts"]) {
+          await fixture.db.schema.alterTable(table)
+            .addForeignKeyConstraint(`${table}_document_fk`, ["documentId"], "mdfn_documents", ["id"])
+            .execute();
+        }
+      } catch (error) {
+        await fixture.close();
+        throw error;
+      }
       live = fixture;
       service = createMdfnService({ database: live.adapter, authorize: () => true });
     }, 90_000);
@@ -116,12 +119,8 @@ for (const entry of liveSqlCases) {
             ...storage,
             async updateMany(params) {
               const count = await storage.updateMany(params);
-              if (first === "save" && params.model === "mdfnDocuments") await holdDocumentLock();
+              if (params.model === "mdfnDocuments") await holdDocumentLock();
               return count;
-            },
-            async delete(params) {
-              await storage.delete(params);
-              if (first === "delete" && params.model === "mdfnDocuments") await holdDocumentLock();
             },
           })),
         };
@@ -166,38 +165,23 @@ for (const entry of liveSqlCases) {
     );
 
     it.runIf(entry.orm === "prisma")(
-      "rolls back the delete when a collaboration update arrives after cleanup",
-      async (context) => {
-        // Read committed lets the insert reach the gap in MySQL before the document delete.
-        if (entry.dialect === "mysql") {
-          const { rows: [session] } = await sql<{ isolation: string }>`select @@transaction_isolation as isolation`.execute(live.db);
-          if (session?.isolation !== "READ-COMMITTED") context.skip();
-        }
-        const fixture = live;
-        const writer = createMdfnService({ database: fixture.adapter, authorize: () => true });
-        const { id } = await writer.create(author, { markdown: "# Before", sidecar: {} });
+      "rolls back child cleanup when a host foreign key prevents the delete",
+      async () => {
+        const writer = service;
+        const { id } = await create("restrictive host relation");
         await writer.appendCollaborationUpdate(author, id, "first update");
         const edit = { expectedVersion: 1, markdown: "# Saved", idempotencyKey: "test-before-delete" };
         await writer.update(author, id, edit);
-        const adapter: LiveSqlDatabase["adapter"] = {
-          ...fixture.adapter,
-          transaction: (callback) => fixture.adapter.transaction((storage) => callback({
-            ...storage,
-            async deleteMany(params) {
-              const count = await storage.deleteMany(params);
-              if (params.model === "mdfnCollaborationUpdates") {
-                await writer.appendCollaborationUpdate(author, id, "second update");
-              }
-              return count;
-            },
-          })),
-        };
-        const deleter = createMdfnService({ database: adapter, authorize: () => true });
-        await expect(deleter.delete(author, id)).rejects.toMatchObject({ code: "P2003" });
+        await live.db.schema.createTable("mdfn_delete_guard")
+          .addColumn("documentId", "varchar(191)", (column) => column.references("mdfn_documents.id"))
+          .execute();
+        await live.db.insertInto("mdfn_delete_guard").values({ documentId: id }).execute();
+        await expect(writer.delete(author, id)).rejects.toMatchObject({ code: "P2003" });
         expect(await writer.read(author, id)).toMatchObject({ version: 2, markdown: "# Saved" });
-        expect(await writer.collaborationUpdates(author, id)).toMatchObject({ updates: ["first update", "second update"] });
+        expect(await writer.collaborationUpdates(author, id)).toMatchObject({ updates: ["first update"] });
         expect((await writer.versions(author, id)).versions.map(({ version }) => version)).toEqual([2, 1]);
         await expect(writer.update(author, id, edit)).resolves.toMatchObject({ version: 2 });
+        await live.db.deleteFrom("mdfn_delete_guard").where("documentId", "=", id).execute();
         await writer.delete(author, id);
         await expect(writer.read(author, id)).rejects.toMatchObject({ code: "MDFN_DOCUMENT_NOT_FOUND" });
       },
