@@ -10,6 +10,7 @@ import {
   firstEndpoint,
   relationFkFieldForManyOne,
   getJoinStoreKey,
+  selectLinkedHtreeRows,
   relationTargetEndpoint,
   resolveEndpointResource,
   resourceNameFromId,
@@ -24,6 +25,8 @@ export { normalizeRelationPayload } from "@datafn/core";
 
 type QueryMetadata = {
   includeAncestorInactive?: boolean;
+  includeArchived?: boolean;
+  includeTrashed?: boolean;
 };
 
 function pathFieldForHtree(relation: DatafnRelationSchema): string {
@@ -112,6 +115,7 @@ function sortHtreeRecords(
   records: Record<string, unknown>[],
   relation: DatafnRelationSchema,
   deep: boolean,
+  linked: ReadonlyMap<Record<string, unknown>, string>,
 ): Record<string, unknown>[] {
   return records.sort((a, b) => {
     const aOrder = typeof a.sortOrder === "number" ? a.sortOrder : undefined;
@@ -122,8 +126,8 @@ function sortHtreeRecords(
       if (aOrder !== bOrder) return aOrder - bOrder;
     }
     if (!deep) return String(a.id || "").localeCompare(String(b.id || ""));
-    const aPath = htreePath(a, relation);
-    const bPath = htreePath(b, relation);
+    const aPath = linked.get(a) ?? htreePath(a, relation);
+    const bPath = linked.get(b) ?? htreePath(b, relation);
     const aLen = aPath ? aPath.split("-").length : 0;
     const bLen = bPath ? bPath.split("-").length : 0;
     if (aLen !== bLen) return aLen - bLen;
@@ -172,16 +176,18 @@ export async function expandRelation(
       const currentId = record.id as string;
       const prefix = path ? `${path}-${currentId}` : currentId;
       const deep = subSelect.includes("**");
-      targets = sortHtreeRecords(
-        (await storage.listRecords(targetResource)).filter((candidate) => {
-          const candidatePath = htreePath(candidate, relation);
-          return deep
-            ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
-            : candidatePath === prefix;
-        }),
-        relation,
-        deep,
-      );
+      const rows = await storage.listRecords(targetResource);
+      const placed = rows.filter((candidate) => {
+        const candidatePath = htreePath(candidate, relation);
+        return deep
+          ? candidatePath === prefix || candidatePath.startsWith(`${prefix}-`)
+          : candidatePath === prefix;
+      });
+      const linked = relation.relation !== "children" ? new Map<Record<string, unknown>, string>() : selectLinkedHtreeRows({
+        schema, relation, anchor: record, rows, placed, deep, metadata,
+        pathOf: (row) => htreePath(row, relation),
+      });
+      targets = sortHtreeRecords([...placed, ...linked.keys()], relation, deep, linked);
       targets = filterAncestorInactiveRecords(
         targets,
         relation,

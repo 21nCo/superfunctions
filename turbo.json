@@ -143,14 +143,18 @@
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#typecheck": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#test": {
@@ -158,14 +162,18 @@
       "outputs": ["coverage/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#lint": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/react#build": {

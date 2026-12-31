@@ -4,7 +4,7 @@ import { types } from "node:util";
 import { providerError, RunFnError } from "./errors.js";
 import { validateWorkspacePath } from "./files.js";
 import { readOptions } from "./input.js";
-import { checkedStringMap, ownValue, type SecretCheck } from "./secrets.js";
+import { checkedStringMap, ownValue, secretMatcher, type SecretCheck } from "./secrets.js";
 import type { AdapterExecOptions } from "./types.js";
 
 const DEFAULT_MAX_BUFFER_BYTES = 1_048_576;
@@ -82,11 +82,51 @@ export function checkedEnvironment(env: unknown, containsSecret: SecretCheck): R
   return environment;
 }
 
+function outputFilter() {
+  let pending = "";
+  let releasedTail = "";
+  let unsafe = false;
+  return (chunk: string, check: SecretCheck, end: boolean, redact = false) => {
+    const raw = pending + chunk;
+    const combined = redact ? check.replaceOutput?.(raw) ?? raw : raw;
+    // The released tail can start inside an escape and shift the decoding. The pending text starts at a whole one.
+    if (unsafe || check(releasedTail + combined, true) || (/[\\%]/.test(releasedTail) && check(combined, true))) {
+      unsafe = true;
+      throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
+    }
+    let cutoff: number;
+    try {
+      cutoff = end ? combined.length : combined.length - (check.pendingOutput?.(combined) ?? 0);
+    } catch {
+      unsafe = true;
+      throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
+    }
+    // A provider can split a surrogate pair across text events. Encode it only once both halves arrive.
+    if (!end && /[\uD800-\uDBFF]/.test(combined.charAt(cutoff - 1))) cutoff--;
+    pending = combined.slice(cutoff);
+    const ready = combined.slice(0, cutoff);
+    // Keep alignment context for a base64 field whose safe prefix was emitted earlier.
+    releasedTail = (releasedTail + ready).slice(-12);
+    return ready;
+  };
+}
+
+/** Use core's credential matching at provider text boundaries before returning data to a caller. */
+export function protectAdapterText(secrets: readonly string[]) {
+  const contains = secretMatcher(secrets.filter(Boolean));
+  return {
+    contains: (value: string) => contains(value),
+    error: (error: unknown) => providerError(error, contains),
+    output({ replaceKnown = false } = {}) {
+      const filter = outputFilter();
+      return (chunk: string, end = false) => filter(chunk, contains, end, replaceKnown);
+    },
+  };
+}
+
 function captureStream(maxBytes: number) {
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let text = "";
-  let pending = "";
-  let releasedTail = "";
   let remaining = maxBytes;
   let truncated = false;
 
@@ -94,17 +134,7 @@ function captureStream(maxBytes: number) {
     get text() { return text; },
     get truncated() { return truncated; },
     decode: (bytes?: Uint8Array) => decoder.decode(bytes, { stream: bytes !== undefined }),
-    release(chunk: string, check: SecretCheck, end: boolean) {
-      const combined = pending + chunk;
-      if (check(releasedTail + combined, true)) throw new RunFnError("PROVIDER_UNAVAILABLE");
-      let cutoff = end ? combined.length : combined.length - (check.pendingOutput?.(combined) ?? 0);
-      if (cutoff < combined.length && /[\uD800-\uDBFF]/.test(combined.charAt(cutoff - 1))) cutoff--;
-      pending = combined.slice(cutoff);
-      const ready = combined.slice(0, cutoff);
-      // Keep alignment context for a base64 field whose safe prefix was emitted earlier.
-      releasedTail = (releasedTail + ready).slice(-12);
-      return ready;
-    },
+    release: outputFilter(),
     capture(chunk: string) {
       if (!chunk || truncated) return;
       const size = Buffer.byteLength(chunk);
