@@ -379,10 +379,8 @@ export interface DownloadMountDiagnostic {
   /** Why a proxy URL was given instead of signing, or why the request failed. */
   reason?: string;
   /**
-   * The file and version asked for. When the request failed before they were
-   * confirmed to exist, only values shaped like the IDs FileFn's server and
-   * client generate are reported; anything else is `[REDACTED]`, since a caller
-   * can put any text there.
+   * The requested file and version IDs. They are redacted until authorization
+   * confirms both IDs for this caller.
    */
   fileId: string;
   versionId?: string;
@@ -450,12 +448,8 @@ const REDACTED = '[REDACTED]';
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Any ID of a file or version that exists; a client-chosen file ID has up to 69 characters. */
 const STORED_ID = /^[A-Za-z0-9_-]{1,69}$/;
-/**
- * IDs from the server's `generateFileFnId`, including the older
- * `<prefix>_<time>_<random>` form, and from the client's `generateFileId`
- * (`file_` and 32 hex digits).
- */
-const GENERATED_ID = /^(?:(?:file|ver)_[0-9a-z_]{1,26}|file_[0-9a-f]{32})$/;
+
+type DescribeRequestMetadata = Pick<DownloadMountRequest<unknown>, 'fileId' | 'versionId' | 'correlationId' | 'requestId'>;
 
 /** An identifier as diagnostics may carry it: whole when it matches, else redacted. */
 function reportedId(value: string, allowed: RegExp): string {
@@ -583,17 +577,15 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
 
   /** `verified` is true once the file and version are known to exist for this caller. */
   function report(
-    request: DownloadMountRequest<Ctx>,
+    { fileId, versionId, correlationId }: DescribeRequestMetadata,
     verified: boolean,
     event: Omit<DownloadMountDiagnostic, 'fileId' | 'versionId' | 'correlationId'>,
   ): void {
     if (!onDiagnostic) return;
-    const allowed = verified ? STORED_ID : GENERATED_ID;
-    const { fileId, versionId, correlationId } = request;
     const diagnostic: DownloadMountDiagnostic = {
       ...event,
-      fileId: reportedId(fileId, allowed),
-      versionId: versionId ? reportedId(versionId, allowed) : undefined,
+      fileId: verified ? reportedId(fileId, STORED_ID) : REDACTED,
+      versionId: versionId === undefined ? undefined : (verified ? reportedId(versionId, STORED_ID) : REDACTED),
       correlationId: correlationId ? reportedId(correlationId, PLAIN_ID) : undefined,
     };
     try {
@@ -609,22 +601,23 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
 
   function failed(
     operation: DownloadMountDiagnostic['operation'],
-    request: DownloadMountRequest<Ctx>,
+    metadata: DescribeRequestMetadata,
     error: unknown,
     { reason, verified = false }: { reason?: string; verified?: boolean } = {},
   ): Response {
     const failure = failureOf(error);
-    report(request, verified, { operation, outcome: 'error', reason, ...failure });
+    report(metadata, verified, { operation, outcome: 'error', reason, ...failure });
     const { status, ...body } = failure;
     return Response.json(
-      { ok: false, error: body, requestId: request.requestId },
+      { ok: false, error: body, requestId: metadata.requestId },
       { status, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
   return {
     async describe(request: DownloadMountRequest<Ctx>): Promise<Response> {
-      const { fileId, versionId, ctx, requestId } = request;
+      const { fileId, versionId, ctx, requestId, correlationId } = request;
+      const metadata = { fileId, versionId, requestId, correlationId };
       const disposition = request.disposition === 'inline' ? 'inline' : 'attachment';
       let verified = false;
       try {
@@ -643,35 +636,35 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
           const resolved = await files.getDownloadUrl(fileId, targetVersionId, ctx, { disposition });
           if (resolved.source === 'signed') {
             if (resolved.fileId !== fileId || resolved.versionId !== targetVersionId) {
-              return failed('describe', request, undefined, { reason: 'descriptor-target-mismatch', verified });
+              return failed('describe', metadata, undefined, { reason: 'descriptor-target-mismatch', verified });
             }
             const { url, headers } = resolved;
-            if (typeof url !== 'string' || !url.trim()) {
-              return failed('describe', request, undefined, { reason: 'descriptor-url-invalid', verified });
-            }
             descriptor = { url, ...(headers ? { headers } : {}) };
           } else if (resolved.source === 'proxy') {
             proxyReason = 'storage-cannot-sign';
           } else {
             // An untyped host left `source` out: refuse instead of guessing.
-            return failed('describe', request, undefined, { reason: 'descriptor-source-missing', verified });
+            return failed('describe', metadata, undefined, { reason: 'descriptor-source-missing', verified });
           }
         }
         if (!descriptor) {
           // A proxy URL is only useful when the version's storage can stream it.
           if (canStream !== true) {
-            return failed('describe', request, undefined, { reason: 'storage-cannot-stream', verified });
+            return failed('describe', metadata, undefined, { reason: 'storage-cannot-stream', verified });
           }
           descriptor = { url: proxyUrl(fileId, versionId, disposition) };
         }
-        report(request, true, { operation: 'describe', outcome: proxyReason ? 'proxy' : 'signed', reason: proxyReason });
+        if (typeof descriptor.url !== 'string' || !descriptor.url.trim()) {
+          return failed('describe', metadata, undefined, { reason: 'descriptor-url-invalid', verified });
+        }
+        report(metadata, verified, { operation: 'describe', outcome: proxyReason ? 'proxy' : 'signed', reason: proxyReason });
         return Response.json(
           { ok: true, data: descriptor, requestId },
           // Signed or built by the host, the URL may carry a credential.
           { status: 200, headers: { 'Cache-Control': 'no-store' } },
         );
       } catch (error) {
-        return failed('describe', request, error, { verified });
+        return failed('describe', metadata, error, { verified });
       }
     },
   };

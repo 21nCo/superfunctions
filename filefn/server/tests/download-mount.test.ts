@@ -539,6 +539,7 @@ describe('download mount failures', () => {
     new Error(`GET ${USERINFO_URL} failed: Authorization: Bearer ${FAKE_BEARER}; see /internal/object?token=${FAKE_QUERY_TOKEN}`);
 
   it.each([
+    { operation: 'describe' as const, stage: 'file lookup', reportedFileId: '[REDACTED]' },
     { operation: 'describe' as const, stage: 'version lookup', reportedFileId: '[REDACTED]' },
     // The file is confirmed by then, so its ID is reported.
     { operation: 'describe' as const, stage: 'signing', reportedFileId: 'file-png' },
@@ -546,7 +547,8 @@ describe('download mount failures', () => {
     const files = fakeFiles(async () => {
       throw leakyError();
     });
-    if (stage === 'version lookup') files.getFile.mockRejectedValueOnce(leakyError());
+    if (stage === 'file lookup') files.getFile.mockRejectedValueOnce(leakyError());
+    if (stage === 'version lookup') files.getVersion.mockRejectedValueOnce(leakyError());
     const { mount, diagnostics } = mountWith(files, {
       signerGuaranteesSafeHeaders: true,
       signerEnforcesAttachment: true,
@@ -554,6 +556,8 @@ describe('download mount failures', () => {
     const response = await mount[operation]({ fileId: 'file-png', ctx: OWNER, requestId: 'req-9', correlationId: 'host-9' });
     const body = await response.text();
 
+    expect(files.getVersion).toHaveBeenCalledTimes(stage === 'file lookup' ? 0 : 1);
+    expect(files.getDownloadUrl).toHaveBeenCalledTimes(stage === 'signing' ? 1 : 0);
     expect(response.status).toBe(500);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(JSON.parse(body)).toEqual({
@@ -643,7 +647,7 @@ describe('download mount failures', () => {
   it.each([
     { label: 'server', fileId: 'file_00000000000000000000' },
     { label: 'client SDK', fileId: `file_${'0'.repeat(32)}` },
-  ])('still reports $label-generated identifiers and a UUID correlation ID when a lookup fails', async ({ fileId }) => {
+  ])('redacts unverified IDs that resemble $label-generated identifiers', async ({ fileId }) => {
     const { mount, diagnostics } = mountWith(fakeFiles());
     const ids = {
       fileId,
@@ -651,7 +655,49 @@ describe('download mount failures', () => {
       correlationId: '00000000-0000-4000-8000-000000000001',
     };
     expect((await mount.describe({ ...ids, ctx: OWNER })).status).toBe(403);
-    expect(diagnostics[0]).toMatchObject({ outcome: 'error', ...ids });
+    expect(diagnostics).toMatchObject([{
+      outcome: 'error',
+      fileId: '[REDACTED]',
+      versionId: '[REDACTED]',
+      correlationId: ids.correlationId,
+    }]);
+  });
+
+  it.each([
+    { outcome: 'signed', status: 200 },
+    { outcome: 'error', status: 500 },
+  ])('keeps the initial request metadata for the $outcome diagnostic', async ({ outcome, status }) => {
+    const ids = { fileId: 'file-png', versionId: 'ver-2', correlationId: 'host-2' };
+    const request = { ...ids, ctx: OWNER, requestId: 'req-2' };
+    const files = fakeFiles();
+    files.getVersion.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      Object.assign(request, { fileId: 'file-html', versionId: 'ver-3', correlationId: 'host-3', requestId: 'req-3' });
+      return { fileId: ids.fileId, versionId: ids.versionId, canStream: true };
+    });
+    if (outcome === 'error') files.getDownloadUrl.mockRejectedValueOnce(leakyError());
+    const { mount, diagnostics } = mountWith(files, {
+      signerGuaranteesSafeHeaders: true,
+      signerEnforcesAttachment: true,
+    });
+
+    const response = await mount.describe(request);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ requestId: 'req-2' });
+    expect(diagnostics).toMatchObject([{ outcome, ...ids }]);
+  });
+
+  it.each(['', ' \t '])('refuses a blank host proxy address (%j)', async (url) => {
+    const { mount, diagnostics } = mountWith(fakeFiles(), { proxyUrl: () => url });
+    const response = await mount.describe({ fileId: 'file-png', ctx: OWNER });
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: 'FILEFN_DOWNLOAD_UNAVAILABLE', message: 'The download is unavailable' },
+    });
+    expect(diagnostics).toMatchObject([{ outcome: 'error', reason: 'descriptor-url-invalid' }]);
   });
 
   it('reports the longest client-chosen file ID once the file is found', async () => {
