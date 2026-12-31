@@ -134,13 +134,18 @@ for (const entry of liveSqlCases) {
 
     it('settles a claimed sync job with its checkpoint once', async () => {
       await storage.createSyncJob(job('checkpoint', { status: 'running', claimToken: 'test-checkpoint-claim', updatedAt: new Date() }));
-      const settle = (cursor: string) => runtime().checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', { status: 'completed', cursor }, {
+      const settle = (cursor: string, fetchedCount: number) => runtime().checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', {
+        status: 'completed', cursor, fetchedCount,
+      }, {
         provider: 'fixture', connectionId: 'test-connection', resource: 'checkpoint', checkpoint: { cursor }
       });
-      const settled = (await Promise.all([settle('a'), settle('b')])).filter(Boolean);
+      const settled = (await Promise.all([settle('a', 3), settle('b', 7)])).filter(Boolean);
       expect(settled).toMatchObject([{ id: 'checkpoint', status: 'completed' }]);
+      await expect(storage.getSyncJob('checkpoint')).resolves.toMatchObject({
+        status: 'completed', cursor: settled[0]!.cursor, fetchedCount: settled[0]!.fetchedCount,
+      });
       expect(await storage.getSyncCheckpoint('test-connection', 'checkpoint')).toMatchObject({ checkpoint: { cursor: settled[0]!.cursor } });
-      expect(await settle('c')).toBeNull();
+      expect(await settle('c', 9)).toBeNull();
       await expect(runtime().upsertSyncCheckpoint({
         provider: 'fixture', connectionId: 'test-connection', resource: 'checkpoint', checkpoint: { cursor: 'final' },
       })).resolves.toMatchObject({ checkpoint: { cursor: 'final' } });
@@ -181,10 +186,17 @@ for (const entry of liveSqlCases) {
           ...live.adapter,
           transaction: (callback) => live.adapter.transaction((trx) => callback({
             ...trx,
-            async upsert(params) {
-              const saved = await trx.create({ model: params.model, data: params.create });
+            async create(params) {
+              const saved = await trx.create(params);
+              if (params.model !== syncCheckpoints) return saved;
               withAttempt(saved);
-              return trx.upsert(params);
+              // Force a real checkpoint error after the insert, inside the same transaction.
+              return trx.upsert({
+                model: params.model,
+                where: [{ field: 'connectionId', operator: 'eq', value: params.data.connectionId }],
+                create: params.data,
+                update: params.data,
+              });
             },
           })),
         } as typeof live.adapter);

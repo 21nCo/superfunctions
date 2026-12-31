@@ -21,6 +21,7 @@ import {
 } from '../../webhooks/webhook-handler.js';
 import type { WebhookRecord } from '../webhook-storage.js';
 import { updateGuardedRow } from './guarded-update.js';
+import { retrySyncCheckpointInsert, writeSyncCheckpoint } from './sync-checkpoint.js';
 
 const WEBHOOK_DELIVERY_LEASE_MS = 5 * 60 * 1000;
 const SYNC_JOB_LEASE_MS = 5 * 60 * 1000;
@@ -822,20 +823,8 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
   async upsertSyncCheckpoint(
     checkpoint: PlugFnSyncCheckpoint
   ): Promise<PlugFnSyncCheckpoint> {
-    return this.database.upsert<PlugFnSyncCheckpoint>({
-      model: this.models.syncCheckpoints,
-      where: [
-        { field: 'connectionId', operator: 'eq', value: checkpoint.connectionId },
-        { field: 'resource', operator: 'eq', value: checkpoint.resource },
-      ],
-      create: cloneRecord(checkpoint),
-      update: cloneRecord({
-        provider: checkpoint.provider,
-        checkpoint: checkpoint.checkpoint,
-        updatedAt: checkpoint.updatedAt,
-      }),
-      conflictTarget: ['connectionId', 'resource'],
-    });
+    return retrySyncCheckpointInsert(this.database, () =>
+      writeSyncCheckpoint(this.database, this.models.syncCheckpoints, cloneRecord(checkpoint)));
   }
 
   async getSyncCheckpoint(

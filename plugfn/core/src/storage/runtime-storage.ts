@@ -17,6 +17,7 @@ import {
   type PlugFnDatabaseStorageAdapter,
 } from './adapters/database.js';
 import { updateGuardedRow } from './adapters/guarded-update.js';
+import { retrySyncCheckpointInsert, writeSyncCheckpoint } from './adapters/sync-checkpoint.js';
 import {
   assertWebhookReceiptProvider,
   assertWebhookUpdateFields,
@@ -500,7 +501,8 @@ export class AdapterRuntimeStorage {
         return job;
       }
       const unconfirmed = new Error('Sync checkpoint job write was not confirmed');
-      return this.adapter.database.transaction(async (transaction) => {
+      const database = this.adapter.database;
+      return retrySyncCheckpointInsert(database, () => database.transaction(async (transaction) => {
         const job = await updateGuardedRow<PlugFnSyncJob>(transaction, {
           model: this.adapter.models.syncJobs,
           where: [
@@ -512,20 +514,14 @@ export class AdapterRuntimeStorage {
         });
         if (!job) throw unconfirmed;
         if (checkpointInput) {
-          const now = new Date();
-          await transaction.upsert<PlugFnSyncCheckpoint>({
-            model: this.adapter.models.syncCheckpoints,
-            where: [
-              { field: 'connectionId', operator: 'eq', value: checkpointInput.connectionId },
-              { field: 'resource', operator: 'eq', value: checkpointInput.resource },
-            ],
-            create: { id: checkpointId(checkpointInput.connectionId, checkpointInput.resource), ...checkpointInput, updatedAt: now },
-            update: { provider: checkpointInput.provider, checkpoint: checkpointInput.checkpoint, updatedAt: now },
-            conflictTarget: ['connectionId', 'resource'],
+          await writeSyncCheckpoint(transaction, this.adapter.models.syncCheckpoints, {
+            id: checkpointId(checkpointInput.connectionId, checkpointInput.resource),
+            ...checkpointInput,
+            updatedAt: new Date(),
           });
         }
         return job;
-      }).catch((error: unknown) => {
+      })).catch((error: unknown) => {
         if (error === unconfirmed) return null;
         throw error;
       });
