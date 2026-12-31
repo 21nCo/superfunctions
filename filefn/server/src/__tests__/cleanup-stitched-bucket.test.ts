@@ -7,8 +7,9 @@ import { createRoutedStorageAdapter, type StorageAdapter } from '@superfunctions
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { beforeEach, onTestFinished, describe, expect, it, vi } from 'vitest';
 import { DOCS_POLICY, listObjects } from '../../tests/local-storage-harness.js';
-import { createFileFn, type UploadSession } from '../index.js';
+import { createEventEmitter, createFileFn, createPolicyRegistry, createUploadSessionService, type UploadSession } from '../index.js';
 import { generateFileFnId, stitchKey } from '../ids.js';
+import { SERIALIZED_WAIT_TIMEOUT_MS } from '../upload-sessions/file-id.js';
 
 const firstBucket = 'first bucket, archive';
 const retryBucket = 'second bucket';
@@ -96,6 +97,27 @@ function withPersistedBuckets(database: Fixture['database']) {
       fields: { completionStitchBuckets: { type: 'json', jsonStorageType: 'json-text' } },
     },
   });
+}
+
+async function seedLegacyKeyBacklog({ database, readSession }: Fixture) {
+  const { id: _id, ...session } = (await readSession())! as UploadSession & { id: string };
+  const table = { model: 'uploadSessions', namespace: 'filefn' };
+  const expired = { ...session, expiresAt: new Date(0).toISOString(), status: 'completed' };
+  const unreadable = Array.from({ length: 900 }, (_, i) => ({
+    ...expired,
+    uploadSessionId: `test-a-${i}`,
+    storageKey: `test-unreadable/${i}`,
+    idempotencyKey: `test-key-${i}`,
+    idempotencyPayloadHash: 'test-unreadable-payload',
+    completionStitchBuckets: '{',
+  }));
+  const savedRows = await database.createMany<UploadSession>({ ...table, data: unreadable });
+  const healthyId = 'test-z-healthy';
+  await database.create({ ...table, data: {
+    ...expired, uploadSessionId: healthyId,
+    idempotencyKey: 'test-healthy-key', idempotencyPayloadHash: 'test-healthy-payload',
+  } });
+  return { table, unreadable, savedRows, healthyId };
 }
 
 function failStitchStats({ storage, key }: Fixture, onStitch: (key: string) => void | Promise<void>) {
@@ -1027,6 +1049,111 @@ describe('cleanup of proxy stitches across buckets', () => {
     await sweep.cleanupExpiredSessions();
     expect(await database.findOne(healthy)).toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
     expect(await database.findMany({ ...table, where: [{ field: 'idempotencyKey', operator: 'ne', value: null }] })).toHaveLength(900);
+  });
+
+  it('advances the bounded legacy key scan when every sweep starts a fresh server', async () => {
+    const { database, storage, put, objects } = fixture;
+    const { table, unreadable, savedRows, healthyId } = await seedLegacyKeyBacklog(fixture);
+    for (const row of unreadable) await put(firstBucket, row.storageKey);
+    const scans = vi.spyOn(database, 'findMany');
+
+    for (let sweep = 0; sweep < 2; sweep++) {
+      vi.resetModules();
+      const { createFileFn: startFreshServer } = await import('../index.js');
+      scans.mockClear();
+      await startFreshServer({ database: withPersistedBuckets(database), storage, policies: [DOCS_POLICY] })
+        .cleanupExpiredSessions();
+      const batches = scans.mock.calls.map(([query]) => query).filter((query) =>
+        query.model === table.model && query.orderBy?.some(({ field }) => field === 'uploadSessionId'),
+      );
+      expect(batches.length).toBeGreaterThan(0);
+      expect(batches.length).toBeLessThanOrEqual(10);
+      for (const { limit } of batches) expect(limit).toBeLessThanOrEqual(90);
+    }
+
+    const rows = await database.findMany<UploadSession>(table);
+    expect(rows).toHaveLength(unreadable.length + 2);
+    expect(rows.find(({ uploadSessionId }) => uploadSessionId === healthyId))
+      .toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
+    const unreadableIds = new Set(unreadable.map(({ uploadSessionId }) => uploadSessionId));
+    expect(rows.filter(({ uploadSessionId }) => unreadableIds.has(uploadSessionId)))
+      .toEqual(savedRows);
+    const stored = new Set(await objects(firstBucket));
+    expect(unreadable.filter(({ storageKey }) => !stored.has(storageKey))).toEqual([]);
+  });
+
+  it('advances after a stalled checkpoint insert and retires both checkpoints if it resumes', async () => {
+    const { database, storage } = fixture;
+    const { table, healthyId } = await seedLegacyKeyBacklog(fixture);
+    const checkpoints = () => database.findMany<UploadSession>({ ...table,
+      where: [{ field: 'scopedIdempotencyKey', operator: 'eq', value: 'filefn:legacy-key-sweep' }],
+    });
+    const start = () => createFileFn({ database: withPersistedBuckets(database), storage, policies: [DOCS_POLICY] });
+    const create = database.create.bind(database);
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(database, 'create').mockImplementationOnce(async (input) => {
+      markStarted();
+      await stalled;
+      return create(input);
+    });
+
+    const first = start().cleanupExpiredSessions();
+    await started;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const retry = start().cleanupExpiredSessions();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(SERIALIZED_WAIT_TIMEOUT_MS);
+      expect(await checkpoints()).toHaveLength(1);
+    } finally {
+      release();
+      await Promise.all([first, retry]).finally(() => vi.useRealTimers());
+    }
+
+    // The memory adapter does not enforce the unique marker. Both completed
+    // inserts must be harmless and independently retired when the scan wraps.
+    expect(await checkpoints()).toHaveLength(2);
+    await start().cleanupExpiredSessions();
+    const healthy = await database.findOne({ ...table,
+      where: [{ field: 'uploadSessionId', operator: 'eq', value: healthyId }],
+    });
+    expect(healthy).toMatchObject({ idempotencyKey: null, idempotencyPayloadHash: null });
+    expect(await checkpoints()).toHaveLength(1);
+    await start().cleanupExpiredSessions();
+    expect(await checkpoints()).toHaveLength(0);
+  });
+
+  it('preserves a live upload whose custom ID matches the old sweep cursor ID', async () => {
+    const { app, database, storage } = fixture;
+    const customId = 'filefn:legacy-key-sweep';
+    const uploads = createUploadSessionService({
+      db: database,
+      storage,
+      policies: createPolicyRegistry([{ ...DOCS_POLICY, storageTarget: firstBucket }]),
+      events: createEventEmitter(),
+      generateId: () => customId,
+    });
+    const { uploadSessionId } = await uploads.createSession({
+      policy: name, fileName: 'custom.txt', size: body.length, mimeType: 'text/plain',
+    }, owner);
+    expect(uploadSessionId).toBe(customId);
+    const part = await uploads.uploadPartBytes(uploadSessionId, 1, body, body.length, owner);
+    await uploads.completePart(uploadSessionId, 1, part.etag, part.size, owner);
+    const query = {
+      model: 'uploadSessions', namespace: 'filefn',
+      where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }],
+    };
+    const before = await database.findOne<UploadSession>(query);
+
+    await app.cleanupExpiredSessions();
+
+    expect(await database.findOne<UploadSession>(query)).toEqual(before);
+    await expect(uploads.completeSession(uploadSessionId, owner)).resolves.toMatchObject({
+      uploadSessionId, versionId: before!.completionVersionId,
+    });
   });
 
   it('describes unconfirmed legacy cleanup during a live abort', async () => {

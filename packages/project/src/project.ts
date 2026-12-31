@@ -19,6 +19,8 @@ export interface ProjectScope extends AdoptionInference {
   cwd: string;
   configPath: string | null;
   config: unknown;
+  /** Loaded package manifest, null if it could not be loaded, or absent for a scope without a manifest. */
+  manifestPath?: string | null;
   dependencies: ProjectDependency[];
 }
 
@@ -40,7 +42,7 @@ function parseJson(text: string, file: string, allowMalformed = false): unknown 
   try {
     return JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (error) {
-    if (allowMalformed && error instanceof SyntaxError) return {};
+    if (allowMalformed && error instanceof SyntaxError) return undefined;
     throw new Error(`Cannot parse ${file}`);
   }
 }
@@ -69,18 +71,25 @@ export async function loadProject({ cwd }: LoadProjectOptions): Promise<Project>
 
   async function loadScope(directory: string, configPath: string | null) {
     const config = configPath === null ? null : await readProjectConfig(configPath, physicalRoot);
-    let manifest: unknown = memberDependencies?.[directory];
-    if (manifest === undefined) {
-      const manifestPath = join(directory, 'package.json');
+    const member = memberDependencies?.[directory];
+    let manifest: unknown = member?.dependencies;
+    let manifestPath = member?.manifestPath;
+    let hasManifest = member !== undefined;
+    if (!member) {
+      const file = join(directory, 'package.json');
       const text = directory === root
         ? await readRootDeclaration(directory, physicalRoot, 'package.json')
-        : await readMetadataFile(manifestPath, { root: physicalRoot });
-      if (text !== undefined) manifest = parseJson(text, manifestPath, directory !== root);
+        : await readMetadataFile(file, { root: physicalRoot });
+      if (text !== undefined) {
+        hasManifest = true;
+        manifest = parseJson(text, file, directory !== root);
+        manifestPath = manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? file : null;
+      }
     }
     const dependencies = readDependencies(manifest && typeof manifest === 'object' ? manifest : {}, workspaces.catalogs)
       .map(dependency => ({ ...dependency, cwd: directory }));
-    const packageDirectory = manifest === undefined ? '' : await realpath(directory).catch(() => '');
-    return { cwd: directory, configPath, config, dependencies, packageDirectory };
+    const packageDirectory = hasManifest ? await realpath(directory).catch(() => '') : '';
+    return { cwd: directory, configPath, config, dependencies, packageDirectory, ...(manifestPath !== undefined && { manifestPath }) };
   }
 
   const declarations = [await loadScope(root, configs.configPath)];
