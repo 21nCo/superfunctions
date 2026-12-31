@@ -51,7 +51,7 @@ describe("McpFn OAuth resource server", () => {
     for (const invalid of [
       "file:///private/oauth",
       "http://login.example.com",
-      "https://user:password@login.example.com",
+      "https://test-user:test-password@login.example.com",
       "https://login.example.com?tenant=one",
       "https://login.example.com#issuer",
       "https://login.example.com/tenant?",
