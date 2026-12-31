@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.7
+
+- `secfn()` returns a declaration with the versioned schema and a
+  `createServer({ database, ... })` method. `createSecFnServer` keeps working,
+  is deprecated, and also accepts the adapter as `database`.
+- The server uses `@superfunctions/middleware` 0.4.2. Its rate limits work as
+  before.
+
 ## 0.0.6
 
 - The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`. The server

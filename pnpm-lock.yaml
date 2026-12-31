@@ -3594,7 +3594,7 @@ importers:
   filefn/bare:
     dependencies:
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../server
 
   filefn/client:
@@ -3661,7 +3661,7 @@ importers:
         specifier: 0.4.2
         version: 0.4.2
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../server
       '@superfunctions/db':
         specifier: 0.4.0
@@ -3867,7 +3867,7 @@ importers:
         specifier: 0.4.4
         version: link:..
       '@filefn/server':
-        specifier: 0.10.0
+        specifier: 0.10.1
         version: link:../../server
       '@superfunctions/db':
         specifier: 0.2.0
@@ -8363,7 +8363,7 @@ importers:
   secfn/admin:
     dependencies:
       '@secfn/server':
-        specifier: 0.0.6
+        specifier: 0.0.7
         version: link:../server
       '@superfunctions/admin':
         specifier: 0.1.9
