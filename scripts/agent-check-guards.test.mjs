@@ -15,14 +15,17 @@ const steps = text.split(/^ {6}- /m).slice(1).map((block) => ({
 }));
 const PRESENT_FALSE = "steps.exact.outputs.present == 'false'";
 const EXPECTED = new Map([
+  ['Configure the pnpm store', ''],
   ['Checkout', ''],
   ['Setup Node.js', ''],
-  ['Restore npm downloads', ''],
+  ['Restore pnpm store', ''],
   ['Verify the shared script and read the command', ''],
   ['Commit the uploaded changes', PRESENT_FALSE],
   ['Read the filters file', PRESENT_FALSE],
   ['Plan the affected packages', `${PRESENT_FALSE} && steps.filters.outputs.from_file != 'true'`],
   ['Select packages', PRESENT_FALSE],
+  ['Set up pnpm', PRESENT_FALSE],
+
   ['Install dependencies', PRESENT_FALSE],
   ['Build trusted native bindings', PRESENT_FALSE],
   ['Install Rust WASM target', ''],
@@ -33,7 +36,7 @@ const EXPECTED = new Map([
   ['Test', "steps.select.outputs.test == 'true'"],
   ['DevFn tests', "${{ !cancelled() && steps.select.outputs.devfn == 'true' }}"],
   ['Report test results to Depot', "${{ !cancelled() && (steps.select.outputs.test == 'true' || steps.select.outputs.devfn == 'true') }}"],
-  ['Save npm downloads', `success() && ${PRESENT_FALSE} && steps.npm-cache.outputs.cache-hit != 'true'`],
+  ['Save pnpm store', `success() && ${PRESENT_FALSE} && steps.pnpm-cache.outputs.cache-hit != 'true'`],
 ]);
 
 test('every step is named and its condition is the reviewed one', () => {

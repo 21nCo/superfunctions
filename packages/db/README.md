@@ -133,8 +133,8 @@ const deleted = await adapter.transaction(async (trx) => {
 }, { isolationLevel: 'read_committed' });
 ```
 
-Release gates are package-local: `npm run typecheck`, `npm run build`,
-`npm run lint`, and `npm test`. Tests require the declared native SQLite development
+Release gates are package-local: `pnpm run typecheck`, `pnpm run build`,
+`pnpm run lint`, and `pnpm test`. Tests require the declared native SQLite development
 dependency. Consumers of `@superfunctions/db/testing` must also install Vitest.
 
 ### Capabilities System

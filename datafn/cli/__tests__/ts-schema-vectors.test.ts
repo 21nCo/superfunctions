@@ -5,13 +5,13 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
 import {
   writeFileSync,
   readFileSync,
   mkdtempSync,
   rmSync,
   mkdirSync,
-  existsSync,
   unlinkSync,
   readdirSync,
 } from "node:fs";
@@ -19,13 +19,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 const CLI_PATH = join(process.cwd(), "dist", "cli.js");
-const TSX_PATH = join(process.cwd(), "..", "..", "node_modules", ".bin", "tsx");
 const CLI_CMD =
   typeof (globalThis as any).Bun !== "undefined"
     ? "bun"
-    : existsSync(TSX_PATH)
-      ? TSX_PATH
-      : "npx tsx";
+    : `"${process.execPath}" "${createRequire(import.meta.url).resolve("tsx/cli")}"`;
 
 const runCli = (args: string, cwd = process.cwd(), useNode = false) => {
   const cmd = useNode ? "node" : CLI_CMD;
