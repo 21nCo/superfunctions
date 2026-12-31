@@ -753,6 +753,19 @@ function standaloneDerivedCases(): RedactionCase[] {
   const keptNumBody = `{"${PASS}":"prefix ${written} suffix","echo":${written},"ok":1}`;
   const closingTagBody = JSON.stringify({ [PASS]: `prefix </${PIECE}> suffix`, echo: PIECE });
   const explicitTextBody = `echo ${plainPass}\n${PASS}: ${plainPass}\nsafe note`;
+  const explicitTextOutput = `echo ${MARK}\n${PASS}: ${MARK}\nsafe note`;
+  const maskedJson = JSON.stringify({ [PASS]: MARK, echo: MARK, ok: 1 }, null, 2);
+  const droppedNotes = [
+    ["invalid-url", `https://[bad/?${SECRET}=${PIECE}`, MARK],
+    ["url-before-tag", `<${PASS}>https://example.test/cb?${SECRET}=${PIECE}<b>stub</${PASS}>`, JSON.stringify({ note: "safe", echo: MARK }, null, 2)],
+  ] as const;
+  const derivedRows = [
+    { line: 500, name: "dropped-json-password", body: droppedPwdBody, span: PIECE, expected: maskedJson },
+    { line: 506, name: "dropped-password-numeric-echo", body: droppedNumBody, span: written, expected: maskedJson },
+    { line: 506, name: "kept-password-numeric-echo", body: keptNumBody, span: written, expected: maskedJson },
+    { line: 514, name: "closing-tag-part", body: closingTagBody, span: PIECE, expected: JSON.stringify({ [PASS]: MARK, echo: MARK }, null, 2) },
+    { line: 520, name: "explicit-text", body: explicitTextBody, span: plainPass, expected: explicitTextOutput, contentType: PLAIN },
+  ];
 
   return [
     api80(443, "standalone-derived-four-paths", "API-80 standalone derived pieces: locally masks derived echo across ambiguous form, plain text, JSON leaf and JSON member", "apifn.redactBody",
@@ -810,41 +823,30 @@ function standaloneDerivedCases(): RedactionCase[] {
       [ex(PIECE)], {
         options: { complete: true, echoed: Array(4).fill(MARK) },
       }),
-    api80(492, "standalone-derived-dropped-json-and-numeric", "API-80 standalone derived pieces: dropped JSON members, written numeric echoes, closing-tag part, explicit text assignment", "apifn.redactBody", [
-      `{"note":${JSON.stringify(`https://[bad/?${SECRET}=${PIECE}`)},"note":"safe","echo":"${PIECE}"}`,
-      `{"note":${JSON.stringify(`<${PASS}>https://example.test/cb?${SECRET}=${PIECE}<b>stub</${PASS}>`)},"note":"safe","echo":"${PIECE}"}`,
-      droppedPwdBody,
-      droppedNumBody,
-      keptNumBody,
-      closingTagBody,
-      explicitTextBody,
-    ], [ex(PIECE), ex(written), ex(plainPass)], {
-      options: {
-        contentTypes: [JSON_CT, JSON_CT, JSON_CT, JSON_CT, JSON_CT, JSON_CT, PLAIN],
-        expected: [
-          MARK,
-          JSON.stringify({ note: "safe", echo: MARK }, null, 2),
-          JSON.stringify({ [PASS]: MARK, echo: MARK, ok: 1 }, null, 2),
-          JSON.stringify({ [PASS]: MARK, echo: MARK, ok: 1 }, null, 2),
-          JSON.stringify({ [PASS]: MARK, echo: MARK, ok: 1 }, null, 2),
-          JSON.stringify({ [PASS]: MARK, echo: MARK }, null, 2),
-          `echo ${MARK}\n${PASS}: ${MARK}\nsafe note`,
-        ],
-      },
-    }),
-    api80(492, "standalone-derived-dropped-json-and-numeric-collect", "API-80 standalone derived pieces: both collectors capture dropped JSON password, written numeric echoes, closing-tag part, and explicit text assignment", "apifn.collectThenScrub", [
-      ...bodyBoth(() => droppedPwdBody, PIECE, JSON_CT),
-      ...bodyBoth(() => droppedNumBody, written, JSON_CT),
-      ...bodyBoth(() => keptNumBody, written, JSON_CT),
-      ...bodyBoth(() => closingTagBody, PIECE, JSON_CT),
-      ...bodyBoth(() => explicitTextBody, plainPass, PLAIN),
-    ], [ex(PIECE), ex(written), ex(plainPass)], {
-      options: { complete: true, echoed: Array(10).fill(MARK) },
+    ...droppedNotes.map(([shape, note, expected]) => api80(492, `standalone-derived-dropped-json-note-${shape}`,
+      `API-80 L492: masks an echo from a dropped JSON note containing ${shape}`, "apifn.redactBody",
+      [`{"note":${JSON.stringify(note)},"note":"safe","echo":"${PIECE}"}`], [ex(PIECE)], {
+        options: { expected: [expected] },
+      })),
+    ...derivedRows.flatMap(({ line, name, body, span, expected, contentType }) => {
+      const title = `API-80 L${line}: ${name}`;
+      // Preserve the collector ID from the original coverage check for the first collector row.
+      const [collectorLine, collectorName] = line === 500
+        ? [492, "standalone-derived-dropped-json-and-numeric-collect"] as const
+        : [line, `standalone-derived-${name}-collect`] as const;
+      return [
+        api80(line, `standalone-derived-${name}-body`, `${title} in public redactBody`, "apifn.redactBody",
+          [body], [ex(span)], { options: { contentType, expected: [expected] } }),
+        api80(collectorLine, collectorName, `${title} in both collectors`, "apifn.collectThenScrub",
+          bodyBoth(() => body, span, contentType ?? JSON_CT), [ex(span)], {
+            options: { complete: true, echoed: [MARK, MARK] },
+          }),
+      ];
     }),
     api80(520, "standalone-derived-explicit-text", "API-80 standalone derived pieces: redactText retains plain credential value masked by explicit text assignment", "apifn.redactText",
       [explicitTextBody], [ex(plainPass)], {
         safe: ["safe note"],
-        options: { expected: [`echo ${MARK}\n${PASS}: ${MARK}\nsafe note`] },
+        options: { expected: [explicitTextOutput] },
       }),
     api80(529, "standalone-derived-markup-echoes", "API-80 standalone derived pieces: scrubs credential echoed in markup across text, JSON and ambiguous form", "apifn.redactBody", [
       ...markupRows.map(([val, echo]) => `<${PASS}>${val}</${PASS}>\nrejected ${echo}`),

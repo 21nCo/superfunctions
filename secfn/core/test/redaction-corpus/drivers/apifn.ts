@@ -2093,7 +2093,7 @@ export const apifnDriver: Driver = {
     "apifn.redactText", "apifn.redactUrl", "apifn.redactBody", "apifn.redactHeaders", "apifn.redactJsonValue",
     "apifn.collect", "apifn.collectThenScrub", "apifn.registry", "apifn.runCollection", "apifn.sourceCheck",
   ],
-  implementation: "@apifn/core 0.4.3 (apifn/core/src/redact.ts on dev with API-80 and API-71) and @apifn/collections 0.0.9 (runner source on dev)",
+  implementation: "@apifn/core 0.4.5 (apifn/core/src/redact.ts on dev with API-80, API-71 and PR #1397) and @apifn/collections 0.0.9 (runner source on dev)",
   available: async () => true,
   run: async (testCase, input) => {
     // Every run is synchronous; yield so a long floor run still answers the test runner between cases.
