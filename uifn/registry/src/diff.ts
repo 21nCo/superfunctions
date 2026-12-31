@@ -1,5 +1,5 @@
 import { buildRegistry, type BuiltRegistry } from './build-registry';
-import { checksumFile, readLockFile, type UifnLockFile } from './lockfile';
+import { checksumFile, emptyLockFile, readLockFile, type UifnLockFile } from './lockfile';
 import { inferFrameworkDependencies } from './plan';
 import { assertContainedPath } from './transaction';
 
@@ -29,7 +29,16 @@ export interface DiffResult {
 
 export function diffInstalled(rootDir: string): DiffResult {
   const registry = buildRegistry();
-  const lockfile = readLockFile(rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId });
+  const { catalogSha256, keyId: signatureKeyId } = registry.trust;
+  let lockfile: UifnLockFile;
+  try {
+    lockfile = readLockFile(rootDir, { catalogSha256, signatureKeyId });
+  } catch (cause) {
+    if (registry.ok) throw cause;
+    const diff = diffLockSnapshot(rootDir, emptyLockFile(catalogSha256, signatureKeyId), registry);
+    const lockError = { code: 'UIFN_REGISTRY_LOCK_INVALID', message: 'The installed registry lock could not be read.' };
+    return { ...diff, errors: [...registry.errors, lockError] };
+  }
   return diffLockSnapshot(rootDir, lockfile, registry);
 }
 

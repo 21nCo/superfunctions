@@ -247,8 +247,9 @@ describe('a project installed before a bump of one of our packages', () => {
   const manifestVersion = (name: string) => JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).dependencies[name];
   const readLock = () => JSON.parse(readFileSync(lockfilePath(rootDir), 'utf8'));
 
-  it('reports an invalid catalog to commands without changing installed files', async () => {
+  it.each([false, true])('reports an invalid catalog without changing installed files (corrupt lock: %s)', async (corruptLock) => {
     expect((await load()).addArtifact({ rootDir, artifact: 'button', framework: 'react' }).ok).toBe(true);
+    if (corruptLock) writeFileSync(lockfilePath(rootDir), '{');
     const snapshot = () => readdirSync(rootDir, { recursive: true, encoding: 'utf8' }).sort().map((relative) => {
       const file = path.join(rootDir, relative);
       return [relative, statSync(file).isFile() ? readFileSync(file, 'utf8') : undefined];
@@ -260,6 +261,9 @@ describe('a project installed before a bump of one of our packages', () => {
       const { exitCode } = await runCli(argv, { cwd: rootDir, stderr });
       expect.soft(exitCode, argv[0]).toBe(1);
       expect.soft(stderr, argv[0]).toHaveBeenCalledWith(expect.stringContaining('UIFN_REGISTRY_CATALOG_INVALID'));
+      if (corruptLock && ['diff', 'doctor'].includes(argv[0])) {
+        expect.soft(stderr, argv[0]).toHaveBeenCalledWith(expect.stringContaining('UIFN_REGISTRY_LOCK_INVALID'));
+      }
       expect.soft(snapshot(), argv[0]).toEqual(before);
     }
   });
