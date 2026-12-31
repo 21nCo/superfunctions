@@ -225,6 +225,7 @@
     "secfn-server": "public",
     "sendfn": "public",
     "sendfn-admin": "public",
+    "sendfn-node": "public",
     "superfunctions": "public",
     "superfunctions-admin": "public",
     "superfunctions-auth": "public",

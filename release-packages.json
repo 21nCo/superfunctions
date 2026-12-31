@@ -172,6 +172,7 @@
   { "slug": "plugfn-client", "path": "plugfn/client", "name": "@plugfn/client" },
   { "slug": "sendfn", "path": "sendfn/typescript", "name": "sendfn" },
   { "slug": "sendfn-admin", "path": "sendfn/admin", "name": "@sendfn/admin" },
+  { "slug": "sendfn-node", "path": "sendfn/node", "name": "@sendfn/node" },
   {"slug": "reviewfn-core", "path": "reviewfn/core", "name": "@superfunctions/reviewfn-core"},
   {"slug": "reviewfn-cli", "path": "reviewfn/cli", "name": "@superfunctions/reviewfn-cli"},
   {"slug": "reviewfn", "path": "reviewfn/bare", "name": "reviewfn", "kind": "bare", "core": "reviewfn-core", "cli": "reviewfn-cli"},
