@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A plan that the provider has already changed stays. A payment, cancel, resume
+  or refund that crosses the change no longer writes the old plan back, and a
+  plan event that arrives late still changes the plan and the price. A payment
+  event that arrives late still links its charge, so a refund goes to the
+  newest payment and one that names it is no longer answered with `409`. Two
+  payments with the same time end with the same charge in either order. A
+  repeated `verifyCheckout`, for example a success page opened again, keeps the
+  newest charge and a completed checkout. A restore takes the plan from the
+  product in the provider's answer. The times of the plan and the charge are
+  stored in the subscription's metadata; there is no migration.
+- The first activation of a purchase whose product the catalog has since given
+  to another plan keeps the plan that its only linked checkout sold.
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
   start and end with the purchase and ends the access without a provider event.
