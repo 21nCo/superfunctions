@@ -13,11 +13,9 @@ Use a queue adapter to accept work during a request and process it later, or to 
 npm install @superfunctions/queue
 ```
 
-The example uses Web Crypto (`globalThis.crypto.randomUUID()`). Run it on Node.js 20 or later, or enable Web Crypto on Node.js 18 with `--experimental-global-webcrypto`.
-
 ## Claim and acknowledge a job
 
-With Node.js 22.18 or later, save this as `example.mts`:
+Use Node.js 22.18 or later for this example. Save it as `example.mts` and run `node example.mts`.
 
 ```ts
 import { MemoryQueueAdapter } from "@superfunctions/queue";
@@ -32,7 +30,7 @@ if (job) {
 }
 ```
 
-Run `node example.mts`. It prints `refresh-catalog`.
+The example prints `refresh-catalog`.
 
 ## Main exports
 
@@ -64,7 +62,7 @@ When passing `deadLetter: true` to `fail`, include a non-empty `reason` string. 
 
 ## Set up a durable queue
 
-Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` adapter from `@superfunctions/db` that exposes `rawSql`. Supported Drizzle and Kysely adapters can supply that executor. The SQL queue uses its own table and bypasses the database adapter's namespace mapping. Use a distinct `tableName` when applications sharing a database need separate queues. Use synchronized clocks across workers because lease times come from the adapter clock.
+Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` adapter that exposes `rawSql`. Queue 0.3.0 accepts `@superfunctions/db@^0.3.1` as an optional peer dependency. Supported Drizzle and Kysely adapters can supply that executor. The SQL queue uses its own table and bypasses the database adapter's namespace mapping. Use a distinct `tableName` when applications sharing a database need separate queues. Use synchronized clocks across workers because lease times come from the adapter clock.
 
 Choose one way to manage the schema: run `migrate()` on the configured adapter at deploy time, or manage the SQL with your migration tool. For the default table, `queue_jobs`, the tool can apply the shipped files under `@superfunctions/queue/migrations/*` in order for SQLite (also used by D1) or Postgres. For a new custom table managed by the tool, generate the SQL with `queueJobsMigrationSql(dialect, tableName)` using the adapter's `tableName`.
 
