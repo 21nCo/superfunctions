@@ -497,8 +497,14 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(`Authorization: ${marker} Basic\n ${credential}`, credential, `Authorization: ${marker}\n${marker}`);
   });
 
-  it("3: keeps a custom scheme readable on echo when it follows a marker", () => {
-    hidesInPlaceAndOnEcho(`Authorization: ${marker} Custom ${credential}`, credential, `Authorization: ${marker}`, "Custom configured");
+  it("3: hides an ambiguous scheme and credential on echo after a marker", () => {
+    const context = createRedactionContext({ marker });
+    const clean = context.clean(`Authorization: ${marker} Custom ${credential}`);
+    expect(clean).toBe(`Authorization: ${marker}`);
+    const later = `echo ${credential} Custom configured`;
+    expect(context.clean(later)).toBe(`echo ${marker} ${marker} configured`);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(later)).toBe(`echo ${marker} ${marker} configured`);
   });
 
   it("4: remembers a schemeless credential and keeps the following prose", () => {
