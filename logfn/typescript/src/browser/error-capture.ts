@@ -3,8 +3,16 @@
  */
 
 import type { Logger } from "../core/logger.js";
-import { withPageFlush } from "../page-flush.js";
 import { isErrorValue } from "../pipeline/redact.js";
+
+// Both package entry points can carry their own copy of this module. Share
+// the page's pending beforeunload hooks across them, through async wrappers.
+const BEFORE_UNLOAD_FLUSHES = Symbol.for("@logfn/core:before-unload-flushes");
+type FlushPage = Window & { [BEFORE_UNLOAD_FLUSHES]?: number };
+
+export function hasBeforeUnloadFlush(page: FlushPage): boolean {
+  return (page[BEFORE_UNLOAD_FLUSHES] ?? 0) > 0;
+}
 
 /**
  * Capture browser window errors and unhandled promise rejections
@@ -70,11 +78,18 @@ export function attachFlushHooks(logger: Logger): () => void {
     }
   };
 
-  const unloadHandler = () => {
-    // Try to flush synchronously (may not complete)
-    withPageFlush(true, () => logger.flush()).catch(() => {
+  const page: FlushPage = window;
+  const unloadHandler = async () => {
+    page[BEFORE_UNLOAD_FLUSHES] = (page[BEFORE_UNLOAD_FLUSHES] ?? 0) + 1;
+    try {
+      await logger.flush();
+    } catch {
       // Best effort
-    });
+    } finally {
+      const remaining = (page[BEFORE_UNLOAD_FLUSHES] ?? 1) - 1;
+      if (remaining > 0) page[BEFORE_UNLOAD_FLUSHES] = remaining;
+      else delete page[BEFORE_UNLOAD_FLUSHES];
+    }
   };
 
   window.addEventListener("visibilitychange", visibilityHandler);

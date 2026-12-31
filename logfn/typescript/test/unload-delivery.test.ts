@@ -542,7 +542,7 @@ describe("memory queue of a hidden or closing page", () => {
     expect(browser.attachFlushHooks).not.toBe(lib.attachFlushHooks);
     browser.attachFlushHooks(lib.createLogger({ name: "test", sinks: [sink] }));
     sink([eventOf("a", LIMIT + 1)]);
-    // The page is still visible: only the mark of the hook tells the sink.
+    // The page is still visible while the hook flushes.
     unload();
     await settle();
     expect(requests).toEqual([]);

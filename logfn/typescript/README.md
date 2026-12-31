@@ -422,8 +422,11 @@ Posts `{"events": [...]}` to `url` in batches.
   fails stays queued, and `attachFlushHooks` starts no other request for it.
   While the page is hidden, the sink sends only what fits in this way, also of
   events logged meanwhile, and the rest goes out when the page is visible
-  again. A `flush()` on a hidden page keeps to this too: it waits for the
-  requests that are open and resolves with the rest still queued. Only
+  again. A `flush()` on a hidden page waits for open requests containing
+  events accepted before the call, then resolves with the rest still queued.
+  Hiding the page also stops retry backoff for requests from the memory queue.
+  A pending `beforeunload` hook uses the same keepalive-only flush rule even
+  while the page is visible. Only
   `close()` still sends or drops everything. On a page that stays open after
   all, the usual delivery goes on. Events can still be lost when the page
   closes, and an event can arrive twice. A configured `fetch` that ignores its
