@@ -210,10 +210,13 @@ async function linuxUnitEmpty() {
   return pids.includes(String(process.pid)) && pids.every(pid => pid === String(process.pid));
 }
 
-export async function linuxListener(port: number, read = (path: string) => readFile(path, "utf8")) {
+export async function linuxListener(
+  port: number,
+  read = (path: string) => readFile(path, "utf8"),
+  uid = process.getuid?.(),
+) {
   const portHex = port.toString(16).toUpperCase().padStart(4, "0");
   const address = endianness() === "LE" ? "0100007F" : "7F000001";
-  const uid = String(process.getuid?.());
   const tables = await Promise.all([
     read("/proc/net/tcp"),
     read("/proc/net/tcp6").catch((error: NodeJS.ErrnoException) => {
@@ -230,7 +233,7 @@ export async function linuxListener(port: number, read = (path: string) => readF
       if (bound !== address) {
         // Another user's specific IPv4 bind cannot accept our loopback connection.
         if (/^[0-9A-F]{8}$/.test(bound) && bound !== "00000000" &&
-          owner && /^(0|[1-9]\d*)$/.test(owner) && owner !== uid) continue;
+          uid !== undefined && owner && /^(0|[1-9]\d*)$/.test(owner) && owner !== String(uid)) continue;
         fail();
       }
       if (result || !inode || !/^[1-9]\d*$/.test(inode)) fail();
