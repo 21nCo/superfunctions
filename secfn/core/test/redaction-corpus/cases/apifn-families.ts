@@ -18,8 +18,10 @@ export interface Extra {
   /** Values registered before the run. */
   register?: string[];
   safe?: SafeSpec[];
-  /** A work block: the source's two sizes; `input` then builds the rows at a size, the case's at the smaller. */
-  work?: [number, number];
+  /** A work block: the source's two (or more) sizes; `input` then builds the rows at a size, the case's at the smaller. */
+  work?: readonly [number, number, ...number[]];
+  /** Custom work input builder when the work mode expects structured parameters rather than the case's own `input`. */
+  workAt?: (n: number) => unknown;
   /** A work block whose source times one collector alone. */
   times?: "request" | "response";
   /** How the work block measures scaling (default `"time"`). */
@@ -34,16 +36,18 @@ export interface Extra {
   workMinBaseMs?: number;
   /** Maximum ratio allowed for timing-based work checks (default 24; frozen block 1243 uses 10). */
   workMaxRatio?: number;
+  /** Direct-entry post-run verification hook (checked as `details.verified`). */
+  verify?: (outputs: unknown[]) => boolean;
   /** Expected detail overrides (e.g. `{ frozenExpected: false }` when dev intentionally diverges from a frozen expectation). */
   expectOverrides?: Record<string, unknown>;
 }
 
 /** A work block's rows at any size: the driver checks scaling across both sizes (`details.linear`). */
 export interface Work {
-  sizes: [number, number];
+  sizes: readonly [number, number, ...number[]];
   at: (n: number) => unknown;
   only?: "request" | "response";
-  mode?: "time" | "url-chars" | "view-chars" | "batch-ratio" | "fastest-3";
+  mode?: "time" | "url-chars" | "view-chars" | "batch-ratio" | "fastest-3" | "scrub-calls" | "scrub-chars" | "form-proxy-reads" | "form-array-visits";
   publicRedactor?: boolean;
   plain?: (n: number) => unknown;
   reference?: () => unknown;
@@ -51,11 +55,12 @@ export interface Work {
   maxRatio?: number;
 }
 export const workInputs = new Map<string, Work>();
+export const postChecks = new Map<string, (outputs: unknown[]) => boolean>();
 
 const CHECK_KEYS = [
-  "expected", "frozenExpected", "keeps", "absent", "unchanged", "stable", "parses", "segments", "sameCount", "member",
+  "expected", "frozenExpected", "keeps", "absent", "unchanged", "stable", "parses", "jsonFields", "segments", "sameCount", "member",
   "complete", "parity", "echoed", "matches", "withheld", "levels", "finalUrlThrows", "eitherCompleteOrEchoed", "verified",
-  "targetCheck", "suffixCheck", "reportShape", "lifecycleCheck",
+  "targetCheck", "suffixCheck", "reportShape", "lifecycleCheck", "walkCapture", "bodyCapture", "registryUnmutated", "headerMapCheck", "formClass",
 ] as const;
 
 export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
@@ -67,15 +72,19 @@ export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {
     };
     const checks: string[] = CHECK_KEYS.filter((key) => extra.options?.[key] !== undefined);
     if (entry === "apifn.sourceCheck") checks.push("sourceCheck");
+    if (extra.verify) {
+      postChecks.set(id, extra.verify);
+      if (!checks.includes("verified")) checks.push("verified");
+    }
     if (extra.work) {
       workInputs.set(id, {
-        sizes: extra.work, at: input as Work["at"], only: extra.times,
+        sizes: extra.work, at: extra.workAt ?? (input as Work["at"]), only: extra.times,
         publicRedactor: extra.workPublic,
         mode: extra.workMode, plain: extra.workPlain, reference: extra.workReference, minBaseMs: extra.workMinBaseMs, maxRatio: extra.workMaxRatio,
       });
       checks.push("linear");
     }
-    const [small] = extra.work ?? [];
+    const [small] = extra.work && !extra.workAt ? extra.work : [];
     const expect = checks.length || extra.expectOverrides
       ? { ...Object.fromEntries(checks.map((key) => [key, true])), ...extra.expectOverrides }
       : undefined;
