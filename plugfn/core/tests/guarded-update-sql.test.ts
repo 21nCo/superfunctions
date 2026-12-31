@@ -160,6 +160,7 @@ for (const entry of liveSqlCases) {
       let arrivals = 0;
       let release!: () => void;
       const ready = new Promise<void>((resolve) => { release = resolve; });
+      const insertedCursors: string[] = [];
       const sync = new AdapterRuntimeStorage({
         ...live.adapter,
         transaction: (callback) => live.adapter.transaction((trx) => callback({
@@ -170,6 +171,11 @@ for (const entry of liveSqlCases) {
               if (++arrivals === workers.length) release();
               await ready;
             }
+            return row;
+          },
+          async create<T>(params: Parameters<typeof trx.create>[0]) {
+            const row = await trx.create<T>(params);
+            if (params.model === syncCheckpoints) insertedCursors.push(params.data.checkpoint.cursor);
             return row;
           },
         })),
@@ -186,8 +192,10 @@ for (const entry of liveSqlCases) {
       }
       const checkpoints = await live.db.selectFrom('plugfn_sync_checkpoints').select('id').where('resource', '=', resource).execute();
       expect(checkpoints).toHaveLength(1);
+      expect(insertedCursors).toHaveLength(1);
+      const retryingWorker = workers.find(({ id }) => id !== insertedCursors[0]);
       const row = await storage.getSyncCheckpoint('test-connection', resource);
-      expect(workers.map(({ id }) => ({ cursor: id }))).toContainEqual(row?.checkpoint);
+      expect(row?.checkpoint).toEqual({ cursor: retryingWorker!.id });
     }, long);
 
     it.runIf(entry.dialect === 'mysql' || entry.orm === 'prisma')(
