@@ -60,6 +60,14 @@ function requireSuccess(result) {
   throw new Error(`${result.command} failed (${result.status}).\n${result.stdout}\n${result.stderr}`);
 }
 
+function installChromium(consumer, ...flags) {
+  if (!process.argv.includes('--install-browsers')) return;
+  const result = run(process.execPath, [
+    path.join(consumer, 'node_modules/playwright/cli.js'), 'install', ...flags, 'chromium',
+  ], { cwd: consumer });
+  requireSuccess(result);
+}
+
 function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
 }
@@ -193,6 +201,7 @@ const install = run(npmPath, ['install', '--ignore-scripts', '--no-audit', '--no
 });
 commands.push(install);
 requireSuccess(install);
+installChromium(consumerRoot, '--with-deps');
 
 copyFileSync(
   path.join(repoRoot, 'uifn/evidence/generated/phase-14/phase-14-public-vectors.json'),
@@ -439,6 +448,7 @@ const svelteSsrInstall = run(npmPath, ['install', '--ignore-scripts', '--no-audi
 });
 commands.push(svelteSsrInstall);
 requireSuccess(svelteSsrInstall);
+installChromium(svelteSsrRoot);
 const svelteSsrTraceFile = path.join(outputRoot, 'compat-svelte-5-ssr-hydration-package.json');
 const svelteSsrRun = run(process.execPath, [
   'svelte-ssr-hydration.mjs',

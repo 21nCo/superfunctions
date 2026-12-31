@@ -109,9 +109,9 @@ Sandboxes are created without public traffic. A port address needs the sandbox's
 From the repository root, install from the lockfile and build the manual entry point:
 
 ```sh
-npm ci --ignore-scripts --workspace @runfn/core --workspace @runfn/e2b --include-workspace-root=false
-npm run build --workspace @runfn/core
-npm exec --no -- tsc -p runfn/e2b/tsconfig.live.json
+pnpm --filter '@runfn/e2b...' install --frozen-lockfile --ignore-scripts
+pnpm --filter @runfn/core build
+pnpm --filter @runfn/e2b exec tsc -p tsconfig.live.json
 export RUNFN_E2B_KEY_FILE=/path/to/dedicated-e2b-key-file
 node runfn/e2b/build/live/scripts/live.js
 ```

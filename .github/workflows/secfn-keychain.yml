@@ -28,7 +28,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - run: npm ci --workspace "@secfn/keychain" --include-workspace-root=false --ignore-scripts --no-audit --no-fund
-      - run: npm test --workspace "@secfn/keychain" -- src/__tests__/system.test.ts
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+      - run: pnpm --filter "@secfn/keychain" install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter "@secfn/keychain" test src/__tests__/system.test.ts
         env:
           SECFN_KEYCHAIN_SYSTEM_TEST: "1"

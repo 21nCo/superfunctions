@@ -8,7 +8,6 @@ import {
   type McpFnTarget,
 } from "@mcpfn/client";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type {
   CallToolResult,
@@ -33,7 +32,7 @@ export interface McpFnTestClientOptions {
   handlers?: McpFnClientMediatedHandlers;
   events?: McpFnClientEventSink;
   /** Install roots, sampling, elicitation, or notification handlers before initialize. */
-  configure?(client: Client): void | Promise<void>;
+  configure?(client: McpFnClient["protocol"]): void | Promise<void>;
   diagnostics?: McpFnDiagnosticSink;
 }
 
@@ -73,7 +72,7 @@ export class McpFnTestClient<TContext = undefined> {
     this.session = session;
   }
 
-  get client(): Client {
+  get client(): McpFnClient["protocol"] {
     return this.session.protocol;
   }
 

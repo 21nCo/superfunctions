@@ -4,7 +4,11 @@
     "//"
   ],
   "tasks": {
+    "dev": {
+      "dependsOn": ["@superfunctions/docs-theme#sync:injected"]
+    },
     "build": {
+      "dependsOn": ["^build", "@superfunctions/docs-theme#sync:injected"],
       "outputs": [
         "dist/**",
         ".next/**",

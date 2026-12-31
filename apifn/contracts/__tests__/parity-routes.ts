@@ -1,3 +1,5 @@
+import type { OpenApiRouter } from "@superfunctions/http-openapi";
+
 // Both exporters read routes through `router.getRoutes()` only, so a plain
 // route list stands in for a @superfunctions/http router.
 // One router carries both metadata shapes: the SchemaDescriptor fields read by
@@ -19,8 +21,8 @@ const handler = () => Response.json({ ok: true });
 export const PARITY_TITLE = "Projects API";
 export const PARITY_VERSION = "2026-10-01";
 
-export function createParityRouter() {
-  const routes = [
+export function createParityRouter(): OpenApiRouter {
+  const routes: ReturnType<OpenApiRouter["getRoutes"]> = [
       {
         method: "POST",
         path: "/workspaces/:workspaceId/projects",

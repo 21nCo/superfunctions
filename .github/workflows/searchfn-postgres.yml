@@ -7,7 +7,10 @@ on:
       - "searchfn/adapter-postgres/**"
       - "searchfn/adapter-contracts/**"
       - "packages/observability/**"
-      - "package-lock.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/searchfn-postgres.yml"
   pull_request:
     branches: [dev, next, main]
@@ -15,7 +18,10 @@ on:
       - "searchfn/adapter-postgres/**"
       - "searchfn/adapter-contracts/**"
       - "packages/observability/**"
-      - "package-lock.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/searchfn-postgres.yml"
 
 permissions:
@@ -56,22 +62,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       # The workerd suite needs the root Vitest 3 and @cloudflare/vitest-pool-workers toolchain.
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Build trusted esbuild native binding
-        run: npm rebuild esbuild
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
+        run: pnpm --recursive rebuild esbuild
 
       - name: Build the adapter and its workspace dependencies
         run: ./node_modules/.bin/turbo run build --filter=@searchfn/adapter-postgres...

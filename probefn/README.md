@@ -26,11 +26,11 @@ Core operation does not require a hosted Probefn service. Session orchestration,
 ProbeFn uses the root Superfunctions npm lock and Turbo graph. The `@probefn/workspace`
 workspace owns integration tests and their cross-package development dependencies;
 private runtime packages keep an acyclic production dependency graph. Run
-`npx turbo run test typecheck --filter=@probefn/workspace` from the repository root, or
+`pnpm exec turbo run test typecheck --filter=@probefn/workspace` from the repository root, or
 `npm test --workspace=@probefn/workspace -- packages/contracts/test` for a focused suite.
-The MCP dependency must be built first (`npm run build --workspace=@mcpfn/core`)
+The MCP dependency must be built first (`pnpm --filter @mcpfn/core run build`)
 when invoking tests directly instead of through Turbo. Install the matching
-browser using `npm exec --workspace=@probefn/workspace -- playwright install chromium`.
+browser using `pnpm --filter @probefn/workspace exec playwright install chromium`.
 Private runtime packages expose compiled ESM and declarations from `dist`. They
 remain private; local distribution does not imply public npm publication or full
 browser support. Build the closure before running commands directly.
@@ -38,13 +38,13 @@ browser support. Build the closure before running commands directly.
 ## Quick Start
 
 ```bash
-npm ci # from the Superfunctions repository root
-npx turbo run build --filter=@probefn/workspace...
-npm exec --workspace=@probefn/workspace -- playwright install chromium
-npm run test:vectors --workspace=@probefn/workspace
-npm run --silent probefn --workspace=@probefn/workspace -- session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
-npm run --silent probefn --workspace=@probefn/workspace -- checkpoint create --session sess_healthy --name landing --json
-npm run --silent probefn --workspace=@probefn/workspace -- audit design --session sess_healthy --checkpoint chk_landing --json
+pnpm install --frozen-lockfile
+pnpm exec turbo run build --filter=@probefn/workspace...
+pnpm --filter @probefn/workspace exec playwright install chromium
+pnpm --filter @probefn/workspace run test:vectors
+pnpm --silent --filter @probefn/workspace run probefn session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
+pnpm --silent --filter @probefn/workspace run probefn checkpoint create --session sess_healthy --name landing --json
+pnpm --silent --filter @probefn/workspace run probefn audit design --session sess_healthy --checkpoint chk_landing --json
 ```
 
 ## Docs
@@ -58,13 +58,13 @@ npm run --silent probefn --workspace=@probefn/workspace -- audit design --sessio
 ## Key Commands
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
-npm run --silent probefn --workspace=@probefn/workspace -- page find --session sess_healthy --query "Save button" --json
-npm run --silent probefn --workspace=@probefn/workspace -- checkpoint create --session sess_healthy --name landing --include-trace --include-styles --json
-npm run --silent probefn --workspace=@probefn/workspace -- report export --session sess_healthy --format json
-npm run --silent probefn --workspace=@probefn/workspace -- run flow --session sess_console_error --file test/fixtures/vite-console-error/flows/trigger-error.yaml --json
-npm run --silent probefn --workspace=@probefn/workspace -- auth profile save --session sess_auth --profile customer-admin --json
-npm run --silent probefn --workspace=@probefn/workspace -- mcp serve --stdio
+pnpm --silent --filter @probefn/workspace run probefn session start --config test/fixtures/vite-healthy/probefn.config.ts --mode mixed --browser chromium --json
+pnpm --silent --filter @probefn/workspace run probefn page find --session sess_healthy --query "Save button" --json
+pnpm --silent --filter @probefn/workspace run probefn checkpoint create --session sess_healthy --name landing --include-trace --include-styles --json
+pnpm --silent --filter @probefn/workspace run probefn report export --session sess_healthy --format json
+pnpm --silent --filter @probefn/workspace run probefn run flow --session sess_console_error --file test/fixtures/vite-console-error/flows/trigger-error.yaml --json
+pnpm --silent --filter @probefn/workspace run probefn auth profile save --session sess_auth --profile customer-admin --json
+pnpm --silent --filter @probefn/workspace run probefn mcp serve --stdio
 ```
 
 ## Paginated MCP event reads
@@ -140,7 +140,7 @@ session and run identifiers.
 For large event histories, request an artifact-only response:
 
 ```bash
-npm run --silent probefn --workspace=@probefn/workspace -- report export --session SESSION_ID --format json --artifact-only --json
+pnpm --silent --filter @probefn/workspace run probefn report export --session SESSION_ID --format json --artifact-only --json
 ```
 
 The MCP `probefn_report_export` tool accepts `artifactOnly: true` with either
@@ -164,7 +164,7 @@ memory. Run artifacts now use durable per-run retained-volume accounting; see
 [artifact quotas](docs/artifacts.md#durable-run-quotas). Report input still is not
 an immutable snapshot across concurrent sink mutations.
 
-Run `npm run test:report-streaming --workspace=@probefn/workspace` for the actual
+Run `pnpm --filter @probefn/workspace run test:report-streaming` for the actual
 160,000-event export acceptance under a 64 MiB V8 heap. It verifies every exported
 event and removes its disposable input/output directory.
 
@@ -179,13 +179,13 @@ CLI/MCP subprocesses. Node 22 emits an experimental SQLite warning on stderr.
 ## Published package
 
 `@probefn/cli` (`probefn/bare`) is the one package published to npm: the CLI and the MCP server, with the private
-runtime packages bundled into `dist/bin.js` by `npm run build --workspace=probefn/bare`. npm refused the unscoped name
+runtime packages bundled into `dist/bin.js` by `pnpm --filter probefn/bare run build`. npm refused the unscoped name
 `probefn` as too similar to an existing package, so ProbeFn has no bare package and publishes under its scope only. The
 private workspace the CLI is built from (`apps/cli`) is `@probefn/cli-app`. The release entry is `probefn-cli` in
 `release-packages.json`, so the tag `probefn-cli-v<version>` releases it through `publish-tag.yml`. Its command is
 `probefn`: `npx @probefn/cli` runs it without installing, and `npx probefn` runs it in a project that installed the
 package. Playwright is a dependency but browsers are not downloaded on install; the package README says to run
-`npx @probefn/cli browsers install`. `npm run verify:install --workspace=probefn/bare` packs it, installs the tarball in a clean
+`npx @probefn/cli browsers install`. `pnpm --filter probefn/bare run verify:install` packs it, installs the tarball in a clean
 project, runs `probefn --help`, lists the MCP tools and checks the tarball and the production audit.
 
 ## Private installed distribution
@@ -193,7 +193,7 @@ project, runs `probefn --help`, lists the MCP tools and checks the tarball and t
 Build the CLI closure from the root monorepo on Node >=22.13:
 
 ```sh
-npx turbo run build --filter=@probefn/cli-app
+pnpm exec turbo run build --filter=@probefn/cli-app
 node probefn/scripts/verify-distribution.mjs
 ```
 

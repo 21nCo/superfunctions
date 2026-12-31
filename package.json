@@ -170,6 +170,10 @@
     "gate:langfn-release": "node scripts/gate-langfn-release.mjs"
   },
   "devDependencies": {
+    "@apifn/collections": "workspace:*",
+    "@authfn/admin": "workspace:*",
+    "@authfn/password": "workspace:*",
+    "authfn": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "fast-glob": "^3.3.3",
     "@cloudflare/vitest-pool-workers": "^0.10.4",
@@ -192,22 +196,57 @@
     "turbo": "^2.0.0",
     "typescript": "^5.3.0",
     "vitest": "^3.2.4",
-    "zod": "3.25.76"
-  },
-  "overrides": {
-    "fast-uri": "3.1.9",
-    "nanoid": "3.3.18",
-    "vinxi": {
-      "h3": "1.15.11"
-    },
-    "lodash-es": "4.18.1",
-    "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
-    "undici@7.14.0": "7.30.5",
-    "ws@8": "8.23.4",
-    "seroval": "1.9.9",
-    "seroval-plugins": "1.9.1",
-    "undici@6.21.3": "6.29.2",
-    "ioredis": "6.0.0"
+    "zod": "3.25.76",
+    "@devfn/processes": "workspace:*",
+    "@docsfn/core": "0.0.9",
+    "@docsfn/provider-fs": "0.0.6",
+    "@docsfn/svelte": "0.0.7",
+    "@docsfn/sveltekit": "0.0.6",
+    "@mcpfn/auth": "workspace:*",
+    "@mcpfn/client": "workspace:*",
+    "@mcpfn/core": "workspace:*",
+    "@mcpfn/testing": "workspace:*",
+    "@mdfn/dom": "workspace:*",
+    "@mdfn/extensions": "workspace:*",
+    "@mdfn/facade": "workspace:*",
+    "@mdfn/react": "workspace:*",
+    "@mdfn/solid": "workspace:*",
+    "@mdfn/svelte": "workspace:*",
+    "@memoryfn/core": "workspace:*",
+    "@probefn/browser-runner": "workspace:*",
+    "@probefn/core": "workspace:*",
+    "@probefn/dev-server": "workspace:*",
+    "@probefn/mcp-server": "workspace:*",
+    "@superfunctions/db": "workspace:*",
+    "@superfunctions/middleware": "workspace:*",
+    "@sveltejs/kit": "2.70.4",
+    "@sveltejs/vite-plugin-svelte": "4.0.4",
+    "@uifn/components-svelte": "workspace:*",
+    "@uifn/react": "workspace:*",
+    "@uifn/solid": "workspace:*",
+    "@uifn/svelte": "workspace:*",
+    "@uifn/theme": "workspace:*",
+    "@uifn/tokens": "workspace:*",
+    "ajv": "6.14.0",
+    "axe-core": "4.13.0",
+    "drizzle-orm": "0.35.3",
+    "gray-matter": "4.0.3",
+    "hono": "4.13.27",
+    "playwright": "1.59.1",
+    "postgres": "3.4.9",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "sharp": "0.33.5",
+    "solid-js": "1.9.21",
+    "vite": "5.4.21",
+    "vite-plugin-solid": "2.11.12",
+    "wrangler": "4.49.0",
+    "yaml": "2.8.3",
+    "zod-to-json-schema": "3.25.2",
+    "@billfn/provider-apple": "workspace:*",
+    "@billfn/provider-dodo": "workspace:*",
+    "@datafn/server": "workspace:*",
+    "@datafn/swift-bridge": "workspace:*"
   },
   "engines": {
     "node": ">=18.17.0"
@@ -220,5 +259,5 @@
   "bugs": {
     "url": "https://github.com/21nCo/superfunctions/issues"
   },
-  "packageManager": "npm@10.9.11"
+  "packageManager": "pnpm@12.18.0"
 }
