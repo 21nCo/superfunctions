@@ -205,7 +205,7 @@ Use these helpers directly only with trusted script code.
 - `executePreRequestScript({ code, env, req, cookies?, timeoutMs? })` — mutate `req`, set `env` variables before sending
 - `executeTestScript({ code, env, req, res, cookies?, assertionResults, timeoutMs? })` — assert against `res` with `expect`/`test`
 
-The `executeTestScript` time limit (`timeoutMs`, 10 seconds by default) stops a script that keeps running synchronously without yielding. Once a script resumes after an `await`, it can keep running past that limit.
+For the direct `executePreRequestScript` and `executeTestScript` helpers, the time limit (`timeoutMs`, 10 seconds by default) stops a script that keeps running synchronously without yielding. Once a script resumes after an `await`, it can keep running past that limit.
 
 ---
 
