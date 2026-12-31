@@ -36,7 +36,7 @@ describe("third review regressions", () => {
     expect(() => enforceOutboundPolicy("https://api.example.com", { allowedHosts: ["api.example.com"] })).not.toThrow();
     expect(() => enforceOutboundPolicy("http://[::1]", { allowPrivateNetwork: true })).not.toThrow();
     expect(() => enforceOutboundPolicy("file:///etc/passwd", { allowPrivateNetwork: true })).toThrow();
-    expect(() => enforceOutboundPolicy("https://user:pass@api.example.com", { allowedHosts: ["api.example.com"] })).toThrow();
+    expect(() => enforceOutboundPolicy("https://test-user:test-password@api.example.com", { allowedHosts: ["api.example.com"] })).toThrow();
     const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
       expect(init?.redirect).toBe("error");
       throw new TypeError("redirect refused");
