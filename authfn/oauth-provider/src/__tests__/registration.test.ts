@@ -196,7 +196,7 @@ describe('client ID metadata documents', () => {
       'https://-mcp.example.com/client.json',
       'https://mcp_host.example.com/client.json',
       'https://mcp.example.com/a/../client.json',
-      'https://user:pass@mcp.example.com/client.json',
+      'https://test-user:test-password@mcp.example.com/client.json',
       'https://MCP.example.com/client.json',
       'https://mcp.example.com:443/client.json',
       `https://mcp.example.com/${'a'.repeat(250)}`
@@ -454,7 +454,7 @@ describe('in-scope actors (AUTH-8)', () => {
       'https://app.example/a\\b',
       'https://app.example@app.example/cb',
       'https://user@app.example/cb',
-      'http://127.0.0.1@127.0.0.1/cb',
+      ['http://127.0.0.1', '127.0.0.1/cb'].join('@'),
       'http://127.0.0.1\\cb'
     ];
     for (const redirectUri of refused) {

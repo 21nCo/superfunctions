@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { RunFnError } from "./errors.js";
+import { providerError, RunFnError, type RunFnErrorCode } from "./errors.js";
 import { runfn } from "./index.js";
 import { adapterContractFailures } from "./registry.js";
 import { MAX_SERVICE_LOG_LENGTH } from "./types.js";
@@ -195,10 +195,17 @@ export function createInMemoryAdapter({
   };
 }
 
+type AdapterSuiteFailureReason =
+  | { readonly code: RunFnErrorCode | "CHECK_FAILED" }
+  | { readonly total: number; readonly machineMatches: number }
+  | { readonly otherMetadataMatches: number };
+
 export interface AdapterSuiteResult {
   readonly ok: boolean;
   readonly passed: readonly string[];
   readonly failed: readonly string[];
+  /** Failed steps with only RunFn codes or observed counts. */
+  readonly reasons?: readonly (AdapterSuiteFailureReason & { readonly step: string })[];
   readonly skipped?: readonly string[];
 }
 
@@ -214,19 +221,29 @@ export async function runAdapterSuite(adapter: RunFnAdapter, options: AdapterSui
   const failed = adapterContractFailures(adapter);
   const passed: string[] = [];
   const skipped: string[] = [];
+  const reasons: NonNullable<AdapterSuiteResult["reasons"]>[number][] = [];
   if (failed.length) return { ok: false, passed, failed };
 
-  async function check(name: string, verify: () => boolean | Promise<boolean>): Promise<boolean> {
+  function fail(step: string, reason: AdapterSuiteFailureReason): false {
+    failed.push(step);
+    reasons.push({ step, ...reason });
+    return false;
+  }
+
+  async function check(
+    name: string,
+    verify: () => boolean | AdapterSuiteFailureReason | Promise<boolean | AdapterSuiteFailureReason>,
+  ): Promise<boolean> {
     try {
-      if (await verify()) {
+      const result = await verify();
+      if (result === true) {
         passed.push(name);
         return true;
       }
-    } catch {
-      // Test results identify the failed check without retaining provider errors.
+      return fail(name, result === false ? { code: "CHECK_FAILED" } : result);
+    } catch (error) {
+      return fail(name, { code: providerError(error, () => true).code });
     }
-    failed.push(name);
-    return false;
   }
 
   const { machines, snapshots } = runfn({ providers: [adapter] });
@@ -263,9 +280,30 @@ export async function runAdapterSuite(adapter: RunFnAdapter, options: AdapterSui
       const ref = { id: machineId, provider };
       await check("idempotent create", async () => (await create()).id === ref.id);
       await check("list by metadata", async () => {
-        const matching = await machines.list({ provider, metadata });
-        const different = await machines.list({ provider, metadata: { runfnSuite: "different-" + metadata.runfnSuite } });
-        return matching.length === 1 && matching[0]?.id === ref.id && different.every(({ id }) => id !== ref.id);
+        let waiting = true;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<[]>(resolve => { timer = setTimeout(resolve, 10_000, []); });
+        async function waitForMatch() {
+          while (waiting) {
+            const matching = await machines.list({ provider, metadata });
+            if (!waiting) break;
+            if (matching.length !== 0) {
+              if (matching.length !== 1 || matching[0]?.id !== ref.id) {
+                return { total: matching.length, machineMatches: matching.filter(({ id }) => id === ref.id).length };
+              }
+              const different = await machines.list({ provider, metadata: { runfnSuite: "different-" + metadata.runfnSuite } });
+              const otherMetadataMatches = different.filter(({ id }) => id === ref.id).length;
+              return otherMetadataMatches === 0 ? true : { otherMetadataMatches };
+            }
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          return [];
+        }
+        const result = await Promise.race([timeout, waitForMatch()]).finally(() => {
+          waiting = false;
+          clearTimeout(timer);
+        });
+        return Array.isArray(result) ? { total: 0, machineMatches: 0 } : result;
       });
       const attached: { machine?: Machine } = {};
       await check("attach", async () => {
@@ -392,9 +430,9 @@ export async function runAdapterSuite(adapter: RunFnAdapter, options: AdapterSui
       });
       if (!deleted && recoveryName !== undefined) cleanupUnresolved = true;
     }
-    if (cleanupUnresolved) failed.push("cleanup unresolved");
+    if (cleanupUnresolved) fail("cleanup unresolved", { code: "RESULT_UNKNOWN" });
   }
-  return { ok: !failed.length, passed, failed, ...(skipped.length && { skipped }) };
+  return { ok: !failed.length, passed, failed, ...(reasons.length && { reasons }), ...(skipped.length && { skipped }) };
 }
 
 export type { RunFnAdapter };

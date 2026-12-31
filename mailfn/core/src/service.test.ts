@@ -793,10 +793,12 @@ describe('MailFn domain service', () => {
   it('receives, parses, threads, waits, extracts, and stores attachment evidence deterministically', async () => {
     const context = await setup();
     const created = await createInbox(context);
+    const verificationLink = new URL('https://app.example.com/verify');
+    verificationLink.searchParams.set('token', 'test-token');
     const firstRaw = raw({
       internetMessageId: '<first@example.com>',
       subject: 'Verify your account',
-      text: 'Use verification code 654321 or https://app.example.com/verify?token=abc',
+      text: `Use verification code 654321 or ${verificationLink.href}`,
       html: '<script>steal()</script><style>body{background:url(https://tracker.example)}</style><svg onload="bad()"></svg><p onclick="bad()">Verify</p><a href="javascript:steal()">click</a><img src="https://tracker.example/pixel">',
       attachments: [{ filename: '../proof"\r\n;name.txt', contentType: 'text/plain', content: 'evidence' } as never],
     });
@@ -818,7 +820,7 @@ describe('MailFn domain service', () => {
       value: '654321', sourceMessageId: message.id,
     });
     await expect(context.mailfn.extractVerification(actor, created.inbox.id, message.id, 'verification_link')).resolves.toMatchObject({
-      value: 'https://app.example.com/verify?token=abc', sourceMessageId: message.id,
+      value: verificationLink.href, sourceMessageId: message.id,
     });
     await expect(context.mailfn.extractVerification(
       actor,

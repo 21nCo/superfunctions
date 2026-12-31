@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoutedStorageAdapter, runConformanceTests, type StorageAdapter } from '../../../packages/storage/src/index.js';
 import { remapNotFoundKey } from '../../../packages/storage/src/internal/errors.js';
 import { isMissingObjectResponse } from '../../../packages/storage/src/internal/s3-probe-body.js';
-import { createAzureStorageAdapter } from '../../../packages/storage-azure/src/adapter.js';
-import { createGCSStorageAdapter } from '../../../packages/storage-gcs/src/adapter.js';
+import { createAzureStorageAdapter } from '@superfunctions/storage-azure';
+import { createGCSStorageAdapter } from '@superfunctions/storage-gcs';
 import { createLocalStorageAdapter } from '../../../packages/storage-local/src/adapter.js';
-import { createMinIOStorageAdapter } from '../../../packages/storage-minio/src/adapter.js';
-import { createR2StorageAdapter, type R2Fetch, type R2StorageConfig } from '../../../packages/storage-r2/src/adapter.js';
-import { createS3StorageAdapter } from '../../../packages/storage-s3/src/adapter.js';
+import { createMinIOStorageAdapter } from '@superfunctions/storage-minio';
+import { createR2StorageAdapter, type R2Fetch, type R2StorageConfig } from '@superfunctions/storage-r2';
+import { createS3StorageAdapter } from '@superfunctions/storage-s3';
 import { isObjectAbsent } from '../src/storage-references.js';
 
 const bucket = 'test-bucket';

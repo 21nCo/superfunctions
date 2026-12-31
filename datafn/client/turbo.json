@@ -5,6 +5,7 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/server/__tests__/helpers/seed-fixture.ts",
         "$TURBO_ROOT$/datafn/server/src/**",
         "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/swift-bridge/src/**"
@@ -13,6 +14,7 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/server/__tests__/helpers/seed-fixture.ts",
         "$TURBO_ROOT$/datafn/server/src/**",
         "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/swift-bridge/src/**"
@@ -21,11 +23,13 @@
     "test": {
       "dependsOn": [
         "^build",
+        "@superfunctions/db#build",
         "@superfunctions/http#build",
         "@superfunctions/observability#build"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/datafn/server/__tests__/helpers/seed-fixture.ts",
         "$TURBO_ROOT$/datafn/server/src/**",
         "$TURBO_ROOT$/datafn/cli/src/**",
         "$TURBO_ROOT$/datafn/swift-bridge/src/**"

@@ -14,6 +14,7 @@ import {
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { getSecFnSchema } from "@secfn/core";
 import { createSecFnServer } from "../index.js";
+import { auditCases, tenantCases } from "./request-scope-cases.js";
 const url = process.env.SECFN_TEST_DATABASE_URL;
 const schemaName = `rex_contract_${randomUUID().replaceAll("-", "")}`;
 let created = false;
@@ -433,3 +434,5 @@ it.skipIf(!url)("keeps one inherited environment per name when a rename races wi
     expect(results[1]).toMatchObject({status:"fulfilled",value:{id:named[0].id}});
   }
 });
+
+it.skipIf(!url).each([...tenantCases, ...auditCases])("%s", (_name, run) => run(database));

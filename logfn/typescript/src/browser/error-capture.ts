@@ -5,6 +5,16 @@
 import type { Logger } from "../core/logger.js";
 import { isErrorValue } from "../pipeline/redact.js";
 
+// Both package entry points can carry their own copy of this module. Share
+// the page's pending beforeunload hooks across them, through async wrappers.
+const BEFORE_UNLOAD_FLUSHES = Symbol.for("@logfn/core:before-unload-flushes");
+type UnloadFlushes = { count: number; done: Promise<void>; finish: () => void };
+type FlushPage = Window & { [BEFORE_UNLOAD_FLUSHES]?: UnloadFlushes };
+
+export function beforeUnloadFlushDone(page: FlushPage): Promise<void> | undefined {
+  return page[BEFORE_UNLOAD_FLUSHES]?.done;
+}
+
 /**
  * Capture browser window errors and unhandled promise rejections
  */
@@ -50,7 +60,9 @@ export function captureBrowserErrors(logger: Logger): () => void {
 }
 
 /**
- * Attach flush hooks for browser unload events
+ * Attach flush hooks for browser unload events. Such a flush starts no ordinary
+ * request of a sinkHttp memory queue: what does not fit in keepalive requests
+ * stays queued, and is delivered as usual once the page is visible or stays open.
  */
 export function attachFlushHooks(logger: Logger): () => void {
   if (typeof window === "undefined") {
@@ -67,11 +79,26 @@ export function attachFlushHooks(logger: Logger): () => void {
     }
   };
 
-  const unloadHandler = () => {
-    // Try to flush synchronously (may not complete)
-    logger.flush().catch(() => {
+  const page: FlushPage = window;
+  const unloadHandler = async () => {
+    let pending = page[BEFORE_UNLOAD_FLUSHES];
+    if (!pending) {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => { finish = resolve; });
+      pending = page[BEFORE_UNLOAD_FLUSHES] = { count: 0, done, finish };
+    }
+    pending.count += 1;
+    try {
+      await logger.flush();
+    } catch {
       // Best effort
-    });
+    } finally {
+      pending.count -= 1;
+      if (pending.count === 0) {
+        delete page[BEFORE_UNLOAD_FLUSHES];
+        pending.finish();
+      }
+    }
   };
 
   window.addEventListener("visibilitychange", visibilityHandler);

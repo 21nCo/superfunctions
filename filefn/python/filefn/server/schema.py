@@ -7,6 +7,7 @@ class FieldSchema(BaseModel):
     type: str
     required: bool = False
     unique: bool = False
+    maxLength: Optional[int] = None
 
 class IndexSchema(BaseModel):
     name: str
@@ -95,6 +96,7 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
             'ownerId': FieldSchema(type='string', required=True),
             'tenantId': FieldSchema(type='string', required=False),
             'metadata': FieldSchema(type='json', required=False),
+            'scopedIdempotencyKey': FieldSchema(type='string', unique=True, maxLength=80),
             'idempotencyKey': FieldSchema(type='string', required=False),
             'idempotencyPayloadHash': FieldSchema(type='string', required=False),
             'completionVersionId': FieldSchema(type='string', required=False),
@@ -105,6 +107,7 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
         },
         indexes=[
             IndexSchema(name=f'{ns}_sessions_idem_idx', fields=['idempotencyKey'], unique=True),
+            IndexSchema(name=f'{ns}_sessions_scoped_idem_idx', fields=['scopedIdempotencyKey'], unique=True),
             IndexSchema(name=f'{ns}_sessions_expires_idx', fields=['expiresAt']),
         ]
     )
@@ -186,7 +189,8 @@ def get_schema(options: Optional[FileFnSchemaOptions] = None) -> SchemaResult:
 
     return SchemaResult(
         # 2: nullable generationId on files and fileVersions (see README, Schema upgrades).
-        version=2,
+        # 3: scopedIdempotencyKey and its unique index (FILE-44).
+        version=3,
         schemas=[files, file_versions, upload_sessions, upload_parts, file_permissions, file_shares, file_artifacts]
     )
 

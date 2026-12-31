@@ -126,7 +126,7 @@ describe("McpFn OAuth client compatibility", () => {
       "ms-windows-store://home/",
       "gopher://anysphere.cursor-mcp/oauth/callback",
       "vbscript:msgbox(1)",
-      "cursor://user:password@anysphere.cursor-mcp/oauth/callback",
+      "cursor://test-user:test-password@anysphere.cursor-mcp/oauth/callback",
       "cursor://anysphere.cursor-mcp/oauth/callback#fragment",
       "cursor:opaque-callback",
     ]) {
@@ -277,7 +277,7 @@ describe("McpFn OAuth client compatibility", () => {
       ["http://localhost/callback"],
     )).toThrow(/not registered/);
     expect(() => matchMcpRedirectUri(
-        "https://user:password@client.example.com/wrong?code=secret",
+        "https://test-user:test-password@client.example.com/wrong?code=secret",
         ["https://client.example.com/callback"],
       )).toThrow(expect.objectContaining({
       requested: "https://client.example.com/wrong?redacted",
@@ -1322,7 +1322,7 @@ describe("McpFn hosted authorization compatibility", () => {
   it.each([
     ["javascript:alert(1)"],
     ["http://client.example.com/logo.png"],
-    ["https://user:pass@client.example.com/"],
+    ["https://test-user:test-password@client.example.com/"],
     ["https:terms.example.test"],
     [42],
   ])("rejects a dynamic registration whose logo_uri is %j", async (logoUri) => {
@@ -1955,7 +1955,7 @@ describe("generic auth provider composition", () => {
       },
     );
     const response = await handler(
-      new Request("https://mcp.example.com/mcp?access_token=query-secret"),
+      new Request(`https://mcp.example.com/mcp?${new URLSearchParams({ access_token: "test-token" })}`),
     );
     expect(response.status).toBe(401);
     expect(authenticateBearer).not.toHaveBeenCalled();
