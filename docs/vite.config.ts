@@ -32,8 +32,9 @@ function contentPlugin(): Plugin {
         throw error;
       });
       const files = Object.entries(await content).map(([path, body]) => [`../../../content/docs/${path}`, body]);
-      const origin = `https://${docsProducts.superfunctions.hosts.dev}`;
-      return `export const previewOrigin = ${JSON.stringify(origin)}; export default ${JSON.stringify(Object.fromEntries(files))};`;
+      const { hosts } = docsProducts.superfunctions;
+      const origin = process.env.CLOUDFLARE_DOCS_PUBLIC_ORIGIN || `https://${hosts.dev}`;
+      return `export const publicOrigin = ${JSON.stringify(origin)}; export default ${JSON.stringify(Object.fromEntries(files))};`;
     },
     configureServer(server) {
       server.watcher.add([...inputs, packagesDirectory]);

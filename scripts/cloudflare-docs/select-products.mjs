@@ -29,7 +29,7 @@ if (eventName === "workflow_dispatch") {
   environment = "live";
   const product = productFromLiveTag(refName);
   if (!product) fail(`Tag '${refName}' does not match a Superfunctions docs deploy target.`);
-  products = product === "all" ? existingProductIds("live") : [product];
+  products = parseProducts(product, { existingOnly: product === "all", environment });
 } else if (eventName === "schedule") {
   environment = "dev";
   products = existingProductIds("dev");

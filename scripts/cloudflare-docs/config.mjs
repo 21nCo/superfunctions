@@ -16,8 +16,11 @@ export const docsProducts = {
     packageName: "@superfunctions/docs",
     docsDir: "docs",
     kind: "sveltekit-cloudflare",
+    zoneName: "superfunctions.com",
+    liveExplicitOnly: true,
     hosts: {
       dev: "superfunctions.21n.site",
+      live: "superfunctions.com",
     },
   },
   reviewfn: {
@@ -305,7 +308,9 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
   const raw = String(value ?? "all").trim();
   const available = (existingOnly ? existingProductIds() : productIds())
     .filter((productId) => !environment || hasHost(productId, environment));
-  if (raw === "all") return available;
+  if (raw === "all") {
+    return available.filter((productId) => environment !== "live" || !docsProducts[productId].liveExplicitOnly);
+  }
 
   const selected = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
   if (selected.length === 0) {

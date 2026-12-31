@@ -213,11 +213,14 @@ test("every docs site's packages can be worked out from the lockfile", () => {
   }
 });
 
-test("the Superfunctions site can only deploy to the preview environment", async (t) => {
+test("the Superfunctions site deploys to live by its own tag", async (t) => {
   const { select } = await fixture(t);
   assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
   assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
-  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site" });
+  assert.deepEqual(await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-superfunctions-live-1" }), {
+    environment: "live", products: '["superfunctions"]',
+  });
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site", live: "superfunctions.com" });
 });
 
 test("a dev push that changes only what the Superfunctions site shows deploys that site", async (t) => {
