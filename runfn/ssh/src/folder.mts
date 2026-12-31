@@ -8,10 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { RunFnError, type AdapterExecOptions, type CopyOptions, type RunFnAdapter, type RunFnErrorCode,
   type ServiceLog, type ServiceStatus } from "@runfn/core";
-import { createSshConnection, type SshConnection, type SshTarget } from "./connection.mts";
+import { createSshConnection, endpointMessage, type SshConnection, type SshTarget } from "./connection.mts";
 import { encodeFile, type FileOperation } from "./file-transfer.mts";
 import { openSshForward, type SshForward } from "./forward.mts";
-import { mutatingRequests } from "./protocol.mts";
+import { hostPrerequisites, mutatingRequests } from "./protocol.mts";
 
 export interface FolderOptions extends SshTarget {
   readonly name?: string;
@@ -37,7 +37,9 @@ const { join } = require("node:path");
 const { pipeline } = require("node:stream/promises");
 const { Transform } = require("node:stream");
 async function prepare() {
-  if (process.platform !== "linux" || Number(process.versions.node.split(".")[0]) < 20) process.exit(33);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 20 || (major === 20 && minor < 19)) process.exit(33);
+  if (process.platform !== "linux") process.exit(34);
   const digest = process.argv[1];
   if (!/^[a-f0-9]{64}$/.test(digest)) process.exit(1);
   const base = join(homedir(), ".runfn-tools");
@@ -102,14 +104,38 @@ function connectionFailure(code: number | null, stderr: string, ambiguous: boole
   return new RunFnError(ambiguous ? "RESULT_UNKNOWN" : "PROVIDER_UNAVAILABLE", { mayHaveRun: ambiguous });
 }
 
-async function uploadHelper(connection: SshConnection) {
+function prerequisiteError(diagnostic: keyof typeof hostPrerequisites) {
+  const error = new RunFnError("UNSUPPORTED");
+  error.message = hostPrerequisites[diagnostic];
+  return error;
+}
+
+async function uploadHelper(connection: SshConnection, { host, port = 22 }: SshTarget) {
   const helper = await readFile(new URL("./host-agent.mjs", import.meta.url));
   const digest = createHash("sha256").update(helper).digest("hex");
-  const child = connection.open(["node", "-e", prepareHost, digest], AbortSignal.timeout(10_000));
-  const reply = collect(child);
+  const deadline = AbortSignal.timeout(10_000);
+  const child = connection.open(["node", "-e", prepareHost, digest], deadline);
+  const reply = collect(child).catch((error: unknown) => {
+    if (!deadline.aborted) throw error;
+    const failure = new RunFnError("PROVIDER_UNAVAILABLE");
+    failure.message = endpointMessage(host, port, "timeout");
+    throw failure;
+  });
   child.stdin.end(helper);
   const { code, stdout, stderr } = await reply;
-  if (code !== 0) throw connectionFailure(code, stderr, false);
+  if (code !== 0) {
+    if (code === 33 || code === 127) throw prerequisiteError("HOST_NODE_VERSION");
+    if (code === 34) throw prerequisiteError("HOST_LINUX_LOGIN");
+    const error = connectionFailure(code, stderr, false);
+    if (error.code === "PROVIDER_UNAVAILABLE" && code === 255) {
+      if (deadline.aborted || /^ssh: .*timed out/im.test(stderr)) error.message = endpointMessage(host, port, "timeout");
+      else if (/^ssh: .*Connection refused/im.test(stderr)) error.message = endpointMessage(host, port, "refused");
+      else error.message = endpointMessage(host, port, "unreachable");
+    } else if (error.code === "PROVIDER_UNAVAILABLE") {
+      error.message = "The SSH host could not prepare the RunFn helper.";
+    }
+    throw error;
+  }
   const path = stdout.trim();
   if (!/^\/[A-Za-z0-9_./-]+$/.test(path) || !path.endsWith("/.runfn-tools/" + digest + ".mjs")) {
     throw new RunFnError("PROVIDER_UNAVAILABLE");
@@ -123,7 +149,7 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
   if (options.mode !== "folder" || options.isolation !== "none") throw new RunFnError("UNSUPPORTED");
   const connection = await createSshConnection({ ...options, keepConnection: true });
   try {
-    const helper = await uploadHelper(connection);
+    const helper = await uploadHelper(connection, options);
     async function request<T>(name: string, input: unknown = {}, signal?: AbortSignal): Promise<T> {
       const timeout = AbortSignal.timeout(30_000);
       const ambiguous = mutatingRequests.has(name);
@@ -144,6 +170,10 @@ export async function ssh(options: FolderOptions): Promise<SshFolderAdapter> {
         const providerCode = reply.providerCode === "DIRECTORY_CHANGED" ? reply.providerCode : undefined;
         const error = new RunFnError(reply.code, { mayHaveRun: reply.mayHaveRun, providerCode });
         if (error.code !== reply.code || typeof reply.mayHaveRun !== "boolean") throw failure(code, stderr);
+        if (name === "probe" && error.code === "UNSUPPORTED" && typeof reply.providerCode === "string" &&
+          Object.hasOwn(hostPrerequisites, reply.providerCode)) {
+          error.message = hostPrerequisites[reply.providerCode as keyof typeof hostPrerequisites];
+        }
         throw error;
       }
       if (!("value" in reply) && name !== "stop") throw failure(code, stderr);
