@@ -14,7 +14,7 @@ const contentDirectory = join(docsRoot, "content/docs");
 
 const PRIMERS = [
   { slug: "datafn", title: "DataFn", commonPattern: false },
-  { slug: "filefn", title: "FileFn", commonPattern: false },
+  { slug: "filefn", title: "FileFn", commonPattern: true },
   { slug: "searchfn", title: "SearchFn", commonPattern: false },
   { slug: "authfn", title: "AuthFn", commonPattern: true },
   { slug: "billfn", title: "BillFn", commonPattern: false },

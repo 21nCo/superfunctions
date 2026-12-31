@@ -5,9 +5,12 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildLlmsTxtArtifacts, buildManifest, buildSearchIndex } from "@docsfn/core";
+import { createDocsSearchRuntime } from "@docsfn/core/search-runtime";
 import { FsContentProvider } from "@docsfn/provider-fs";
 import { docsProducts, repoRoot } from "../../scripts/cloudflare-docs/config.mjs";
 import docsConfig from "../docsfn.config.mjs";
+import { docsSearchAdapter } from "../src/lib/docs-search.ts";
+import { withSearchIdentifiers } from "../src/lib/server/search-identifiers.ts";
 import {
   buildFunctionIndex, publicFunctionSites, readDocsContent, readPublicOwners, readPublicReleases, readStatuses,
   registryRelease, renderDocsContent,
@@ -47,6 +50,46 @@ async function build(t, content) {
   const siteContent = { root: cwd, docsDir: docsConfig.content.docsDir };
   return buildManifest(new FsContentProvider(siteContent), { ...docsConfig, content: siteContent });
 }
+
+test("central search keeps lexical matches and a small typo, and rejects partial noise", async (t) => {
+  const manifest = await build(t, await render());
+  const artifact = withSearchIdentifiers(await buildSearchIndex(manifest, { search: docsConfig.search }), manifest);
+  const runtime = createDocsSearchRuntime({ artifact, searchAdapters: [docsSearchAdapter] });
+
+  for (const [query, expected] of [
+    ["queue", "@superfunctions/queue"],
+    ["quue", "@superfunctions/queue"],
+    ["file upload", "@superfunctions/files"],
+    ["rate limit", "@superfunctions/middleware"],
+    ["@superfunctions/db", "@superfunctions/db"],
+    ["errors createErrorRegistry", "@superfunctions/errors"],
+    ["how do I verify a webhook", "@superfunctions/webhooks"],
+    ["how do we verify a webhook", "@superfunctions/webhooks"],
+    ["when should I use queue", "@superfunctions/queue"],
+    ["FLOWFN_QUEUE_TABLE_MISSING", "@superfunctions/queue"],
+    ["delete_many", "superfunctions-sqlalchemy"],
+    ["create_router", "superfunctions-fastapi"],
+    ["createS3StorageAdapter", "@superfunctions/storage-s3"],
+    ["toSvelteKitHandlers", "@superfunctions/http-sveltekit"],
+    ["zzzz-no-such-package", undefined],
+    ["zzzz storage", undefined],
+  ]) {
+    const [first] = await runtime.query({ query, limit: 10 });
+    assert.equal(first?.title, expected, query);
+  }
+  for (const query of ["connect my database", "how does authfn work", "oauth redirects", "why does my webhook fail", "tell me about queues"]) {
+    assert.ok((await runtime.query({ query, limit: 10 })).length > 0, query);
+  }
+  for (const [query, title] of [
+    ["filefn createServer", "FileFn"],
+    ["FileFn app.createServer", "FileFn"],
+    ["queue.migrate()", "@superfunctions/queue"],
+    ["exchangeToken", "@superfunctions/oauth-http"],
+  ]) {
+    const hits = await runtime.query({ query, limit: 10 });
+    assert.ok(hits.some((hit) => hit.title === title), query);
+  }
+});
 
 test("the README covers each required live docs site and is the source of the published states", async () => {
   const statuses = readStatuses(readme);
