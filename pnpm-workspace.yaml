@@ -73,6 +73,8 @@ nodeLinker: isolated
 hoist: false
 linkWorkspacePackages: deep
 preferWorkspacePackages: true
+# ApiFn Core declares Collections as an optional peer, and Collections builds against Core.
+ignoreWorkspaceCycles: true
 # Turbo restores the theme build before running this uncached task.
 syncInjectedDepsAfterScripts:
   - sync:injected

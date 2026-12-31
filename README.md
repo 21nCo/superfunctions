@@ -455,6 +455,14 @@ This repository, `21nCo/superfunctions` (branch `dev`), is where public-owned fu
 
 Due to the current size of our team, we are not accepting external contributions at this time. We appreciate your interest and understanding.
 
+For a function checklist, start with [DataFn's source](datafn/checklist.md). Write a title,
+a one-line purpose for apps using the function, and up to 12 bullets over at most 60 lines.
+Each bullet names a documented limit or known case, the mistake, the fix, and what to look
+for in code. Register the source and the package directories in `scripts/function-checklists.mjs`,
+then run `node scripts/function-checklists.mjs` to generate `AGENTS.md`, `skill/SKILL.md`, and
+`reviewfn-lens.json`. Include those files in each package's npm `files` list. Use `--check` to
+verify that the generated files match the source.
+
 ### License
 
 This project is licensed under the MIT license. See the [LICENSE](LICENSE) file for details.

@@ -73,6 +73,15 @@ describe("redaction corpus floor (header maps and form bodies)", () => {
 });
 
 describe("header maps", () => {
+  it("remembers a URL password containing a percent-encoded slash", () => {
+    const context = createRedactionContext();
+    const password = "test-url/pw";
+    const host = "example.test/path";
+    expect(context.cleanHeaders({ Location: `https://alice:${encodeURIComponent(password)}@${host}` }))
+      .toEqual({ Location: `https://${M}@${host}` });
+    expect(context.clean(`echo ${password}`)).toBe(`echo ${M}`);
+  });
+
   it.each<[string, unknown, Record<string, string>]>([
     ["a known scheme", { Authorization: `Bearer ${V}`, Accept: "*/*" }, { Authorization: `Bearer ${M}`, Accept: "*/*" }],
     ["an unknown scheme", { authorization: `Custom ${V}` }, { authorization: M }],
@@ -392,6 +401,28 @@ describe("cookies", () => {
 
 describe("Basic credentials", () => {
   const signatureLike = "test-signature-value";
+  it("hides and remembers a Basic credential with an encoded space in text", () => {
+    const context = createRedactionContext();
+    expect(context.clean(`sent ${encodeURIComponent(`Basic ${U}`)} upstream`)).toBe(`sent Basic%20${M} upstream`);
+    expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
+  });
+
+  it("hides and remembers a Basic credential in a fully encoded header line", () => {
+    const context = createRedactionContext();
+    const label = encodeURIComponent("Authorization: Basic ");
+    expect(context.clean(`sent ${label}${encodeURIComponent(U)} upstream`)).toBe(`sent ${label}${M} upstream`);
+    expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
+  });
+
+  it("hides and remembers a Basic credential complete at an intermediate decoding layer", () => {
+    const context = createRedactionContext();
+    const password = "fake";
+    const token = basic(`b:${password}`);
+    const suffix = encodeURIComponent(encodeURIComponent("/"));
+    expect(context.clean(`sent Basic%20${token}${suffix} upstream`)).toBe(`sent Basic%20${M}${suffix} upstream`);
+    expect(context.clean(`echo ${password}`)).toBe(`echo ${M}`);
+  });
+
   it.each<[string, string, string]>([
     ["free text", `sent bAsIc ${U} upstream`, `sent bAsIc ${M} upstream`],
     ["a rejected label before another", `Basic basic ${U}`, `Basic basic ${M}`],
@@ -561,6 +592,14 @@ describe("form bodies", () => {
     expect(createRedactionContext().cleanForm(`next=${value.replace(/-/g, "%2D")}&b=2`)).toBe(`next=${M}&b=2`);
   });
 
+  it("withholds and remembers a form value when its field name is still encoded", () => {
+    let name = "%70assword";
+    for (let layer = 1; layer < 5; layer += 1) name = encodeURIComponent(name);
+    const context = createRedactionContext();
+    expect(context.cleanForm(`${name}=${encodeURIComponent(V)}&locale=en`)).toBe(`${name}=${M}&locale=en`);
+    expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
+  });
+
   it("reads JSON sent as a form as the text it is", () => {
     expect(createRedactionContext().cleanForm('{"password":"test&tail","b":"c"}', FORM)).toBe(`{"password":"${M}","b":"c"}`);
   });
@@ -592,6 +631,54 @@ describe("form bodies", () => {
       .toBe(`${part("user", "alice")}${part("password", `${M}\r\n${M}`)}${part("note", "hello")}--b--\r\nafter`);
     // No boundary is known: the part runs to the end.
     expect(context.clean(`Content-Disposition: form-data; name=password\n\n${V}\n--b--`)).toBe(`Content-Disposition: form-data; name=password\n\n${M}\n${M}`);
+  });
+
+  it.each([
+    ["a quoted filename", String.raw`filename="report\"; name=photo; end.csv"`],
+    ["a malformed filename", 'filename="5" disk.png"'],
+  ])("reads the multipart field name after %s", (_name, filename) => {
+    const context = createRedactionContext();
+    const disposition = `Content-Disposition: form-data; ${filename}; name="password"`;
+    const body = `--example\r\n${disposition}\r\n\r\n${V}\r\n--example--`;
+    expect(context.clean(body)).toBe(body.replace(V, M));
+    expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
+  });
+
+  it.each([
+    ["string", (body: string) => body, M],
+    ["object", (body: string) => ({ request: { body }, status: "accepted" }), '"masked"'],
+  ] as const)("hides and remembers a multipart password in a JSON %s", async (_name, snapshot, marker) => {
+    const password = `test-form/"${V}"`;
+    const form = new FormData();
+    form.append("password", password);
+    form.append("label", 'Example "report"');
+    const body = await new Response(form).text();
+    const context = createRedactionContext({ marker });
+    expect(JSON.parse(context.clean(JSON.stringify(snapshot(body))))).toEqual(snapshot(body.replace(password, marker)));
+    expect(context.clean(`echo ${password}`)).toBe(`echo ${marker}`);
+  });
+
+  it("writes a JSON marker for a numeric multipart password echo", async () => {
+    const pin = 123456;
+    const form = new FormData();
+    form.append("password", String(pin));
+    const body = await new Response(form).text();
+    const context = createRedactionContext();
+    const snapshot = { body, received: pin, status: 200 };
+    expect(JSON.parse(context.clean(JSON.stringify(snapshot)))).toEqual({ ...snapshot, body: body.replace(String(pin), M), received: M });
+  });
+
+  it("writes JSON markers for credentials across separate text calls", async () => {
+    const pin = 123456;
+    const form = new FormData();
+    form.append("password", String(pin));
+    const body = await new Response(form).text();
+    const context = createRedactionContext({ knownSecrets: ["false"] });
+    expect(JSON.parse(context.clean(JSON.stringify({ body })))).toEqual({ body: body.replace(String(pin), M) });
+    expect(JSON.parse(context.clean(JSON.stringify({ received: pin })))).toEqual({ received: M });
+    expect(JSON.parse(context.clean('{"received":false,"ready":true}'))).toEqual({ received: M, ready: true });
+    expect(JSON.parse(context.clean(JSON.stringify([pin, 200])))).toEqual([M, 200]);
+    expect(context.clean(`received ${pin} items`)).toBe(`received ${M} items`);
   });
 
   it.each([

@@ -1496,7 +1496,9 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       assertCheckoutMetadata(input.metadata);
       const { billingAccount } = await getOrCreateBillingAccount(deps, subject);
       const plan = requirePlan(deps.catalog, input.planKey);
-      const price = requireCheckoutPrice(plan, input);
+      // One copy for the whole checkout: the host may edit its catalog while this awaits, and the product the session
+      // records must be the one the provider is asked to sell.
+      const price = copyPrice(requireCheckoutPrice(plan, input));
       const provider = requireProvider(deps, input.provider, 'createCheckout');
       await requirePriceEligible(deps, billingAccount.id, plan, price);
       const family = plan.family ?? plan.planKey;
@@ -1514,6 +1516,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         billingAccountId: billingAccount.id,
         planKey: plan.planKey,
         priceId: price.priceId,
+        providerProductId: price.providerProductId,
         provider: price.provider,
         status: 'pending',
         metadata,
@@ -3421,6 +3424,27 @@ function requireCheckoutPrice(
     });
   }
   return price;
+}
+
+/**
+ * Copies a catalog price. Every defined field is read by name, because a spread alone drops inherited and
+ * non-enumerable ones, such as an `eligibility` getter on a price class. The type makes a new field an error here.
+ */
+function copyPrice(price: BillFnPriceDefinition): BillFnPriceDefinition {
+  const fields: { [Field in keyof Required<BillFnPriceDefinition>]: BillFnPriceDefinition[Field] } = {
+    priceId: price.priceId,
+    provider: price.provider,
+    providerProductId: price.providerProductId,
+    displayName: price.displayName,
+    currency: price.currency,
+    amount: price.amount,
+    kind: price.kind,
+    interval: price.interval,
+    trialDays: price.trialDays,
+    eligibility: price.eligibility,
+    metadata: price.metadata
+  };
+  return { ...price, ...fields };
 }
 
 /** Rejects a price with an `eligibility` tag unless the host hook approves it for the billing account. */
@@ -8690,7 +8714,7 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
       where: [{ field: 'checkoutSessionId', operator: 'eq', value: reference }],
       namespace: deps.namespace
     }));
-  if (!session || checkoutReferenceMatchesSession(deps, provider, event, state, session)) {
+  if (!session || await checkoutReferenceMatchesSession(deps, provider, event, state, session)) {
     return event;
   }
   deps.metrics.track('webhook.checkout_reference.dropped', {
@@ -8700,13 +8724,13 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
   return { ...event, checkoutReferenceId: undefined, checkoutReferenceSource: undefined };
 }
 
-function checkoutReferenceMatchesSession(
+async function checkoutReferenceMatchesSession(
   deps: ServiceDeps,
   provider: BillingProviderName,
   event: ParsedProviderEvent,
   state: VerifiedBillingState,
   session: BillFnCheckoutSession
-): boolean {
+): Promise<boolean> {
   if (session.provider !== provider) {
     return false;
   }
@@ -8724,14 +8748,22 @@ function checkoutReferenceMatchesSession(
   const sessionPrice = resolvePlan(deps.catalog, session.planKey)?.prices.find(
     (price) => price.priceId === session.priceId && price.provider === provider
   );
-  // The event must pay for the session's product, as the provider itself reported it; a price id from metadata
-  // proves nothing.
-  // The adapter's providerProductId may name the catalog price itself (see BillFnVerifiedBillingState).
-  return (
-    sessionPrice !== undefined &&
-    (providerReportedProducts(provider, state).includes(sessionPrice.providerProductId) ||
-      state.providerProductId === sessionPrice.priceId)
-  );
+  if (!sessionPrice) {
+    return false;
+  }
+  const adapter = state.providerProductId;
+  const recorded = session.providerProductId;
+  const current = sessionPrice.providerProductId;
+  if (!recorded) {
+    return providerReportedProducts(provider, state).includes(current) || adapter === sessionPrice.priceId;
+  }
+  const rawProducts = providerReportedProducts(provider, { ...state, providerProductId: undefined });
+  const matchesProduct = rawProducts.length > 0
+    ? rawProducts.includes(recorded)
+    : current === recorded && (adapter === recorded || adapter === sessionPrice.priceId);
+  // The checkout records what was sold. If the notice also resolves a catalog plan, it must agree.
+  const eventPrice = matchesProduct ? await resolveProviderEventPriceReference(deps, provider, event, null) : null;
+  return matchesProduct && (!eventPrice || eventPrice.plan.planKey === session.planKey);
 }
 
 /**

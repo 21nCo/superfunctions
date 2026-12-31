@@ -3578,6 +3578,9 @@ importers:
 
   filefn/client:
     devDependencies:
+      '@superfunctions/storage':
+        specifier: 0.3.0
+        version: link:../../packages/storage
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.15
@@ -3895,9 +3898,24 @@ importers:
       '@filefn/processing':
         specifier: 0.4.4
         version: link:../processing
+      '@superfunctions/storage-azure':
+        specifier: 0.2.2
+        version: link:../../packages/storage-azure
+      '@superfunctions/storage-gcs':
+        specifier: 0.2.2
+        version: link:../../packages/storage-gcs
       '@superfunctions/storage-local':
         specifier: 0.3.1
         version: link:../../packages/storage-local
+      '@superfunctions/storage-minio':
+        specifier: 0.2.2
+        version: link:../../packages/storage-minio
+      '@superfunctions/storage-r2':
+        specifier: 0.5.0
+        version: link:../../packages/storage-r2
+      '@superfunctions/storage-s3':
+        specifier: 0.2.2
+        version: link:../../packages/storage-s3
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.17
@@ -5768,8 +5786,8 @@ importers:
         specifier: 0.1.3
         version: link:../markdown
       '@superfunctions/db':
-        specifier: 0.1.4
-        version: 0.1.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)
+        specifier: 0.6.2
+        version: link:../../packages/db
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
@@ -15250,21 +15268,6 @@ packages:
 
   '@superfunctions/auth@0.2.0':
     resolution: {integrity: sha512-e2Iz3Nf4IyiKr0dU0AgyGARzMchJbWW/sBYsjjdm9TW+EmFKAyYViJP0yXbgrHb9Xa3Ke2wzFMvRpX692u6jHA==}
-
-  '@superfunctions/db@0.1.4':
-    resolution: {integrity: sha512-b/E1VZd2TMLjzn3yT3RfOnlTyNvi24Y8NYJjIeSqv/PivnTLxqfuXCf/L874Ez9lvSElpZhqabjrWVgJN9JSCg==}
-    peerDependencies:
-      '@prisma/client': '>=6.0.0'
-      drizzle-orm: '>=0.35.0'
-      kysely: '>=0.28.0'
-      mongodb: '>=6.0.0'
-    peerDependenciesMeta:
-      '@prisma/client':
-        optional: true
-      kysely:
-        optional: true
-      mongodb:
-        optional: true
 
   '@superfunctions/db@0.2.0':
     resolution: {integrity: sha512-PK+qwG1vFukIJcDZ0BtoE+xHfTaMwEJ3eVv0MULtSHasSpuX2COHUQOZGzXkGKwclXPzvcNWYcwv1J183uFQ+A==}
@@ -28607,12 +28610,6 @@ snapshots:
       - zod
 
   '@superfunctions/auth@0.2.0': {}
-
-  '@superfunctions/db@0.1.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)':
-    dependencies:
-      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
-    optionalDependencies:
-      kysely: 0.28.17
 
   '@superfunctions/db@0.2.0(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)':
     dependencies:
