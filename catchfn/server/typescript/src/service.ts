@@ -8,6 +8,15 @@ export interface CatchFnServiceConfig {
   tableName?: string;
 }
 
+/** Some drivers return BIGINT columns as bigint or text; reports carry them as numbers. */
+function toReport(row: BugReportEvent & { receivedAt?: number }): BugReportEvent {
+  const report = { ...row };
+  for (const field of ['timestamp', 'receivedAt'] as const) {
+    if (report[field] != null) report[field] = Number(report[field]);
+  }
+  return report;
+}
+
 export class CatchFnService {
   private tableName: string;
   private db: Adapter;
@@ -33,19 +42,21 @@ export class CatchFnService {
   }
 
   async getBug(id: string): Promise<BugReportEvent | null> {
-    return this.db.findOne<BugReportEvent>({
+    const row = await this.db.findOne<BugReportEvent>({
       model: this.tableName,
       where: [{ field: 'id', operator: 'eq', value: id }],
     });
+    return row && toReport(row);
   }
 
   async listBugs(limit = 50, offset = 0): Promise<BugReportEvent[]> {
-    return this.db.findMany<BugReportEvent>({
+    const rows = await this.db.findMany<BugReportEvent>({
       model: this.tableName,
       where: [],
       orderBy: [{ field: 'timestamp', direction: 'desc' }],
       limit,
       offset,
     });
+    return rows.map(toReport);
   }
 }

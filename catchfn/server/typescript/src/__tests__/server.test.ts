@@ -71,6 +71,26 @@ describe.each([
     expect(await read.json()).toMatchObject(report);
   });
 
+  it.each([
+    ['bigint', (value: number) => BigInt(value)],
+    ['text', (value: number) => String(value)],
+  ])('answers with number times when the database returns them as %s', async (_type, stored) => {
+    const db = memoryAdapter({ debug: false });
+    const expected = { ...report, timestamp: 1767225600000, receivedAt: 1767225600001 };
+    await db.create({
+      model: 'catchfn_bugs',
+      data: { ...expected, timestamp: stored(expected.timestamp), receivedAt: stored(expected.receivedAt) },
+    });
+    router = startServer({ db }).router;
+
+    const read = await get('/bugs/bug_1');
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject(expected);
+    const listed = await get('/bugs');
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject([expected]);
+  });
+
   it('lists reports newest first with limit and offset', async () => {
     for (const timestamp of [1, 3, 2]) {
       expect((await post({ ...report, id: `bug_${timestamp}`, timestamp })).status).toBe(201);
