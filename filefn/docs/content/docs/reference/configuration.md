@@ -5,7 +5,13 @@ description: Every option in FileFnConfig — types, defaults, and effects.
 
 # Configuration
 
-`createFileFn(config: FileFnConfig)` accepts a single options object.
+Declare the schema with `filefn({ namespace, relatedPaging })`, then pass the runtime options to
+`fileApp.createServer({ database, storage, ... })`. Both declaration options are optional. Set `relatedPaging: true`
+to declare the relation and indexes used by the built-in related list read. See [DB adapters](../adapters/db).
+
+The deprecated `createFileFn(config: FileFnConfig)` still takes `namespace` and runtime options in one object.
+It accepts `database` or the deprecated `db` alias. Passing both requires the same adapter instance, and omitting
+the adapter throws an error naming `database`. `createServer()` accepts `database` only.
 
 ## Required
 
@@ -72,7 +78,7 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
+| `dedup.enabled` | `boolean` | `false` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
 | `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |
@@ -89,7 +95,8 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 ## Example: production config
 
 ```ts
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   database: createPostgresAdapter({ pool }),
   storage: createS3Storage({ region, bucket, cdnPrefix }),
   policies: createNucleusPolicies(),

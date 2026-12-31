@@ -17,5 +17,6 @@ The starter includes a runnable command, tests, global output flags and a CI wor
 - [JSON output](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/json-output.md) and [terminal behavior](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/terminal.md) explain the contract for scripts and interactive users.
 - [App directories](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/app-directories.md), [update checks](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/update-checks.md) and [shell completion](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/completion.md) cover common CLI features.
 - [OpenAPI commands](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/openapi.md) shows how to generate Commander commands from an API contract.
+- [MCP tool commands](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/mcp.md) shows how to generate Commander commands from an MCP tool registry.
 - [Built with CliFn](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/built-with-clifn.md) links to CLIs that use it.
 - [Public exports](https://github.com/21nCo/superfunctions/blob/dev/clifn/docs/content/docs/reference/exports.md) lists the package and subpath imports.

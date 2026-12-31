@@ -4,7 +4,8 @@ import type { RateLimiter } from '@superfunctions/middleware';
 import { resolvePrincipal } from '../auth.js';
 import { FileFnError, authRequired, invalidRenderIntent, rateLimited } from '../errors.js';
 import { rateLimitSubject, type RateLimitCategory, type RateLimitClientKey } from '../rate-limit-key.js';
-import { buildDownloadHeaders } from '../download-headers.js';
+import { buildDownloadHeaders, buildDownloadRangeHeaders } from '../download-headers.js';
+import { resolveDownloadRange } from '../range.js';
 
 export interface FileRouteContext {
   service: FileService;
@@ -23,6 +24,13 @@ export interface FileRouteContext {
 
 function getRequestId(request: Request): string | undefined {
   return request.headers.get('x-request-id') || undefined;
+}
+
+/** Strong comparison: a weak tag never matches, and without an ETag only `*` does. */
+function ifMatchFails(ifMatch: string | null, etag: string): boolean {
+  if (ifMatch === null || ifMatch.trim() === '*') return false;
+  // The ETag holds no comma, so splitting cannot cut it apart.
+  return !etag || !ifMatch.split(',').some((tag) => tag.trim() === etag);
 }
 
 function successResponse(data: unknown, requestId?: string): Response {
@@ -238,26 +246,40 @@ export function createFileRoutes(ctx: FileRouteContext) {
     },
 
     async proxyDownloadFile(request: Request, fileId: string, versionId?: string): Promise<Response> {
-        const requestId = getRequestId(request);
-        try {
-            const principal = await requireAuth(request);
-            await checkRateLimit(request, 'download', principal, rateLimits?.download);
+      const requestId = getRequestId(request);
+      try {
+        const principal = await requireAuth(request);
+        await checkRateLimit(request, 'download', principal, rateLimits?.download);
 
-            const result = await service.getDownloadStream(fileId, versionId, {
-                principalId: principal.principalId,
-                tenantId: principal.tenantId,
-                roles: principal.roles,
-                requestId
-            });
-
-            return new Response(result.stream, {
-                status: 200,
-                headers: buildDownloadHeaders(result),
-            });
-        } catch (err) {
-            if (err instanceof FileFnError) return errorResponse(err, requestId);
-            throw err;
+        const download = await service.prepareDownloadStream(fileId, versionId, {
+          principalId: principal.principalId,
+          tenantId: principal.tenantId,
+          roles: principal.roles,
+          requestId,
+        });
+        const { etag, size } = download;
+        if (ifMatchFails(request.headers.get('if-match'), etag)) {
+          return new Response(null, { status: 412, headers: etag ? { ETag: etag } : {} });
         }
+        const plan = resolveDownloadRange({
+          range: request.headers.get('range'),
+          ifRange: request.headers.get('if-range'),
+          etag,
+          size,
+        });
+        const headers = { ...buildDownloadHeaders(download), ...buildDownloadRangeHeaders(plan, size) };
+        if (etag) headers.ETag = etag;
+
+        if (plan.status === 416) return new Response(null, { status: plan.status, headers });
+        headers['X-FileFn-File-Id'] = download.fileId;
+        headers['X-FileFn-Version-Id'] = download.versionId;
+        const range = plan.status === 206 ? { start: plan.start, endInclusive: plan.endInclusive } : undefined;
+        const stream = await download.openStream(range);
+        return new Response(stream, { status: plan.status, headers });
+      } catch (err) {
+        if (err instanceof FileFnError) return errorResponse(err, requestId);
+        throw err;
+      }
     }
   };
 }

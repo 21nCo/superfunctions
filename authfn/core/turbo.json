@@ -11,10 +11,16 @@
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
         "$TURBO_ROOT$/authfn/native-handoff/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
+        "$TURBO_ROOT$/authfn/docs/content/docs/**",
         "$TURBO_ROOT$/authfn/docs/static/llms-full.txt",
+        "$TURBO_ROOT$/billfn/core/src/**",
+        "$TURBO_ROOT$/packages/envelope/src/**",
+        "$TURBO_ROOT$/packages/errors/src/**",
+        "$TURBO_ROOT$/packages/metrics/src/**",
         "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
@@ -27,10 +33,16 @@
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
         "$TURBO_ROOT$/authfn/native-handoff/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
+        "$TURBO_ROOT$/authfn/docs/content/docs/**",
         "$TURBO_ROOT$/authfn/docs/static/llms-full.txt",
+        "$TURBO_ROOT$/billfn/core/src/**",
+        "$TURBO_ROOT$/packages/envelope/src/**",
+        "$TURBO_ROOT$/packages/errors/src/**",
+        "$TURBO_ROOT$/packages/metrics/src/**",
         "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
@@ -43,10 +55,16 @@
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
         "$TURBO_ROOT$/authfn/native-handoff/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
+        "$TURBO_ROOT$/authfn/docs/content/docs/**",
         "$TURBO_ROOT$/authfn/docs/static/llms-full.txt",
+        "$TURBO_ROOT$/billfn/core/src/**",
+        "$TURBO_ROOT$/packages/envelope/src/**",
+        "$TURBO_ROOT$/packages/errors/src/**",
+        "$TURBO_ROOT$/packages/metrics/src/**",
         "$TURBO_ROOT$/packages/cli/src/**"
       ]
     },
@@ -59,10 +77,16 @@
         "$TURBO_ROOT$/authfn/email-otp/src/**",
         "$TURBO_ROOT$/authfn/multi-region/src/**",
         "$TURBO_ROOT$/authfn/native-handoff/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**",
         "$TURBO_ROOT$/authfn/password/src/**",
         "$TURBO_ROOT$/authfn/social-oauth/src/**",
         "$TURBO_ROOT$/authfn/two-factor/src/**",
+        "$TURBO_ROOT$/authfn/docs/content/docs/**",
         "$TURBO_ROOT$/authfn/docs/static/llms-full.txt",
+        "$TURBO_ROOT$/billfn/core/src/**",
+        "$TURBO_ROOT$/packages/envelope/src/**",
+        "$TURBO_ROOT$/packages/errors/src/**",
+        "$TURBO_ROOT$/packages/metrics/src/**",
         "$TURBO_ROOT$/packages/cli/src/**"
       ]
     }

@@ -277,7 +277,7 @@ function prismaPostgresModel(config: PrismaConfig | undefined, delegate: string 
   };
 }
 
-async function postgresTrackerDefinition(config: AdapterConfig) {
+async function postgresTrackerDefinition(config: AdapterConfig, required: boolean) {
   let schema: string | undefined;
   let table: string | undefined;
   let namespace = 'namespace';
@@ -292,7 +292,7 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
   } else if (config.type === 'drizzle' && config.drizzle?.schemaVersionsTable) {
     const { getTableConfig } = await import('drizzle-orm/pg-core');
     const definition = config.drizzle.schemaVersionsTable;
-    if (isDrizzleTableAlias(definition)) {
+    if (required && isDrizzleTableAlias(definition)) {
       throw new Error('Cannot verify PostgreSQL Drizzle schema version tracker: expected an unaliased table in adapter.drizzle.schemaVersionsTable.');
     }
     ({ schema, name: table } = getTableConfig(definition));
@@ -317,7 +317,7 @@ async function postgresTrackerDefinition(config: AdapterConfig) {
 export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required?: true, namespaces?: string[]): Promise<PostgresVersionTracker>;
 export function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required: false, namespaces?: string[]): Promise<PostgresVersionTracker | undefined>;
 export async function resolvePostgresVersionTracker(db: any, config: AdapterConfig, required = true, namespaces: string[] = []): Promise<PostgresVersionTracker | undefined> {
-  const { schema, table, namespace, version, timestamps, label } = await postgresTrackerDefinition(config);
+  const { schema, table, namespace, version, timestamps, label } = await postgresTrackerDefinition(config, required);
   const unresolved = `Cannot verify PostgreSQL schema version tracker ${label} for ${config.type}. Use a configured persistent tracker with a resolvable schema, namespace and version columns.`;
   if (!table) {
     if (!required) return undefined;
@@ -657,10 +657,10 @@ async function drizzlePostgresModel(
   }
   const candidates = Object.entries(registry).flatMap(([key, entry]) => {
     const table = is(entry, PgTable) ? getTableConfig(entry) : undefined;
-    if (!isNamespaced(key) && !(token && (key.endsWith(model) || key.endsWith(`${model}es`) || table?.name === name))) return [];
+    if (key !== model && !isNamespaced(key) && !(token && (key.endsWith(model) || key.endsWith(`${model}es`) || table?.name === name))) return [];
     return [table ? `${key} (${table.schema ?? 'search_path'}.${table.name})` : key];
   });
-  if (required || definition !== undefined || Object.hasOwn(registry, runtimeKey) || (!config.namespace && candidates.length)) {
+  if (required || definition !== undefined || Object.hasOwn(registry, runtimeKey) || candidates.length) {
     const keys = candidates.length ? candidates.join(', ') : '(none)';
     throw new Error(`Cannot verify PostgreSQL Drizzle mapping for ${namespace}.${model}: expected the runtime key ${runtimeKey}, candidate keys: ${keys}. Provide the mapping for the active adapter configuration and retry.`);
   }

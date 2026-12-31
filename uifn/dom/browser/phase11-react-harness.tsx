@@ -126,6 +126,54 @@ function setupCustomContextMenu(composition: 'render' | 'asChild'): void {
   );
 }
 
+// A menu taller than a short viewport, with an absolute flyout the application places itself.
+function setupLongContextMenu(composition: 'render' | 'asChild', style?: React.CSSProperties, triggerStyle?: React.CSSProperties, flyoutStyle?: React.CSSProperties, flyoutRows = 0): void {
+  warnings.length = 0;
+  const fixture = document.createElement('div');
+  fixture.id = 'phase11-react-root';
+  fixture.style.minHeight = '2000px';
+  document.body.append(fixture);
+  root = createRoot(fixture);
+  const ids = Array.from({ length: 14 }, (_, index) => `action-${index}`);
+  const destinations = Array.from({ length: flyoutRows }, (_, index) => `Destination ${index + 1}`);
+  const items = [
+    ...ids.map((id, index) => ({ id, disabled: index === 0 || index === 13 })),
+    ...destinations.map((id) => ({ id, parentId: 'action-12' })),
+    { id: 'archive', parentId: 'action-12' },
+  ];
+  const styled = (part: string) => ({ 'data-uifn-component': 'context-menu', 'data-uifn-part': part });
+  const flyout = (
+    <ContextMenu.SubmenuContent {...styled('submenuContent')} value="action-12" style={{ position: 'absolute', insetInlineStart: '100%', top: 0, ...flyoutStyle }}>
+      {destinations.map((id) => <ContextMenu.Item key={id} {...styled('item')} value={id}>{id}</ContextMenu.Item>)}
+      <ContextMenu.Item {...styled('item')} value="archive" onClick={() => { document.body.dataset.archived = 'true'; }}>Archive</ContextMenu.Item>
+    </ContextMenu.SubmenuContent>
+  );
+  root.render(
+    <ContextMenu defaultOpen items={items} style={{ position: 'fixed', left: 24, top: 24 }}>
+      <ContextMenu.Trigger>Project</ContextMenu.Trigger>
+      {composition === 'render' ? (
+        <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} render={({ props }) => (
+          <section {...props}>
+            {ids.map((id) => id === 'action-12'
+              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} style={triggerStyle}>{id}</ContextMenu.SubmenuTrigger>
+              : <ContextMenu.Item key={id} {...styled('item')} value={id}>{id}</ContextMenu.Item>)}
+            {flyout}
+          </section>
+        )} />
+      ) : (
+        <ContextMenu.Content {...styled('content')} aria-label="Project actions" style={style} asChild>
+          <ul>
+            {ids.map((id) => id === 'action-12'
+              ? <ContextMenu.SubmenuTrigger key={id} {...styled('submenuTrigger')} value={id} style={triggerStyle} asChild><li>{id}</li></ContextMenu.SubmenuTrigger>
+              : <ContextMenu.Item key={id} {...styled('item')} value={id} asChild><li>{id}</li></ContextMenu.Item>)}
+            <li role="none">{flyout}</li>
+          </ul>
+        </ContextMenu.Content>
+      )}
+    </ContextMenu>,
+  );
+}
+
 // Styled wrappers set these attributes; the popup portal moves the content to body, out of the
 // sized root and the compact ancestor.
 function setupSizedPopup(component: string): void {
@@ -189,6 +237,7 @@ declare global {
     __UIFN_PHASE11_REACT__: {
       setup(): DOMRect;
       setupCustomContextMenu(composition: 'render' | 'asChild'): void;
+      setupLongContextMenu: typeof setupLongContextMenu;
       setupSizedPopup(component: string): void;
       state(): Phase11State;
       finish(): Phase11State;
@@ -196,4 +245,4 @@ declare global {
   }
 }
 
-window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, setupSizedPopup, state, finish };
+window.__UIFN_PHASE11_REACT__ = { setup, setupCustomContextMenu, setupLongContextMenu, setupSizedPopup, state, finish };

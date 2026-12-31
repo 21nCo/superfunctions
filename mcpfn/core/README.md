@@ -486,6 +486,40 @@ const { registry } = fromOpenAPI<{ apiToken: string }>(document, {
   rebinding), instructions inside upstream responses, and a local user who
   can read the operator's environment are outside this executor's guarantees.
 
+## Calling tools in process
+
+The same registry can serve callers that are not MCP clients, such as a
+command-line tool or a test. `registry.callTool` validates the arguments, runs
+the handler and validates the output exactly as the server does. It does not
+fill in arguments from client profiles, which the server does before this step,
+so pass every required argument yourself. It needs the
+`extra` value the SDK normally builds for each request;
+`createLocalRequestExtra()` makes one:
+
+```ts
+import { createLocalRequestExtra } from "@mcpfn/core";
+
+const controller = new AbortController();
+const result = await registry.callTool(
+  "summarize",
+  {},
+  context,
+  createLocalRequestExtra({ signal: controller.signal }),
+);
+```
+
+- `signal`: the signal you pass, or one that never aborts. `callTool` hands it
+  to the handler, which must observe it to stop its work.
+- `sessionId`: the one you pass, or absent.
+- `requestId`: a new value for every call.
+- `sendNotification` and `sendRequest`: reject with an `McpFnError` whose code
+  is `MCPFN_NO_MCP_CONNECTION`, because there is no client to receive them.
+  This includes `server.listRootsForRequest`, `sampleForRequest` and
+  `elicitForRequest`. A tool that needs the client cannot run this way.
+- `authInfo`, `requestInfo` and `taskStore` are absent. Build the trusted
+  context yourself and pass it as the third argument; the server's `context`
+  option is not involved.
+
 ## Server context and errors
 
 Build trusted context once at the server boundary:

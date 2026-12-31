@@ -746,6 +746,57 @@ describe('services.files.importObject', () => {
     expect(await rows(database, 'fileVersions')).toHaveLength(1);
   });
 
+  it.each(['before the insert', 'after a duplicate insert'] as const)('charges only the winner when the other importer cannot read %s', async (failure) => {
+    const database = createUniqueDb();
+    const { storage } = createStorage({ [baseInput.storageKey]: baseInput.size });
+    const { quota, net } = createQuota();
+    const otherProcess = await loadIsolatedCreateFileFn();
+    const beforeWrite = deferred();
+    const winnerStored = deferred();
+    const readError = new Error('test pre-write read failed');
+    let versionReads = 0;
+    let failReadAfterInsert = false;
+    const losingDatabase: Adapter = {
+      ...database,
+      async findOne(params) {
+        if (params.model === 'fileVersions' && failReadAfterInsert) {
+          failReadAfterInsert = false;
+          throw readError;
+        }
+        if (failure === 'before the insert' && params.model === 'fileVersions' && ++versionReads === 3) {
+          beforeWrite.resolve();
+          await winnerStored.promise;
+          throw readError;
+        }
+        return database.findOne(params);
+      },
+      async create(params) {
+        if (failure === 'after a duplicate insert' && params.model === 'fileVersions') {
+          beforeWrite.resolve();
+          await winnerStored.promise;
+          failReadAfterInsert = true;
+        }
+        return database.create(params);
+      },
+    };
+    const winner = build({ database, storage, quota });
+    const loser = build({ database: losingDatabase, storage, quota, factory: otherProcess });
+
+    expect(net()).toBe(0);
+    const losingResult = loser.services.files.importObject(baseInput).catch((error: unknown) => error);
+    await beforeWrite.promise;
+    try {
+      await expect(winner.services.files.importObject(baseInput)).resolves.toMatchObject({ created: true });
+    } finally {
+      winnerStored.resolve();
+    }
+    const result = await losingResult;
+    expect(net()).toBe(baseInput.size);
+    if (failure === 'before the insert') expect(result).toBe(readError);
+    else expect(result).toMatchObject({ created: false });
+    expect(await rows(database, 'fileVersions')).toHaveLength(1);
+  });
+
   it('reports the insert error, not the quota error, when taking back a failed insert\'s usage fails', async () => {
     let failVersionInsert = true;
     const database = createUniqueDb(memoryAdapter(), {
@@ -904,12 +955,9 @@ describe('services.files.importObject', () => {
 
 describe('importObject and the keys of FileFn uploads', () => {
   const uploadKey = `tenant/owner/file_test/ver_${'0'.repeat(20)}-report.txt`;
-  const uploadInput = { ...baseInput, storageKey: uploadKey };
-  const importVersionId = deriveImportId('ver', storageRef('durable', uploadKey));
-  const importFileId = deriveImportId('file', storageRef('durable', uploadKey));
 
   /** The file row of an import that stopped before its version insert, written before upload keys were refused. */
-  async function interruptedImport(onUsage?: (database: Adapter) => Promise<unknown>, storageKey = uploadKey) {
+  async function interruptedImport(storageKey = uploadKey) {
     const database = memoryAdapter();
     await database.create({
       model: 'files',
@@ -931,20 +979,24 @@ describe('importObject and the keys of FileFn uploads', () => {
     });
     const { storage, calls } = createStorage({ [storageKey]: baseInput.size });
     const usage = createQuota();
-    const recordUsage = usage.quota.recordUsage.bind(usage.quota);
-    usage.quota.recordUsage = async (input) => {
-      await recordUsage(input);
-      if (input.bytes > 0) await onUsage?.(database);
-    };
     const fileFn = build({ database, storage, quota: usage.quota });
-    return { database, storage, calls, usage, importObject: fileFn.services.files.importObject };
+    /** The version row with which an earlier version finished the import. */
+    const finish = () => database.create({
+      model: 'fileVersions',
+      data: {
+        versionId: deriveImportId('ver', storageRef('durable', storageKey)),
+        fileId: deriveImportId('file', storageRef('durable', storageKey)),
+        storageKey,
+        storageTarget: 'durable',
+        mimeType: baseInput.mimeType,
+        size: baseInput.size,
+        checksumSha256Base64: null,
+        createdAt: '2020-01-01T00:00:00.000Z',
+      },
+      namespace: NAMESPACE,
+    });
+    return { database, calls, usage, finish, importObject: fileFn.services.files.importObject };
   }
-
-  const deleteFileRow = (database: Adapter) => database.delete({
-    model: 'files',
-    where: [{ field: 'fileId', operator: 'eq', value: importFileId }],
-    namespace: NAMESPACE,
-  });
 
   it.each([
     ['default key', uploadKey],
@@ -982,64 +1034,30 @@ describe('importObject and the keys of FileFn uploads', () => {
       .toMatchObject({ created: true, version: { storageKey } });
   });
 
-  it('lets only the same owner and tenant resume an earlier import', async () => {
-    const { database, calls, usage, importObject } = await interruptedImport();
-    for (const other of [{ principalId: 'someone-else' }, { tenantId: 'other-tenant' }, { tenantId: null }]) {
-      await expect(importObject({ ...uploadInput, ...other })).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
+  it.each([
+    ['upload key', uploadKey],
+    ['stitched key without a version ID', stitchKey('legacy/report.txt', '0'.repeat(12))],
+  ])('refuses to finish an earlier import for everyone, and still returns a finished one to its owner (%s)', async (_label, storageKey) => {
+    const { database, calls, usage, finish, importObject } = await interruptedImport(storageKey);
+    const input = { ...baseInput, storageKey };
+    const others = [{ principalId: 'someone-else' }, { tenantId: 'other-tenant' }, { tenantId: null }];
+    for (const caller of [{}, ...others]) {
+      await expect(importObject({ ...input, ...caller }))
+        .rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST', status: 400, details: { field: 'storageKey' } });
     }
     expect(calls).toEqual([]);
     expect(await rows(database, 'fileVersions')).toEqual([]);
 
-    const resumed = { file: { fileId: importFileId }, version: { versionId: importVersionId, storageKey: uploadKey } };
-    expect(await importObject(uploadInput)).toMatchObject({ ...resumed, created: true });
-    // Registered, it is returned like any other import.
-    expect(await importObject(uploadInput)).toMatchObject({ ...resumed, created: false });
-    expect(await rows(database, 'files')).toHaveLength(1);
-    expect(usage.net()).toBe(baseInput.size);
-  });
-
-  it('lets only the same owner resume an earlier import of a stitched key without a version ID', async () => {
-    const storageKey = stitchKey('legacy/report.txt', '0'.repeat(12));
-    const { database, importObject } = await interruptedImport(undefined, storageKey);
-    await expect(importObject({ ...baseInput, storageKey, principalId: 'someone-else' }))
-      .rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
-    expect(await rows(database, 'fileVersions')).toEqual([]);
-    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: true, version: { storageKey } });
-    expect(await importObject({ ...baseInput, storageKey })).toMatchObject({ created: false, version: { storageKey } });
-  });
-
-  it('refuses to resume an import whose file is deleted during the HEAD, and does not bring it back', async () => {
-    const { database, storage, usage, importObject } = await interruptedImport();
-    const stat = storage.statObject!.bind(storage);
-    storage.statObject = async (input) => {
-      await deleteFileRow(database);
-      return stat(input);
-    };
-    await expect(importObject(uploadInput)).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
-    expect(await rows(database, 'files')).toEqual([]);
-    expect(await rows(database, 'fileVersions')).toEqual([]);
-    expect(usage.recorded).toEqual([]);
-  });
-
-  it('refuses to resume an import whose file is deleted while usage is recorded, and takes the usage back', async () => {
-    const { database, usage, importObject } = await interruptedImport(deleteFileRow);
-    await expect(importObject(uploadInput)).rejects.toMatchObject({ code: 'FILEFN_INVALID_REQUEST' });
-    expect(await rows(database, 'files')).toEqual([]);
-    expect(await rows(database, 'fileVersions')).toEqual([]);
-    expect(usage.recorded.map((entry) => entry.bytes)).toEqual([12, -12]);
-  });
-
-  it('takes the usage back when the file cannot be read again after recording it, and a rerun charges it once', async () => {
-    let failRead = true;
-    const { database, usage, importObject } = await interruptedImport(async (db) => {
-      if (!failRead) return;
-      failRead = false;
-      vi.spyOn(db, 'findOne').mockRejectedValueOnce(new Error('test-read-failed'));
+    await finish();
+    expect(await importObject(input)).toMatchObject({
+      created: false,
+      file: { fileId: deriveImportId('file', storageRef('durable', storageKey)) },
+      version: { versionId: deriveImportId('ver', storageRef('durable', storageKey)), storageKey },
     });
-    await expect(importObject(uploadInput)).rejects.toThrow('test-read-failed');
-    expect(usage.net()).toBe(0);
-    expect(await rows(database, 'fileVersions')).toEqual([]);
-    expect(await importObject(uploadInput)).toMatchObject({ created: true, file: { fileId: importFileId } });
-    expect(usage.net()).toBe(baseInput.size);
+    for (const other of others) {
+      await expect(importObject({ ...input, ...other })).rejects.toMatchObject({ code: 'FILEFN_IMPORT_CONFLICT' });
+    }
+    expect(await rows(database, 'files')).toHaveLength(1);
+    expect(usage.recorded).toEqual([]);
   });
 });

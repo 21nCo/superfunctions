@@ -132,6 +132,11 @@ targets through v3, namespaces with a recorded version of v4 or later, and invoc
 other libraries continue through normal migration planning. With Drizzle, configure
 `adapter.drizzle.schemaVersionsTable` so the CLI can read the recorded version. MySQL support for the
 v4 token-table upgrade is tracked in [AUTH-67](https://linear.app/21n/issue/AUTH-67).
+On SQLite, create the version table configured by `adapter.drizzle.schemaVersionsTable` before running `generate-migration`.
+Keep the table in place while generation runs. If it disappears between version checks, generation can continue.
+If SQLite rejects the suggested `CREATE TABLE` because an index already uses that name, choose a different version
+table name. Use namespaces that differ by more than letter case when generating migrations together, since the
+command treats case-only variants as the same version row.
 
 #### 4. Apply Migrations
 

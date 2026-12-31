@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { loadConfig } from "../utils/config.js";
+import { loadSchemaConfig } from "../utils/config.js";
 import { loadConfigModule } from "../utils/load-config-module.js";
 import { parseLibraryInitializations } from "../utils/parse-library-init.js";
 import {
@@ -47,7 +47,7 @@ export async function generateSchemas(
   console.log("🔨 Generating ORM schema files...\n");
 
   // Load config
-  const config = await loadConfig(options.config);
+  const config = await loadSchemaConfig(options.config);
   if (!config) {
     console.log("❌ No config found. Create one with: superfunctions init");
     process.exitCode = 1;

@@ -36,6 +36,11 @@
     "mcpfn/*",
     "probefn",
     "probefn/bare",
+    "runfn/bare",
+    "runfn/core",
+    "runfn/e2b",
+    "runfn/instabox",
+    "runfn/ssh",
     "reviewfn/*",
     "mailfn/*",
     "mdfn/*",
@@ -45,6 +50,7 @@
     "filefn/processing/container",
     "clifn/*",
     "devfn/*",
+    "docs",
     "superconsole",
     "packages/*",
     "filefn/examples/full-demo/*",
@@ -55,6 +61,7 @@
     "memoryfn/docs",
     "memoryfn/bare",
     "secfn/core",
+    "secfn/keychain",
     "secfn/keys",
     "secfn/server",
     "secfn/runtime",
@@ -212,5 +219,5 @@
   "bugs": {
     "url": "https://github.com/21nCo/superfunctions/issues"
   },
-  "packageManager": "npm@10.2.0"
+  "packageManager": "npm@10.9.11"
 }

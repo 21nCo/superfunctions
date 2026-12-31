@@ -103,6 +103,16 @@ Schema version 3 adds the scan-run tenant index. PostgreSQL installations on
 version 2 should apply `migrations/0003_scan_run_tenant_index.sql` before recording
 version 3. Other adapters should apply the generated schema diff for the same index.
 
+A runtime request reads only the rows of its own tenant, and a request without a tenant
+only the rows stored without one, also when it names their namespace or environment by ID.
+A request with a token that belongs to a tenant must name that tenant, also when it uses IDs.
+A namespace without a tenant whose label has no letters (a-z), digits or underscores cannot be
+named by that label when a token is created; its ID works.
+If a request without a tenant no longer finds a secret or set after the update from 0.0.4,
+reveal it by its ID as an operator of all tenants and save it again without a tenant.
+A caller bound to a namespace reads that namespace's audit events by its ID, also after a
+rename; events stored without a namespace ID are listed for callers of the whole tenant only.
+
 A fixed host namespace also restricts admin collections and service-token revocation.
 Namespace creation/renaming and tenant-wide scan history require an operator context
 without a fixed namespace. Conflicting namespace queries are rejected.
@@ -229,6 +239,7 @@ The first refusal ends the evaluation:
 | `verify` | `invalid_key`, `disabled_key`, `expired_key`, `revoked_key` | What AuthFn found. No policy is read. |
 | `request_limit` | `rate_limited` | The key is good, but AuthFn's `apiKeyAdmission` step refused the request (`rate_limited`). No policy is read. |
 | `quota` | `quota_exceeded` | The same for a used-up quota. AuthFn's code is `usage_exceeded`; the category is LogFn's name for it. |
+| `quota` | `operation_repeated` | An earlier request with the same operation key still holds its units or was counted. No policy is read. |
 | `verify` | `verification_unavailable` | The verification failed, or returned something else than AuthFn does. |
 | `permission` | `permission_denied` | The key's scopes do not cover the permission. A missing, empty or malformed list covers nothing. |
 | `permission` | `permission_unavailable` | The scope check failed, as AuthFn's does for a permission that is not one `<owner>:<action>`. |

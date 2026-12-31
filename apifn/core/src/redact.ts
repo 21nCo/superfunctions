@@ -14,22 +14,19 @@
  */
 
 export const DEFAULT_BODY_LIMIT = 10 * 1024 * 1024;
-/** Shortest value the registry collects; shorter ones are redacted only by key. */
-const MIN_VALUE_LENGTH = 4;
-/** Longest value the registry collects (64 KiB). */
-const MAX_VALUE_LENGTH = 65_536;
 import { redactCookie } from "./redact-cookie.js";
-import { buildAutomaton, spansOf, type Automaton } from "./redact-automaton.js";
+import { KnownValues, MAX_VALUE_LENGTH, MIN_VALUE_LENGTH } from "./redact-values.js";
 import { urlTokens } from "./redact-scan.js";
-import { readHeaderMap } from "./header-map.js";
+import { captureXml, isXmlAddress, maskNested, maskNestedBody, maskNestedValue, maskRendered, redactJsonLeaf, signsIn, xmlEvidence } from "./redact-nested.js";
+import { listLength, readHeaderMap } from "./header-map.js";
 import { splitParams, urlText, schemeOf, BARE_SCHEME, SPECIAL_SCHEMES, isRelativeRef, derivePieces, dropScan, keyedCuts, shortPieces, safe, nestedKind, isRootedUrl, suffixOf,
-  isFormBody, schemeStart, respelledNumbers, finalUrl, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
+  isFormBody, schemeStart, respelledNumbers, finalUrl, isRecord, headerValue, setMember, memberName, slotBudget, walkJsonSlots, MAX_JSON_MEMBERS, readOr, numberForms, basicPasswords, baseOf, STAND_IN_HOST, STAND_IN_BASE as DUMMY_BASE } from "./redact-syntax.js";
 export { finalUrl, headerValue } from "./redact-syntax.js";
-import { MARKERS, WITHHELD, View, applyEdits, applySpans, blankMarkers, firstTagStart, keywordSpans, mergeSpans, outsideTagLabels, partitionSpans, partsOf, tagLabelNames, withoutMarkers, type ElementRange, type UrlRange } from "./redact-text.js";
+import { MARKERS, WITHHELD, View, applyEdits, applySpans, blankMarkers, firstTagStart, keywordSpans, mergeSpans, partitionSpans, partsOf, tagLabelNames, type ElementRange, type UrlRange } from "./redact-text.js";
 import {
   REDACTED,
   isCodeGrant, capturePolicy, collectableBy, isLeafShaped, URL_HEADERS, isBaseBodyKey, collectable, collectableParam, formDecode,
-  isOpaqueValue, isCredentialCookie, isParamName, isStrongName, percentDecode } from "./redact-keys.js";
+  isOpaqueValue, isCredentialCookie, isParamName, isProseAuthWord, isStrongName, percentDecode } from "./redact-keys.js";
 
 /** @internal Shared with report-redaction.ts. */
 export { safe };
@@ -80,6 +77,7 @@ export interface Context {
   registry: CredentialRegistry;
   capture?: Capture; /** The text pass's own edits over exactly this text, in its coordinates (redactBodyIn's both readings). */ edits?: { text: string; out: Array<[number, number, string]> };
   captureEmittedTextOnly?: true;
+  memberCapture?: Capture;
 }
 
 /** @internal Shared with report-redaction.ts. */
@@ -105,66 +103,12 @@ export interface CredentialRegistry {
   has(value: unknown): boolean;
 }
 
-/** A plain word after an auth label (credentials., invalid_token) is prose, judged as written: a digit, padding or mixed case can make it generated. */
-function isProseAuthWord(token: string): boolean {
-  // Numeric, hyphenated tokens and ones with two or more inner dots are also used as Bearer credentials.
-  return !/\w\.\w+\.\w/.test(token) && (/^[a-z_.=-]*$/i.test(token) || /^[a-z\d_.=]*$/i.test(token)) && !isOpaqueValue(token);
-}
+export class Registry extends KnownValues implements CredentialRegistry {
+  private readonly names: ReadonlySet<string>;
 
-class Registry implements CredentialRegistry {
-  private readonly values = new Map<string, boolean>();
-  private readonly incidentalLabels = new Set<string>();
-  private independentMatches?: Automaton;
-  /** The longest registered spelling (an encoded form may be up to 9 times its value's length). */
-  private longest = 0;
-  /**
-   * The values in log-structured automata: a value added since the last scan waits in pending, and a scan merges it
-   * with each newer level at most twice its merged size, so every level is more than twice the next newer one: a scan
-   * runs O(log n) automata and each value is rebuilt O(log n) times, whatever the batch sizes and interleaving.
-   */
-  private levels: Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> = [];
-  private pending = new Map<string, boolean>();
-  private readonly names: Set<string>;
-
-  constructor(redactHeaders: readonly string[] = [], private readonly short = false) {
-    this.names = new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
-  }
-
-  /** @internal A joined run's redactHeaders: added to the names, and every name classified before is classified again. */
-  addNames = (headers: readonly string[]): void => void (headers.forEach((name) => this.names.add(name.trim().toLowerCase())), this.cookieNames.clear(), this.policies.clear());
-
-  has(value: unknown): boolean {
-    return (typeof value === "string" || typeof value === "number" || typeof value === "bigint") && this.values.has(String(value));
-  }
-
-  /** Records the value as written and its JSON-escaped, percent-encoded and form-encoded (+ for space) spellings. */
-  add(value: unknown, floor = MIN_VALUE_LENGTH, incidentalLabel = false): void {
-    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint") return;
-    const text = String(value);
-    // A marker's own words (deep, values), and text that only resembles a marker, are values like any other:
-    // scrub() never matches inside an exact marker span.
-    if (text.length < floor || text.length > MAX_VALUE_LENGTH) return;
-    this.spaced ||= text.includes(" ");
-    // A bare scheme (https:) is URL syntax: scrubbing it would remove every URL's scheme, so it is never a value.
-    if (BARE_SCHEME.test(text)) return;
-    const encoded = safe(() => encodeURIComponent(text), text);
-    // A host-like value outside ASCII is also spelled as the parser serializes it in a host (Punycode, xn--).
-    const host = /[^\x00-\x7f]/.test(text) && !/[\s/\\?#@:%[\]]/.test(text) ? safe(() => new URL(`https://${text}/`).hostname, "") : "";
-    for (const form of [text, JSON.stringify(text).slice(1, -1), encoded, encoded.replace(/%20/g, "+"), ...(host.includes("xn--") ? [host] : [])]) {
-      if (!incidentalLabel) {
-        if (this.incidentalLabels.delete(form)) this.independentMatches = undefined;
-      }
-      else if (!this.values.has(form)) this.incidentalLabels.add(form);
-      const bounded = form.length < 8 || /^\d+$/.test(form) || typeof value !== "string";
-      // A spelling first seen bounded (a number) and later as text that needs every match is upgraded; the pending
-      // level matches it unbounded, and the union over levels makes the older bounded entry moot.
-      if (!this.values.has(form) || (this.values.get(form) && !bounded)) {
-        if (!this.incidentalLabels.has(form)) this.independentMatches = undefined;
-        this.values.set(form, bounded);
-        this.pending.set(form, bounded);
-        this.longest = Math.max(this.longest, form.length);
-      }
-    }
+  constructor(redactHeaders: readonly string[] | ReadonlySet<string> = [], private readonly short = false) {
+    super();
+    this.names = "has" in redactHeaders ? redactHeaders : new Set(redactHeaders.map((name) => name.trim().toLowerCase()));
   }
 
   /** Variables and environments: credential-named values, never a code (one is only an OAuth code in an exchange). */
@@ -181,7 +125,6 @@ class Registry implements CredentialRegistry {
   private incompleteSeen = false;
 
   get incomplete(): boolean { return this.incompleteSeen; }
-  get empty(): boolean { return this.values.size === 0; }
 
   private retainExact(value: string): void {
     if (value === "" || MARKERS.includes(value)) return;
@@ -328,19 +271,41 @@ class Registry implements CredentialRegistry {
 
   collectResponse(response: { url?: unknown; headers?: unknown; body?: unknown; redirects?: unknown }): void {
     this.guarded(() => {
+      const lost = (): void => void (this.incompleteSeen = true);
       const headers = this.headersOf(response.headers);
-      if (response.redirects !== undefined && response.redirects !== null && !Array.isArray(response.redirects)) this.incompleteSeen = true;
-      const redirects = Array.isArray(response.redirects) ? (response.redirects as Array<Record<string, unknown>>) : [];
-      for (const record of redirects) {
-        const url = this.textOf(record?.url);
-        const location = this.textOf(record?.location);
+      const redirects = readOr(() => {
+        if (response.redirects !== undefined && response.redirects !== null && !Array.isArray(response.redirects)) lost();
+        return Array.isArray(response.redirects) ? (response.redirects as unknown[]) : [];
+      }, lost) ?? [];
+      let whole = true;
+      const cut = (): void => void ((whole = false), lost());
+      const collectHop = (entry: unknown): void => {
+        if (!readOr(() => isRecord(entry), lost)) lost();
+        const record = entry as Record<string, unknown> | undefined;
+        const url = this.textOf(readOr(() => record?.url, cut));
+        const location = this.textOf(readOr(() => record?.location, cut));
         if (url !== undefined) this.collectUrl(url);
         if (location !== undefined) (url === undefined ? refIn : urlIn)(location, this.collecting(), url); // no hop URL: an unknown base, both scheme readings
+      };
+      // finalUrl reads the list and its hops again, unless a read throws here: then the rest is collected by index, up to the list limit, and the base is unknown.
+      let done = 0;
+      try {
+        for (const entry of redirects) {
+          collectHop(entry);
+          if (!whole) break;
+          done += 1;
+        }
+      } catch {
+        cut();
+      }
+      if (!whole) {
+        const { count } = listLength({ length: readOr(() => redirects.length, lost) });
+        for (let i = done + 1; i < count; i += 1) collectHop(readOr(() => redirects[i], lost));
       }
       // A response's own URL (a hop a custom client reports through onReceived) holds values of its own, not only a base.
       const url = this.textOf(response.url);
       if (url !== undefined) this.collectUrl(url);
-      redactHeaderMap(headers, this.collecting(), finalUrl(url, redirects), this);
+      redactHeaderMap(headers, this.collecting(), whole ? readOr(() => finalUrl(url, redirects), lost) : undefined, this);
       this.collectAnyBody(response.body, headerValue(headers, "content-type"), false);
     });
   }
@@ -381,93 +346,6 @@ class Registry implements CredentialRegistry {
     if (typeof body === "string" && parsed) for (const [written, decoded] of respelledNumbers(body)) if (this.values.has(decoded)) this.add(written);
   }
 
-  scrub(text: string): string {
-    return applySpans(text, this.spans(text));
-  }
-
-  /** The automata over every registered value, with pending values built into a level first. */
-  private automata(): Array<{ values: Map<string, boolean>; automaton: Automaton; lower?: Automaton }> {
-    if (this.pending.size > 0) {
-      let values = this.pending;
-      this.pending = new Map();
-      while (this.levels.length > 0 && this.levels[this.levels.length - 1].values.size <= 2 * values.size) {
-        values = new Map([...this.levels.pop()!.values, ...values]);
-      }
-      this.levels.push({ values, automaton: buildAutomaton(values) });
-    }
-    return this.levels;
-  }
-
-  /** The length of the longest end of text that begins a known value (what a cut through that value left behind). */
-  danglingPrefix(text: string): number {
-    let longest = 0;
-    for (const { automaton } of this.automata()) {
-      let state = 0;
-      // A dangling end is shorter than the longest spelling, so the scan starts that far back and covers every form.
-      for (let i = Math.max(0, text.length - this.longest); i < text.length; i += 1) {
-        const code = text.charCodeAt(i);
-        let next = automaton.edges.get(state * 65_536 + code);
-        while (next === undefined && state !== 0) {
-          state = automaton.fail[state];
-          next = automaton.edges.get(state * 65_536 + code);
-        }
-        state = next ?? 0;
-      }
-      longest = Math.max(longest, automaton.depth[state]);
-    }
-    return longest;
-  }
-
-  /** Whether a host holds a known value, compared without case (a host is case-insensitive and the parser lowercases it). */
-  inHost(host: string): boolean {
-    if (this.values.size === 0 || host.length === 0) return false;
-    const lower = host.toLowerCase();
-    return this.automata().some((level) => {
-      // Spellings that fold together (1E-10 as text, 1e-10 as a number) stay unbounded if any of them is.
-      level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(value.toLowerCase(), (folded.get(value.toLowerCase()) ?? true) && bounded), new Map<string, boolean>()));
-      return spansOf(lower, level.lower).length > 0;
-    });
-  }
-
-  /**
-   * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
-   * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
-   */
-  spans(text: string, automaton?: Automaton): Array<[number, number]> {
-    if (this.values.size === 0 || text.length === 0) return [];
-    const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
-    const found = matches(text);
-    for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
-      const view = View.of(text).decode(form);
-      if (view.text !== text) for (const [start, end] of matches(view.text)) found.push(view.span(start, end));
-    }
-    return withoutMarkers(text, mergeSpans(found));
-  }
-
-  derivedSpans(text: string): UrlRange[] {
-    const spans = this.spans(text);
-    if (!spans.length || !this.incidentalLabels.size || !text.includes("<")) return spans;
-    // Only incidental captures give way to markup. Restore independent matches even when they overlap a label.
-    this.independentMatches ??= buildAutomaton(new Map([...this.values].filter(([value]) => !this.incidentalLabels.has(value))));
-    return mergeSpans([...outsideTagLabels(text, spans), ...this.spans(text, this.independentMatches)]);
-  }
-
-  /** Whether a known value holds a space (its form-encoded echo spells it +). */
-  private spaced = false;
-
-  private matches(text: string): Array<[number, number]> {
-    const levels = this.automata();
-    if (levels.length === 1) return spansOf(text, levels[0].automaton);
-    const all = levels.flatMap(({ automaton }) => spansOf(text, automaton)).sort((a, b) => a[0] - b[0]);
-    const merged: Array<[number, number]> = [];
-    // Adjacent ranges merge, as one automaton's do.
-    for (const [start, end] of all) {
-      const last = merged[merged.length - 1];
-      if (last && last[1] >= start) last[1] = Math.max(last[1], end);
-      else merged.push([start, end]);
-    }
-    return merged;
-  }
 }
 
 /** The empty registry the collecting passes run with, so they see every value as written. */
@@ -927,6 +805,7 @@ function serialize(ref: string, l: Ledger, base: string | undefined): string {
   return l.ctx.registry.scrub(out);
 }
 
+// urlIn, redactHeaderMap, walkJson, redactBodyIn and redactTextIn return text without the redact-nested.ts step: a caller has to use the public redact* functions to get it.
 /** @internal Shared with report-redaction.ts. Userinfo, credential parameters and known values (as written or decoded) in any component. */
 export function urlIn(ref: string, ctx: Context, base: string | undefined): string {
   // A marker this module emits passes through every later pass unchanged.
@@ -964,7 +843,9 @@ function refIn(ref: string, ctx: Context, short: string | undefined): string {
  * returned as written; otherwise the serialized absolute URL is returned.
  */
 export function redactUrl(ref: string, options: RedactionOptions & { base?: string } = {}): string {
-  return urlIn(ref, contextOf(options), options.base);
+  const [ctx, base] = [contextOf(options), options.base];
+  const out = urlIn(ref, ctx, base);
+  return maskNested(out, out === ref ? 0 : signsIn(safe(() => new URL(ref, base).href, ref), "url"), "url");
 }
 
 /**
@@ -972,14 +853,14 @@ export function redactUrl(ref: string, options: RedactionOptions & { base?: stri
  * redaction (Set-Cookie with a line break, as the fetch client joins it, others with a comma). Names are own data
  * properties, so __proto__ or toString stays a header.
  */
-export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined, joinedRegistry = ctx.registry): Record<string, string> {
+export function redactHeaderMap(headers: unknown, ctx: Context, base: string | undefined, joinedRegistry = ctx.registry, map = readHeaderMap(headers)): Record<string, string> {
   const result: Record<string, string> = {};
   const fields = new Map<string, string[]>();
   const parsed = baseOf(base);
   // Every cookie value redactCookie replaces, under its cookie's name (Set-Cookie attributes under their field's cookie).
   // A Set-Cookie field redacted whole is not a cookie: its masked text is registered with no gate (derived pieces only).
   const cookieCapture = ctx.capture && ((cookie: string, value: string, whole?: boolean): void => (whole ? ctx.capture!.found(undefined, [value]) : ctx.capture!.found(cookie, [value], "cookie")));
-  for (const [name, value] of ((read) => (read.complete || ctx.capture?.unparsed(), read.headers))(readHeaderMap(headers))) {
+  for (const [name, value] of ((read) => (read.complete || ctx.capture?.unparsed(), read.headers))(map)) {
     const lower = name.toLowerCase();
     const redacted = safe(() => {
       if (lower === "cookie" || lower === "set-cookie") return ctx.registry.scrub(redactCookie(value, lower === "set-cookie", cookieCapture));
@@ -1000,7 +881,25 @@ export function redactHeaderMap(headers: unknown, ctx: Context, base: string | u
 }
 
 export function redactHeaders(headers: Record<string, string>, options: RedactionOptions & { base?: string } = {}): Record<string, string> {
-  return redactHeaderMap(headers, contextOf(options), options.base);
+  const [ctx, base, map, inputs] = [contextOf(options), options.base, readHeaderMap(headers), new Map<string, string[]>()];
+  const renamed = new Set<string>();
+  const reading = (name: string) => (URL_HEADERS.has(name.toLowerCase()) ? "url" : "text");
+  for (const [name, value] of map.headers) {
+    const key = ctx.registry.scrub(name);
+    if (key !== name) renamed.add(key);
+    const previous = inputs.get(key);
+    if (previous) previous.push(value);
+    else inputs.set(key, [value]);
+  }
+  const out = redactHeaderMap(headers, ctx, base, ctx.registry, map);
+  // Keep masking inner addresses to their end when the engine changes the header name.
+  for (const [name, value] of Object.entries(out)) {
+    const texts = inputs.get(name) ?? [];
+    const signs = renamed.has(name) || !texts.length ? Infinity : texts.reduce((n, text) => n + signsIn(text, reading(name)), 0);
+    if (renamed.has(name) && ctx.names.has(name.toLowerCase())) setMember(out, name, mask(ctx, undefined, [value]));
+    else setMember(out, name, maskRendered(value, signs, ctx.names, reading(name), xmlEvidence(texts, ctx.names)));
+  }
+  return out;
 }
 
 /**
@@ -1010,10 +909,10 @@ export function redactHeaders(headers: Record<string, string>, options: Redactio
  * walked (into a discarded copy, past the depth cap too) so each leaf in it is reported under that name.
  */
 /** @internal Shared with report-redaction.ts. */
-export function walkJson(root: unknown, ctx: Context): unknown {
+export function walkJson(root: unknown, ctx: Context, redactLeaf = redactTextIn): unknown {
   const budget = slotBudget(MAX_JSON_MEMBERS, () => ctx.capture?.unparsed(), ctx.capture !== undefined);
   const unreadable = new Set<object>();
-  const value = walkJsonSlots(root, ctx, budget, mask, redactTextIn, { unreadable });
+  const value = walkJsonSlots(root, ctx, budget, mask, redactLeaf, { unreadable });
   if (!unreadable.size || value === null || typeof value !== "object") return value;
 
   // Recover credential echoes from withheld subtrees without running their getters a second time.
@@ -1031,19 +930,24 @@ export function walkJson(root: unknown, ctx: Context): unknown {
 }
 
 export function redactJsonValue(value: unknown, options: RedactionOptions = {}): unknown {
-  return walkJson(value, contextOf(options));
+  const texts: string[] = [];
+  const ctx = contextOf(options);
+  const members = new Registry(ctx.names);
+  const out = walkJson(value, { ...ctx, memberCapture: members.collecting().capture }, (text, own) => (texts.push(text), redactJsonLeaf(text, own)));
+  return maskNestedValue(out, texts, ctx.names, [ctx.registry, members]);
 }
 
 /** A text-pass edit over a form body as the input it masks, field by field (split at &, its replacement too): a field written back unchanged but for letter case and percent-encoding, or as a URL with the same href (serialization: a host's case, a default port, an escaped query character), stays (so a URL edit never takes a safe field with it), a changed one is masked after a "name=" written the same, else whole; a different split is masked whole. Nothing is copied from the replacement. */ const fieldSpans = (body: string, [start, end, text]: [number, number, string]): Array<[number, number]> => { const [input, output, spans] = [body.slice(start, end).split("&"), text.split("&"), [] as Array<[number, number]>]; if (input.length !== output.length) return [[start, end]]; for (let k = 0, at = start, name = 0; k < input.length; at += input[k].length + 1, k += 1) if (((norm: (t: string) => string) => norm(input[k]) !== norm(output[k]))((t) => safe(() => decodeURIComponent(t), t).toLowerCase()) && ((href) => href === undefined || href !== safe(() => new URL(output[k]).href, undefined))(safe(() => new URL(input[k]).href, undefined))) spans.push([(name = input[k].indexOf("=") + 1) > 0 && output[k].startsWith(input[k].slice(0, name)) ? at + name : at, at + input[k].length]); return spans; };
 
 /** @internal Shared with report-redaction.ts. */
-export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined): string {
+export function redactBodyIn(body: string, ctx: Context, contentType: string | undefined, redactLeaf = redactTextIn, wholeKey = (_key: string): boolean => false, known?: CredentialRegistry[]): string {
   const parsed = safe(() => ({ value: JSON.parse(body) as unknown }), undefined);
   if (parsed) {
     // Members the parser drops are on the wire: each is walked as a kept one, and what that masks ({"name":"access_token","value":V,"name":"x"})
     // is masked as a JSON value wherever the output holds it, its keys renamed as walkJson's (memberName); a value the registry cannot hold (abc, https:), a URL that does not parse, or a scan past its bound, withholds the body. The second reading finds that URL.
     const [scan, local] = [dropScan(body, ctx.names), new Registry()];
     const derived = new Registry([...ctx.names]);
+    known?.push(local, derived);
     let refused = scan.incomplete;
     const capture = derived.collecting().capture;
     const dropped: Capture = { ...capture, found: (key, values, kind) => {
@@ -1054,10 +958,10 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       capture.found(key, values, kind);
     }, unparsed: () => { refused = true; } };
     for (const member of scan.dropped) for (const captureEmittedTextOnly of [true, undefined] as const) walkJson(member, { ...ctx, capture: dropped, captureEmittedTextOnly });
-    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
+    const [used, named] = [{ names: new Set<string>(), n: 1 }, (value: object, keys = new Set(Object.keys(value))): object => ((used.names = new Set()), Object.fromEntries([...keys].map((key) => [memberName(key, (text) => wholeKey(text) ? mask(ctx, undefined, [text]) : ctx.registry.scrub(derived.scrub(local.scrub(text))), keys, used), (value as Record<string, unknown>)[key]])))];
     const scrubbed = (_key: string, value: unknown): unknown =>
-      typeof value === "string" ? scrubDerived(local.scrub(value), derived) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
-    let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true });
+      typeof value === "string" ? scrubDerived(local.scrub(value), derived, ctx.names) : local.has(value) || derived.has(value) ? mask(ctx, undefined, [value]) : value && typeof value === "object" && !Array.isArray(value) ? named(value) : value;
+    let value = refused ? undefined : walkJson(parsed.value, ctx.capture ? ctx : { ...ctx, capture, captureEmittedTextOnly: true }, redactLeaf);
     if (value !== undefined) {
       // Compare numbers on the wire after capture. Parsing can round an integer or discard trailing decimal zeros.
       for (const [key, written] of scan.numbers) capture.found(key, [JSON.parse(written) as unknown, written], "member");
@@ -1065,7 +969,7 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       const numbers = body.replace(/"(?:[^"\\]|\\.)*"?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) =>
         !token.startsWith('"') && numberForms(token).some((form) => ctx.registry.has(form) || local.has(form) || derived.has(form))
           ? JSON.stringify(mask(ctx, undefined, [token])) : token);
-      if (numbers !== body) value = walkJson(JSON.parse(numbers), ctx);
+      if (numbers !== body) value = walkJson(JSON.parse(numbers), ctx, redactLeaf);
     }
     const out = JSON.stringify(value, value !== undefined && (!ctx.capture || scan.dropped.length > 0) ? scrubbed : undefined, 2);
     return out ?? mask(ctx, undefined, [body]);
@@ -1098,17 +1002,24 @@ export function redactBodyIn(body: string, ctx: Context, contentType: string | u
       unparsed: () => { refused = true; ctx.capture?.unparsed(); },
     } });
     spans = [...own.out.flatMap((edit) => fieldSpans(body, edit)),
-      ...whole.spans(body), ...local.derivedSpans(body), ...knownSpans(ctx.registry, body)];
+      ...whole.spans(body), ...local.derivedSpans(body, ctx.names), ...knownSpans(ctx.registry, body)];
   }
   const out = form ? emit(body, readTop(body, { ...ctx, capture: forward }, (view, l) => redactParams(view, l)),
     mergeSpans(spans).map(([start, end]): Edit => [start, end, quiet(ctx), true])) : undefined;
-  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole), local);
+  if (out !== undefined && !refused && !local.incomplete) return scrubDerived(scrubDerived(ctx.registry.scrub(out), whole, ctx.names), local, ctx.names);
   ctx.capture?.unparsed();
   return mask(ctx, undefined, [body]);
 }
 
 export function redactBody(body: string | undefined, options: RedactionOptions & { contentType?: string } = {}): string | undefined {
-  return body === undefined ? undefined : redactBodyIn(body, contextOf(options), options.contentType);
+  if (body === undefined) return undefined;
+  const [ctx, contentType] = [contextOf(options), options.contentType];
+  const texts: string[] = [];
+  let xml: ReturnType<typeof xmlEvidence> | null = null;
+  const known = [ctx.registry];
+  const out = redactBodyIn(body, ctx, contentType, (text, own) => (texts.push(text), redactJsonLeaf(text, own)),
+    (key) => /[@%]/.test(key) && isXmlAddress(key, (xml === null ? (xml = xmlEvidence(texts, ctx.names)) : xml)?.registry), known);
+  return maskNestedBody(body, out, isFormBody(body, contentType) === true, ctx.names, known);
 }
 
 // ---------------------------------------------------------------------------
@@ -1116,7 +1027,8 @@ export function redactBody(body: string | undefined, options: RedactionOptions &
 // ---------------------------------------------------------------------------
 
 export function redactText(text: string, options: RedactionOptions = {}): string {
-  return redactTextLocally(text, contextOf(options));
+  const ctx = contextOf(options);
+  return maskRendered(redactTextLocally(text, ctx), signsIn(text), ctx.names, "text", xmlEvidence([text], ctx.names));
 }
 
 /** Keep derived echoes local to this text, including ones preceding the span that supplied them. */
@@ -1124,12 +1036,12 @@ function redactTextLocally(text: string, ctx: Context): string {
   if (ctx.capture) return redactTextIn(text, ctx);
   const local = new Registry([...ctx.names]);
   const out = redactTextIn(text, { ...ctx, capture: local.collecting().capture, captureEmittedTextOnly: true });
-  return local.incomplete ? WITHHELD : scrubDerived(out, local);
+  return local.incomplete ? WITHHELD : scrubDerived(out, local, ctx.names);
 }
 
-function scrubDerived(text: string, registry: Registry): string {
+function scrubDerived(text: string, registry: Registry, names: ReadonlySet<string>): string {
   if (registry.has(text)) return registry.scrub(text);
-  return applySpans(text, registry.derivedSpans(text));
+  return applySpans(text, registry.derivedSpans(text, names));
 }
 
 /**
@@ -1146,7 +1058,10 @@ function scrubDerived(text: string, registry: Registry): string {
 export function redactTextIn(text: string, ctx: Context, depth = 0): string {
   if (text.length === 0) return text;
   // Every value the base rule masks is captured as the input has it, whichever pass masks it (token=[REDACTED]V too).
-  if (ctx.capture) baseKeywordRule(text, ctx);
+  if (ctx.capture) {
+    if (depth === 0 && !ctx.captureEmittedTextOnly) captureXml(text, ctx.names, ctx.capture);
+    baseKeywordRule(text, ctx);
+  }
   const own = ctx.registry instanceof Registry ? ctx.registry : undefined;
   const masked = (value: string, ranges: Array<[number, number]>): string =>
     applyEdits(value, mergeSpans(ranges).map(([start, end]) => [start, end, mask(ctx, undefined, () => [value.slice(start, end)], "text")]));

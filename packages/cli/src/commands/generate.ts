@@ -52,7 +52,7 @@ import { getSuperfunctionsRegistry, discoverSuperfunctionsPackages } from '../ut
 import { autoDiscoverLibraryFiles, toRelativePaths } from '../utils/auto-discover.js';
 import { preflightAuthFnV4MySqlUpgrade } from '../utils/authfn-v4-mysql-refusal.js';
 import { resolveSQLiteAuthFnTarget, type SQLiteAuthFnTarget } from '../utils/authfn-v4-sqlite-target.js';
-import { assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
+import { assertSQLiteFreshAuthFnClaims, assertSQLiteVerifiedSiblings, planSQLiteAuthFnUpgrade } from '../utils/authfn-v4-sqlite-marker.js';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers, OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL,
   type PlacementIndexId, type PostgresMarkerCatalog, type PostgresPlanClaim,
@@ -697,7 +697,12 @@ export async function generateMigrations(
 
       // Get current version from database
       const currentVersion = preflightVersions.get(lib)
-        ?? await connection.adapter.getSchemaVersion(lib.namespace); // NOSONAR S9382: Read versions in planning order on the shared connection.
+        ?? await connection.adapter.getSchemaVersion(lib.namespace).catch(async (error: unknown) => {
+          if (connection.dialect !== 'sqlite' || config.adapter.type !== 'drizzle' || !config.adapter.drizzle?.schemaVersionsTable ||
+              !(error instanceof Error)) throw error;
+          // A library selected on its own still uses the same configured version table.
+          return (await resolveSQLiteAuthFnTarget(db, config.adapter, { ...lib, tables: [] }, error)).version;
+        }); // NOSONAR S9382: Read versions in planning order on the shared connection.
       console.log(`   Current version: ${currentVersion === 0 ? 'not installed' : `v${currentVersion}`}`);
       console.log(`   Target version: v${lib.version}`);
 
@@ -755,6 +760,10 @@ export async function generateMigrations(
     }
 
     assertSQLiteVerifiedSiblings(pendingMigrations);
+    if (connection.dialect === 'sqlite') {
+      const freshAuth = new Set(pendingMigrations.filter(({ library, plan }) => isAuthFn(library) && plan.fromVersion === 0).map(({ plan }) => plan));
+      await assertSQLiteFreshAuthFnClaims(db, pendingMigrations, freshAuth, adapterType === 'drizzle' && !config.adapter.drizzle?.schemaVersionsTable);
+    }
 
     if (tracker) assertPostgresSingleLineIdentifiers(postgresSchema ?? tracker.schema, pendingMigrations);
     const isBatchRetry = batch !== undefined;

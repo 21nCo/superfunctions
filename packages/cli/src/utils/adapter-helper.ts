@@ -42,7 +42,7 @@ export function prismaDelegateModel(client: any, delegate: string | undefined) {
 
 export function drizzleTableIdentifiers(definition: any): {
   table: unknown;
-  columns?: Record<string, { name: string; keyAsName?: boolean }>;
+  columns?: Record<string, { name: string; keyAsName?: boolean; dataType: string }>;
 } {
   return { table: definition?.[Symbol.for('drizzle:Name')], columns: definition?.[Symbol.for('drizzle:Columns')] };
 }

@@ -87,6 +87,8 @@ export interface UIFnPartEvent<TCurrentTarget = unknown> {
   /** AltGr is held. Some browsers report it as Control and Alt as well, for a real Control and Alt press too. */
   readonly altGraph?: boolean;
   readonly relatedTarget?: unknown;
+  /** The adapter can identify this blur as an explicit focus departure. */
+  readonly focusDeparture?: boolean;
   readonly currentTarget?: TCurrentTarget | null;
   readonly isComposing?: boolean;
   /** The legacy key code; 229 marks a key the IME is handling. */
@@ -171,6 +173,22 @@ export interface UIFnMergePartPropsOptions {
   readonly required?: UIFnRequiredPartProps;
   readonly invariants?: UIFnPartInvariants;
   readonly nonCancelableHandlers?: readonly string[];
+}
+
+/**
+ * The catalog's kebab-case name of a primitive or part: `QRCode` is `qr-code`,
+ * `hiddenInput` is `hidden-input`.
+ */
+export function toUIFnStylingName(name: string): string {
+  return name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$2-').toLowerCase();
+}
+
+/**
+ * The data attributes every rendered part carries so an app can style it from
+ * any CSS approach: `data-scope` names the primitive and `data-part` the part.
+ */
+export function createUIFnStylingHooks(primitive: string, part: string): { readonly scope: string; readonly part: string } {
+  return { scope: toUIFnStylingName(primitive), part: toUIFnStylingName(part) };
 }
 
 const OVERRIDE_WARNING = 'UIFN_PART_INVARIANT_OVERRIDDEN';
@@ -332,6 +350,7 @@ export function mergePartProps<
 ): TProps {
   const warnings = [...(generated.warnings ?? []), ...(userProps.warnings ?? [])];
   const invariants = invariantKeys(options);
+  const hooks = options.component && options.part ? createUIFnStylingHooks(options.component, options.part) : undefined;
   const merged = {
     ...generated,
     ...userProps,
@@ -339,7 +358,7 @@ export function mergePartProps<
     id: protectScalar(generated.id, userProps.id, invariants.id, warnings),
     tabIndex: protectScalar(generated.tabIndex, userProps.tabIndex, invariants.tabIndex, warnings),
     aria: mergeAttributeGroup(generated.aria, userProps.aria, invariants.aria ?? [], warnings),
-    data: mergeAttributeGroup(generated.data, userProps.data, invariants.data ?? [], warnings),
+    data: mergeAttributeGroup({ ...hooks, ...generated.data }, userProps.data, invariants.data ?? [], warnings),
     attributes: mergeAttributeGroup(
       generated.attributes,
       userProps.attributes,

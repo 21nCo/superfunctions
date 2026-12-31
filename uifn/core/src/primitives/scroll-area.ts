@@ -46,7 +46,7 @@ export interface ScrollAreaState {
 }
 
 export interface ScrollAreaActions {
-  setViewportMetrics: (metrics: Partial<ScrollMetrics>) => void;
+  setViewportMetrics: (metrics: Partial<ScrollMetrics> & { direction?: ScrollAreaState['dir'] }) => void;
   onViewportScroll: (position: { top?: number; left?: number }) => void;
   scrollTo: (position: { top?: number; left?: number }) => void;
   dragVerticalThumb: (positionPercent: number) => void;
@@ -144,15 +144,17 @@ function clampViewport(viewport: ScrollMetrics, dir: ScrollAreaState['dir']): Sc
 
 export function createScrollAreaRuntime(
   props: ScrollAreaProps,
-  resolveDir: () => ScrollAreaState['dir'] = () => props.dir ?? 'ltr'
+  resolveDir: () => ScrollAreaState['dir'] | undefined = () => props.dir
 ): ScrollAreaRuntime {
+  let viewportDirection: ScrollAreaState['dir'] | undefined;
+  const direction = () => resolveDir() ?? viewportDirection ?? 'ltr';
   const viewport = createDefaultViewport();
   const computed = resolveStateFromViewport(viewport);
   const store = createStateChannel<ScrollAreaState, number>({
     status: 'idle',
     type: props.type ?? 'hover',
     orientation: props.orientation ?? 'both',
-    dir: resolveDir(),
+    dir: direction(),
     scrollHideDelay: props.scrollHideDelay ?? 600,
     viewport,
     vertical: computed.vertical,
@@ -163,14 +165,17 @@ export function createScrollAreaRuntime(
   });
 
   const actions: ScrollAreaActions = {
-    setViewportMetrics(metrics) {
+    setViewportMetrics({ direction: measuredDirection, ...metrics }) {
+      viewportDirection = measuredDirection ?? viewportDirection;
       const state = store.getState();
+      const dir = direction();
       const nextViewport = clampViewport({
         ...state.viewport,
         ...metrics,
-      }, state.dir);
+      }, dir);
       const nextComputed = resolveStateFromViewport(nextViewport);
       store.patchState({
+        dir,
         viewport: nextViewport,
         vertical: nextComputed.vertical,
         horizontal: nextComputed.horizontal,
@@ -365,7 +370,7 @@ export function createScrollAreaRuntime(
     getState: store.getState,
     subscribe: store.subscribe,
     syncDir() {
-      store.patchState({ dir: resolveDir() });
+      store.patchState({ dir: direction() });
     },
     destroy: store.destroy,
   };

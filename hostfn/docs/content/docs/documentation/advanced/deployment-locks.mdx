@@ -141,6 +141,7 @@ If your CI/CD pipeline encounters a lock conflict, add retry logic around the de
     exit 1
   env:
     HOSTFN_SSH_KEY: ${{ secrets.SSH_KEY }}
+    HOSTFN_KNOWN_HOSTS: ${{ vars.HOSTFN_KNOWN_HOSTS }}
 ```
 
 The 5-minute stale lock timeout means any lock conflict will resolve itself within that window.

@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/webhooks",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Shared webhook signing, verification, and delivery primitives",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,7 +38,7 @@
     "access": "public"
   },
   "dependencies": {
-    "undici": "^6.28.0"
+    "undici": "^6.29.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

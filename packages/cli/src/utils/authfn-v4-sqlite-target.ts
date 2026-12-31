@@ -1,9 +1,11 @@
+import type { TableSchema } from '@superfunctions/db';
 import type { AdapterConfig } from '../index.js';
 import {
   drizzleRegistryKey, drizzleRegistryModel, drizzleTableIdentifiers,
   SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel,
 } from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
+import { resolvePhysicalTableName } from './schema-diff.js';
 
 export interface SQLiteLocation { schema: string; name: string; exists: boolean }
 
@@ -16,13 +18,25 @@ export interface SQLiteAuthFnTarget {
   tracker: SQLiteLocation & { namespace: string; version: string; timestamp?: string };
 }
 
-interface SQLiteLibrary { namespace: string; version: number; tables: ReadonlyArray<{ modelName: string }> }
+interface SQLiteLibrary {
+  namespace: string; version: number; tables: ReadonlyArray<Pick<TableSchema, 'modelName'> & Partial<Pick<TableSchema, 'fields'>>>;
+}
 type Relation = { schema: string; name: string; type: string };
 const AUTHFN_MARKER_VERSION = 4;
 
 /** SQLite compares identifiers case-insensitively for ASCII letters only. */
 export const foldSQLite = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
+
+/**
+ * Two namespaces with the same key can select the same tracker row. SQLite's NOCASE folds ASCII letters, RTRIM
+ * ignores trailing spaces and numeric affinity compares numbers; the key matches whatever any of them would match.
+ * Only decimal literals convert under numeric affinity; words such as Infinity, hex and binary stay text.
+ */
+export function trackerRowKey(namespace: string): string {
+  const text = namespace.trim();
+  return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) ? `number:${Number(text)}` : foldSQLite(namespace).trimEnd();
+}
 
 export function sqliteQuery(db: any) {
   return async (sql: string, params: unknown[] = []): Promise<any[]> => {
@@ -42,6 +56,7 @@ function invalidDrizzleIdentifier(config: AdapterConfig['drizzle']): string | un
     'schema version tracker table': tracker.table,
     'tracker namespace column': tracker.columns?.namespace?.name,
     'tracker version column': tracker.columns?.version?.name,
+    'tracker timestamp column': (tracker.columns?.appliedAt ?? tracker.columns?.updatedAt ?? tracker.columns?.updated_at)?.name,
   };
   for (const [label, name] of Object.entries(identifiers)) {
     if (typeof name === 'string' && (name.includes('"') || name.includes('\0'))) {
@@ -81,7 +96,13 @@ export async function resolveSQLiteAuthFnTarget(
     }
   };
 
+  const drizzleTracker = adapter.type === 'drizzle' ? adapter.drizzle?.schemaVersionsTable : undefined;
   const trackerModel = mapping(SCHEMA_VERSIONS_MODEL, { tracker: true });
+  const trackerDefinition = drizzleTableIdentifiers(drizzleTracker).columns;
+  const drizzleVersion = trackerDefinition?.version;
+  if (drizzleVersion && drizzleVersion.dataType !== 'number') {
+    refuse(`the Drizzle tracker version column ${drizzleVersion.name} must decode to a number (configured as ${drizzleVersion.dataType})`);
+  }
   const qualifier = adapter.type === 'prisma' ? 'main' : undefined;
   const [trackerDatabase, trackerTable] = adapter.type === 'kysely'
     ? kyselyTable(adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL) : [qualifier, trackerModel?.table ?? SCHEMA_VERSIONS_MODEL];
@@ -116,11 +137,10 @@ export async function resolveSQLiteAuthFnTarget(
   };
 
   const trackerLocation = resolve('schema version tracker', trackerTable, trackerDatabase);
-  if (missingTracker && trackerLocation.exists) throw missingTracker;
   const trackerColumns: Array<{ name: string; hidden: unknown }> = trackerLocation.exists
     ? await query(`PRAGMA ${quote(trackerLocation.schema)}.table_xinfo(${quote(trackerLocation.name)})`) : [];
   const declared = (column: string) => trackerColumns.find(({ name, hidden }) => foldSQLite(name) === foldSQLite(column) && Number(hidden) === 0)?.name;
-  const timestamp = trackerModel?.columns.get('appliedAt') ?? trackerModel?.columns.get('updated_at') ??
+  const timestamp = trackerModel?.columns.get('appliedAt') ?? trackerModel?.columns.get('updatedAt') ?? trackerModel?.columns.get('updated_at') ??
     ['updated_at', 'appliedAt'].find((column) => trackerColumns.some(({ name }) => name === column));
   const tracker = {
     ...trackerLocation,
@@ -128,6 +148,23 @@ export async function resolveSQLiteAuthFnTarget(
     version: trackerModel?.columns.get('version') ?? 'version',
     ...(timestamp ? { timestamp } : {}),
   };
+
+  if (missingTracker) {
+    if (tracker.exists) throw missingTracker;
+    if (!trackerDefinition?.namespace || !drizzleVersion) {
+      refuse(`the Drizzle tracker ${tracker.name} must declare namespace and version fields`);
+    }
+    const timestampField = ['appliedAt', 'updatedAt', 'updated_at'].find((field) => trackerDefinition?.[field]);
+    if (timestampField && trackerModel?.inferred?.has(timestampField)) {
+      refuse(`pass the SQL name for the Drizzle tracker column ${timestampField} as the first argument to its column builder`);
+    }
+    const table = `${quote(tracker.schema)}.${quote(tracker.name)}`;
+    const columns = [tracker.namespace, tracker.version, tracker.timestamp ?? 'updated_at'].map(quote);
+    if (new Set(columns.map(foldSQLite)).size !== columns.length) refuse(`the Drizzle tracker ${table} must map its namespace, version and timestamp to distinct columns`);
+    throw new Error(`The configured SQLite schema version tracker ${table} does not exist. Create it before generating migrations.\n` +
+      `CREATE TABLE ${table} (${columns[0]} TEXT PRIMARY KEY, ${columns[1]} INTEGER NOT NULL, ${columns[2]} TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`,
+    { cause: missingTracker });
+  }
 
   let version = 0;
   if (tracker.exists) {
@@ -150,7 +187,7 @@ export async function resolveSQLiteAuthFnTarget(
       refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records an invalid version (${String(stored)}) with SQLite storage class ${rows[0].storage_class}`);
     }
   }
-  if (version !== (missingTracker ? 0 : Number(adapterVersion))) {
+  if (version !== Number(adapterVersion)) {
     refuse(`the schema version tracker ${tracker.schema}.${tracker.name} records v${version}, but the adapter reads v${adapterVersion}. ` +
       'Configure the adapter to use the tracker that holds the AuthFn version');
   }
@@ -160,13 +197,31 @@ export async function resolveSQLiteAuthFnTarget(
   if (version === 0) {
     // Not installed according to the tracker. A model with no mapping has no table the runtime could
     // use; for the others only the exact runtime key counts, never one that merely looks similar.
-    for (const { modelName } of library.tables) {
+    for (const { modelName, fields } of library.tables) {
       const delegate = adapter.prisma?.modelMap?.[modelName];
       // A mapped delegate the client does not have yet is undefined at runtime too.
       if (adapter.type === 'prisma' && (!delegate || !adapter.prisma?.prisma?.[delegate])) continue;
       const model = mapping(modelName, { exactKey: true });
       const table = model && resolve(`${modelName} table`, model.table, qualifier);
-      if (!table?.exists) continue;
+      if (!table?.exists) {
+        if (drizzleTracker && tracker.exists && model) {
+          const planned = resolvePhysicalTableName(library.namespace, modelName);
+          if (foldSQLite(model.table) !== foldSQLite(planned)) {
+            refuse(`the Drizzle registry maps ${modelName} to table ${model.table}, but the migration would create ${planned}`);
+          }
+          for (const [field, schema] of Object.entries(fields ?? {})) {
+            if (model.inferred?.has(field)) {
+              refuse(`pass the SQL name for the Drizzle column ${modelName}.${field} as the first argument to its column builder`);
+            }
+            const expected = schema.fieldName ?? field;
+            const mapped = model.columns.get(field);
+            if (mapped !== undefined && foldSQLite(mapped) !== foldSQLite(expected)) {
+              refuse(`the Drizzle registry maps ${modelName}.${field} to column ${mapped}, but the migration would create ${expected}`);
+            }
+          }
+        }
+        continue;
+      }
       const setting = adapter.type === 'prisma' ? 'adapter.prisma.modelMap'
         : 'adapter.drizzle.schema and adapter.drizzle.namespace';
       throw new Error(`Cannot plan a fresh SQLite AuthFn install for ${library.namespace}: the ${modelName} table ` +
