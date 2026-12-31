@@ -169,15 +169,15 @@ const JSON_LINE_BREAK = /\\(?:[nr]|u000[ad])/i;
 
 /** Multipart bodies held in JSON strings, mapped back to their serialized text. */
 export function jsonMultipartFindings(text: string, fields: FieldRules, work: Work): Finding[] {
-  work.step(text.length);
-  if (!/^\s*["{[]/.test(text) || !/form-data/i.test(text) || !JSON_LINE_BREAK.test(text)) return [];
+  if (!/^\s*["{[]/.test(text)) return [];
+  work.step(3 * text.length);
+  if (!/form-data/i.test(text) || !JSON_LINE_BREAK.test(text)) return [];
   try {
     JSON.parse(text);
   } catch {
     return [];
   }
   const found: Finding[] = [];
-  work.step(2 * text.length);
   for (const match of text.matchAll(JSON_TOKEN)) {
     const written = match[1];
     if (written === undefined || !/form-data/i.test(written) || !JSON_LINE_BREAK.test(written)) continue;
