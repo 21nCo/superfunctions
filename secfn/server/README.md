@@ -22,14 +22,12 @@ Start with an empty PostgreSQL 15+ database and export its connection URL as
 `DATABASE_URL`. Use Node.js 22.18+ for the TypeScript example and have `psql`
 available. The schema generation below was tested with Superfunctions CLI
 0.2.4, TypeScript 5.9.3, and Drizzle Kit 0.31.11. This walkthrough and the key
-policy examples below target SecFn 0.0.6. Before that version reaches npm,
-install the `secfn-core-0.0.6.tgz` and `secfn-server-0.0.6.tgz` release
-tarballs together in place of the two registry packages in the install command.
+policy examples below target SecFn 0.0.6.
 
 ```sh
 npm init -y
 npm pkg set type=module
-npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.4.4 drizzle-orm@0.44.7 pg
+npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.6.3 drizzle-orm@0.44.7 pg
 npm install --save-dev @superfunctions/cli@0.2.4 typescript@5.9.3 drizzle-kit@0.31.11 @types/node@22 @types/pg
 ```
 
@@ -413,6 +411,31 @@ export async function handleOrdersWithLogging(connection: Connection): Promise<R
     { ...connection, requestId: randomUUID() },
     { permission: "orders:read", apiId: "api_orders" },
   ));
+}
+```
+
+Save this as `try-orders.mts` alongside the other files and run
+`node try-orders.mts`. It prints a 200 response with the order list and a 403
+response with the refusal.
+
+```ts
+import { createApiKey } from "authfn/core/api-keys";
+import { restrictOrders } from "./ip-policy.mts";
+import { authConfig } from "./orders-handler.mts";
+import { handleOrdersWithLogging } from "./orders-logging.mts";
+
+const key = await createApiKey(authConfig, {
+  userId: null, name: "example-orders", scopes: ["orders:read"],
+  metadata: { servicePrincipalId: "example-orders" },
+});
+await restrictOrders(key.keyId);
+
+for (const peerAddress of ["203.0.113.8", "203.0.113.9"]) {
+  const request = new Request("http://localhost/orders", {
+    headers: { authorization: `Bearer ${key.secret}` },
+  });
+  const response = await handleOrdersWithLogging({ request, peerAddress });
+  console.log(peerAddress, response.status, await response.json());
 }
 ```
 

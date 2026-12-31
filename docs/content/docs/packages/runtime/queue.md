@@ -64,7 +64,7 @@ Give `DatabaseQueueAdapter` a `client` from one of the driver helpers or a `db` 
 
 Choose one way to manage the schema: run `migrate()` on the configured adapter at deploy time, or manage the SQL with your migration tool. For the default table, `queue_jobs`, the tool can apply the shipped files under `@superfunctions/queue/migrations/*` in order for SQLite (also used by D1) or Postgres. For a new custom table managed by the tool, generate the SQL with `queueJobsMigrationSql(dialect, tableName)` using the adapter's `tableName`.
 
-If the adapter raises `FLOWFN_QUEUE_TABLE_MISSING`, run `migrate()` or apply the shipped SQL before using the queue.
+If the adapter raises `FLOWFN_QUEUE_TABLE_MISSING`, run `queue.migrate()`, or apply the shipped SQL for the default table or the SQL from `queueJobsMigrationSql(dialect, tableName)` for a custom table.
 
 For a table created by the 0.2 adapter, the delivery-ID column must exist before you start workers on the newer adapter. `migrate()` adds it when needed. If you manage SQL yourself, use the shipped upgrade for the default table or generate it with `queueDeliveryIdMigrationSql(dialect, tableName)` for a custom table. On SQLite and D1, run the upgrade SQL only when `delivery_id` is absent. The [queue README](https://github.com/21nCo/superfunctions/tree/dev/packages/queue#readme) has driver setup, custom table migrations, and upgrade details.
 

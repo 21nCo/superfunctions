@@ -33,9 +33,8 @@ interface QueueAdapter<T> {
 `DatabaseQueueAdapter` runs on a `@superfunctions/db` SQL adapter. `drizzleAdapter` and `kyselyAdapter` (0.3.1 or later) expose `rawSql`, a parameterized-statement executor on the adapter's own connection, because the CRUD API cannot express the single-statement claim. Pass the same adapter the rest of the app uses.
 
 In a Node.js project with a `package.json`, run
-`npm install @superfunctions/queue@0.3.1 @superfunctions/db@0.4.4 drizzle-orm@0.44.7`.
-Before Queue 0.3.1 reaches npm, install `superfunctions-queue-0.3.1.tgz` in
-place of `@superfunctions/queue@0.3.1`. Install the driver for your database
+`npm install @superfunctions/queue@0.3.1 @superfunctions/db@0.6.3 drizzle-orm@0.44.7`.
+Install the driver for your database
 with `npm install better-sqlite3@12` or `npm install pg`.
 
 Save this worker example as `run-job.mts`. The handler prints the URL as its
@@ -144,7 +143,9 @@ The `queue_jobs` table (`id`, `queue`, `payload` JSON, `state`, `attempt`, `avai
 - `queueJobsMigrationSql(dialect, tableName)` for a custom table name, which must match the adapter's `tableName` option.
 
 If the jobs table is missing, the adapter returns a `QueueError` with code
-`FLOWFN_QUEUE_TABLE_MISSING`. Run `queue.migrate()` or apply the shipped SQL.
+`FLOWFN_QUEUE_TABLE_MISSING`. Run `queue.migrate()`, or apply the shipped SQL for
+the default table or the SQL from `queueJobsMigrationSql(dialect, tableName)`
+for a custom table.
 
 #### Upgrading a 0.2 table
 

@@ -385,12 +385,16 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       for (let failure = error; failure instanceof Error && !seen.has(failure); failure = failure.cause) {
         seen.add(failure);
         const missingTable = this.client.dialect === 'postgres'
-          ? 'code' in failure && failure.code === '42P01' && failure.message.includes(`"${this.tableName}"`)
-          : /^(?:D1_ERROR: )?no such table: (?:\w+\.)?(.+?)(?:: SQLITE_ERROR)?$/.exec(failure.message)?.[1] === this.tableName;
+          ? 'code' in failure && failure.code === '42P01'
+            && failure.message.match(/[\p{L}\p{N}_$]+/gu)?.includes(this.tableName)
+          : /^(?:D1_ERROR: )?no such table: (?:(?:main|temp)\.)?(.+?)(?:: SQLITE_ERROR)?$/.exec(failure.message)?.[1] === this.tableName;
         if (missingTable) {
+          const migration = this.tableName === DEFAULT_QUEUE_JOBS_TABLE
+            ? 'the shipped SQL'
+            : 'the SQL from queueJobsMigrationSql(dialect, tableName)';
           throw new QueueError(
             'FLOWFN_QUEUE_TABLE_MISSING',
-            `Queue table "${this.tableName}" is missing. Run queue.migrate() or apply the shipped SQL.`,
+            `Queue table "${this.tableName}" is missing. Run queue.migrate(), or apply ${migration}.`,
           );
         }
       }
