@@ -5,9 +5,6 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/runfn/bare/README.md",
-        "$TURBO_ROOT$/runfn/bare/index.d.ts",
-        "$TURBO_ROOT$/runfn/bare/package.json",
         "$TURBO_ROOT$/runfn/e2b/README.md",
         "$TURBO_ROOT$/runfn/e2b/package.json",
         "$TURBO_ROOT$/runfn/e2b/src/**",
@@ -22,9 +19,6 @@
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/runfn/bare/README.md",
-        "$TURBO_ROOT$/runfn/bare/index.d.ts",
-        "$TURBO_ROOT$/runfn/bare/package.json",
         "$TURBO_ROOT$/runfn/e2b/README.md",
         "$TURBO_ROOT$/runfn/e2b/package.json",
         "$TURBO_ROOT$/runfn/e2b/src/**",
@@ -39,9 +33,6 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/runfn/bare/README.md",
-        "$TURBO_ROOT$/runfn/bare/index.d.ts",
-        "$TURBO_ROOT$/runfn/bare/package.json",
         "$TURBO_ROOT$/runfn/e2b/README.md",
         "$TURBO_ROOT$/runfn/e2b/package.json",
         "$TURBO_ROOT$/runfn/e2b/src/**",
