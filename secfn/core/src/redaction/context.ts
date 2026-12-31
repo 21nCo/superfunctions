@@ -78,6 +78,7 @@ interface State {
   lastWork: number;
   /** A clean could not finish identifying: a value it would have learned may be missing, so every later clean fails closed. */
   incomplete: boolean;
+  jsonMultipartLearned?: boolean;
   discarded: boolean;
 }
 
@@ -332,7 +333,19 @@ class Context implements RedactionContext {
       const reading = { text, found, learned };
       remember(state.registry, reading, work);
       const spans = hiddenSpans(state.registry, reading, work);
-      return multipart.length > 0 ? renderMultipartJson(text, spans, state.marker, work) : render(text, spans, state.marker);
+      if (multipart.length > 0) {
+        state.jsonMultipartLearned ||= multipart.some(({ capture }) => capture);
+      } else if (state.jsonMultipartLearned && spans.length > 0) {
+        work.step(text.length);
+        try {
+          JSON.parse(text);
+        } catch {
+          return render(text, spans, state.marker);
+        }
+      } else {
+        return render(text, spans, state.marker);
+      }
+      return renderMultipartJson(text, spans, state.marker, work);
     });
     // Fail closed: text the engine cannot finish reading is hidden whole, and so is every later text.
     return cleaned ?? render(text, [[0, text.length]], state.marker);

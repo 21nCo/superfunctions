@@ -668,6 +668,19 @@ describe("form bodies", () => {
     expect(JSON.parse(context.clean(JSON.stringify(snapshot)))).toEqual({ ...snapshot, body: body.replace(String(pin), M), received: M });
   });
 
+  it("writes JSON markers for credentials across separate text calls", async () => {
+    const pin = 123456;
+    const form = new FormData();
+    form.append("password", String(pin));
+    const body = await new Response(form).text();
+    const context = createRedactionContext({ knownSecrets: ["false"] });
+    expect(JSON.parse(context.clean(JSON.stringify({ body })))).toEqual({ body: body.replace(String(pin), M) });
+    expect(JSON.parse(context.clean(JSON.stringify({ received: pin })))).toEqual({ received: M });
+    expect(JSON.parse(context.clean('{"received":false,"ready":true}'))).toEqual({ received: M, ready: true });
+    expect(JSON.parse(context.clean(JSON.stringify([pin, 200])))).toEqual([M, 200]);
+    expect(context.clean(`received ${pin} items`)).toBe(`received ${M} items`);
+  });
+
   it.each([
     ["pwd", "test-pass-1234", true], ["otp", "123456", true], ["encryption_key", "test-pass-1234", true], ["password", "  hunter  ", true], ["code", "pending", false],
   ])("cleans the multipart field %s", (name, content, remembered) => {
