@@ -152,6 +152,20 @@ describe('baseline counts', () => {
     expect(await readFile(baselinePath, 'utf8')).toBe(malformed);
   });
 
+  it.each(['file', 'rule', 'fingerprint'])('refuses a duplicate %s key with either JSON spelling', async level => {
+    await write(source, 'legacy();');
+    const { findings: [{ fingerprint }] } = await lint(allow);
+    const name = level === 'file' ? source : level === 'rule' ? rule : fingerprint;
+    const saved = await readFile(baselinePath, 'utf8');
+    const entry = new RegExp(`^( +)${JSON.stringify(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'm');
+    const doubled = saved.replace(entry, (_match, indent: string) =>
+      `${indent}"\\u${name.charCodeAt(0).toString(16).padStart(4, '0')}${name.slice(1)}": {},\n${indent}${JSON.stringify(name)}:`);
+    expect(doubled).not.toBe(saved);
+    await write(DEFAULT_BASELINE, doubled);
+    await expect(lint({ updateBaseline: true })).rejects.toThrow('Duplicate keys in lint baseline');
+    expect(await readFile(baselinePath, 'utf8')).toBe(doubled);
+  });
+
   it('rejects a baseline outside the project from either configuration or an override', async () => {
     await write(source, 'legacy();');
     await write('superfunctions.config.json', JSON.stringify({ lint: {

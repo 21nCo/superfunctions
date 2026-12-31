@@ -60,6 +60,10 @@ function isTimestamp(value: unknown): value is string {
 
 function parseBaseline(text: string): BaselineEntry[] {
   const data: unknown = JSON.parse(text);
+  // A JSON round-trip drops duplicate keys, including keys with different escape spellings.
+  const propertyCount = (json: string) => (json.match(/"(?:\\.|[^"\\])*"\s*:?/g) ?? [])
+    .filter(token => token.endsWith(':')).length;
+  if (propertyCount(text) !== propertyCount(JSON.stringify(data))) throw new Error('Duplicate keys in lint baseline.');
   if (!isObject(data) || data.schemaVersion !== 1 || !isTimestamp(data.generatedAt) ||
       typeof data.engine !== 'string' || !data.engine || !isObject(data.counts)) {
     throw new Error('Expected a schema version 1 lint baseline.');
