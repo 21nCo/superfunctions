@@ -38,9 +38,14 @@
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
 - Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
-  their indexes, and the `checkoutSessions.providerProductId` column, and update
-  your ORM mappings, even if you use only the legacy quota provider. Existing
-  rows need no backfill.
+  their indexes, and the nullable `billingAccounts.checkoutReservation`,
+  `checkoutSessions.expiresAt` and `checkoutSessions.providerProductId` columns.
+  Update your ORM mappings, even if you use only the legacy quota provider.
+  Existing rows need no backfill.
+- `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
+  part, and a config with any other provider is refused at start-up. While the reservation holds,
+  a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
+  link once available.
 - A checkout session records the product it sold. A webhook naming it through metadata must confirm
   that product, and any plan the notice resolves in the current catalog must agree with the checkout.
   Older sessions compare against the current product. Adapters include the provider's product in
