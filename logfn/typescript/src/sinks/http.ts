@@ -1191,7 +1191,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
 
   sink.stats = (): HttpSinkStats => ({
     queued: queue.length + unsaved.length + writing + Math.max(0, storedSize - storedInFlight),
-    inFlight: unsentOf([...new Set([...active, ...handed])]).length + storedInFlight,
+    inFlight: [...new Set([...active, ...handed])].filter(({ done }) => !done).length + storedInFlight,
     sent: counters.sent,
     dropped: counters.dropped,
     droppedByReason: { ...droppedByReason },
