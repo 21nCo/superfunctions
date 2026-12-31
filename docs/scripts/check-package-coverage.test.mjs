@@ -118,6 +118,33 @@ test("reports a malformed README status row alongside missing package pages", as
   assert.deepEqual(result.missingFunctions, []);
 });
 
+test("covers a CLI-only front door explicitly documented on its scoped CLI page", async (t) => {
+  const { root, write } = await fixture(t);
+  const cli = "@example/package";
+  const bare = "example-cli";
+  const page = "packages/example.md";
+  await Promise.all([
+    write("superfunctions.owners.json", JSON.stringify({
+      paths: { packages: {} }, releases: { example: {}, "example-cli": {} }, python: {},
+    })),
+    write("release-packages.json", JSON.stringify([
+      { slug: "example", name: cli, path: "packages/example" },
+      { slug: "example-cli", name: bare, path: "packages/example-cli", kind: "bare", cli: "example" },
+    ])),
+    write("packages/example/package.json", JSON.stringify({ name: cli })),
+    write("packages/example-cli/package.json", JSON.stringify({
+      name: bare, frontDoor: { cli }, bin: { [bare]: "./cli.mjs" },
+    })),
+    write(`docs/content/docs/${page}`, packagePage(cli, "npm").replace("registry: npm", `registry: npm\ncliFrontDoor: ${bare}`)),
+  ]);
+  assert.equal((await checkPackageCoverage(root, {})).ok, true);
+
+  await write("packages/example-cli/package.json", JSON.stringify({ name: bare, frontDoor: { cli } }));
+  const result = await checkPackageCoverage(root, {});
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.invalidPages, [{ path: page, message: `${bare} is not a registered CLI front door for ${cli}` }]);
+});
+
 test("does not credit a registered npm page with a missing or mismatched release manifest", async (t) => {
   const { root, write } = await fixture(t);
   const path = "packages/example.md";

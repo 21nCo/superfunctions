@@ -1,5 +1,6 @@
 ---
 package: "@superfunctions/cli"
+cliFrontDoor: superfunctions
 description: Initialize, validate, and manage schema configuration from the terminal.
 ---
 

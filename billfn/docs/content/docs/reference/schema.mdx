@@ -65,6 +65,16 @@ The Python SDK mirrors schema version `11`. Both helpers expose the same eightee
 
 ## Migrations
 
+### Schema 10 to 11 (one open checkout)
+
+Add the nullable string columns `checkoutReservation` to `billingAccounts` and
+`expiresAt` to `checkoutSessions`, and update the ORM mappings before deploying
+this version. The account field stores one checkout ID and its deadline as an
+encoded object so BillFn can compare and replace the reservation atomically.
+The session field retains its expiry for later payment verification. Existing
+rows need no backfill. Upgrade every process that handles checkout before
+enabling [one open checkout](/docs/server/setup#one-open-checkout-per-account).
+
 ### Schema 10 to 11 (the product a checkout sold)
 
 Add the nullable string column `providerProductId` to `checkoutSessions` and update the ORM mappings before deploying this version: every new checkout writes it. It holds the provider product the checkout sold, so a webhook that names the checkout only through metadata still links to it after the catalog price moves to another provider product. It needs no index.

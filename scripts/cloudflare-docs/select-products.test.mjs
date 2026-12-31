@@ -213,11 +213,23 @@ test("every docs site's packages can be worked out from the lockfile", () => {
   }
 });
 
-test("the Superfunctions site can only deploy to the preview environment", async (t) => {
+test("the Superfunctions site deploys to live by its own tag", async (t) => {
   const { select } = await fixture(t);
+  const dedicatedTag = { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-superfunctions-live-1" };
+  const liveDispatch = { ...dedicatedTag, EVENT_NAME: "workflow_dispatch", INPUT_ENVIRONMENT: "live" };
+  const selection = { environment: "live", products: '["superfunctions"]' };
+
   assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
   assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
-  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site" });
+  assert.deepEqual(await select([], dedicatedTag), selection);
+  assert.deepEqual(await select([], { ...liveDispatch, INPUT_PRODUCT: "superfunctions" }), selection);
+  for (const product of ["all", "datafn"]) {
+    await assert.rejects(select([], { ...liveDispatch, INPUT_PRODUCT: product }), /exit 1/);
+  }
+  await assert.rejects(select([], {
+    ...liveDispatch, REF_NAME: "superfunctions-docs-datafn-live-1", INPUT_PRODUCT: "superfunctions",
+  }), /exit 1/);
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site", live: "superfunctions.com" });
 });
 
 test("a dev push that changes only what the Superfunctions site shows deploys that site", async (t) => {
