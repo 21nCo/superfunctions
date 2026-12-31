@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { apifnApi80Cases } from "./apifn-api80.js";
 import { apifnFamilyPart2Cases } from "./apifn-families-part2.js";
+import { apifnFamilyPart3Cases } from "./apifn-families-part3.js";
 import { apifnFamilyCases } from "./apifn-families.js";
 import { apifnReportCases } from "./apifn-report.js";
 import { fake, type CaseContext, type CaseEntry, type CaseOrigin, type HiddenSpec, type RedactionCase, type SafeSpec } from "../schema.js";
@@ -196,5 +198,5 @@ const repairCases = [
 
 export const apifnCases: RedactionCase[] = [
   ...shapeCases, ...configuredCases, ...combinationCases, ...urlCases, ...structuredCases, ...captureCases, ...runnerCases, ...repairCases,
-  ...apifnFamilyCases, ...apifnFamilyPart2Cases, ...apifnReportCases,
+  ...apifnApi80Cases, ...apifnFamilyCases, ...apifnFamilyPart2Cases, ...apifnFamilyPart3Cases, ...apifnReportCases,
 ];
