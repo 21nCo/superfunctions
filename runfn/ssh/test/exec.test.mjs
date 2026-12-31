@@ -81,6 +81,11 @@ const argv = process.argv.slice(2);
 const command = argv.at(-1);
 const trace = ${JSON.stringify(trace)};
 const workspace = ${JSON.stringify(join(directory, "workspace.txt"))};
+function publishMarker(path, contents = "") {
+  // The test polls for the final path before aborting the SSH process.
+  fs.writeFileSync(path + ".tmp", contents);
+  fs.renameSync(path + ".tmp", path);
+}
 if (argv[0] === "-V") process.stderr.write("OpenSSH_9.0");
 else if (argv.includes("-O")) process.exit(0);
 else if (command.startsWith("'node' '-e' ")) {
@@ -103,7 +108,7 @@ else if (command.startsWith("'node' '-e' ")) {
     process.stdout.write('{"ok":false,"code":"INVALID_INPUT","mayHaveRun":false}');
   } else if (options.operationId === "test-reply-before-abort") {
     process.on("SIGTERM", () => process.exit(0));
-    process.stdout.write('{"ok":true,"value":1}', () => fs.writeFileSync(trace + ".answered", ""));
+    process.stdout.write('{"ok":true,"value":1}', () => publishMarker(trace + ".answered"));
     setInterval(() => {}, 1000);
   } else setInterval(() => {}, 1000);
 } else if (command.endsWith("'status'")) {
@@ -121,7 +126,7 @@ else if (command.startsWith("'node' '-e' ")) {
 } else if (command.endsWith("'exec'")) {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
   if (input.command === "test-lost") process.exit(255);
-  fs.writeFileSync(trace, JSON.stringify(input));
+  publishMarker(trace, JSON.stringify(input));
   if (input.command !== "test-before-start") process.stdout.write('{"type":"start"}\\n');
   setInterval(() => {}, 1000);
 } else if (command.includes("'cancelCommand'")) {
@@ -138,7 +143,7 @@ else if (command.startsWith("'node' '-e' ")) {
     fs.readFileSync(0);
     process.exit(255);
   }
-  process.stdin.once("data", () => { process.stdin.pause(); fs.writeFileSync(trace + ".upload", ""); });
+  process.stdin.once("data", () => { process.stdin.pause(); publishMarker(trace + ".upload"); });
   setInterval(() => {}, 1000);
 } else if (command.includes("'transfer'")) {
   if (command.includes("'test-busy'")) {
