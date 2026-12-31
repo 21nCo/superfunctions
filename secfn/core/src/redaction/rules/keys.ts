@@ -951,10 +951,10 @@ export type Mode = "hide" | "learn";
 
 /**
  * The value of every credential-named assignment and every bearer token in the view, as input spans. `marker` is the
- * text the context writes in place of a hidden part, so a header it already cleaned is recognized. An authorization
- * header is read twice, the second time only to remember more (see `secondReading`). `twice` is there for one test,
- * `authorization-readings.test.ts`, which passes `false` to compare both readings with the first alone; the engine
- * never passes it.
+ * text the context writes in place of a hidden part, so a header it already cleaned is recognized.
+ * An authorization header is read twice, the second time only to remember more (see `secondReading`). `twice` is there
+ * for one test, `authorization-readings.test.ts`, which passes `false` to compare both readings with the first alone;
+ * the engine never passes it.
  */
 export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mode = "hide", marker = "", twice = true): Finding[] {
   const learning = mode === "learn";
