@@ -12,17 +12,19 @@
 // the working directory with the same tarballs and checks a consumer of it instead.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(packageDir, "../..");
+const require = createRequire(import.meta.url);
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "watchfn-packed-")));
 const keep = process.argv.includes("--keep");
 const bareDir = process.argv.includes("--bare") ? process.cwd() : null;
 const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
-const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
+const tsc = require.resolve("typescript/bin/tsc");
 
 function run(command, args, cwd) {
   console.log(`$ ${command} ${args.join(" ")}  (cwd: ${cwd})`);
@@ -31,7 +33,13 @@ function run(command, args, cwd) {
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
-const rootVersion = (name) => readJson(path.join(repoRoot, "node_modules", name, "package.json")).version;
+function installedVersion(name) {
+  const manifest = require.resolve.paths(name)
+    .map(directory => path.join(directory, name, "package.json"))
+    .find(file => existsSync(file));
+  if (!manifest) throw new Error(`Missing installed dependency ${name}`);
+  return readJson(manifest).version;
+}
 
 function checkZod(consumer) {
   const { packages } = readJson(path.join(consumer, "package-lock.json"));
@@ -242,8 +250,8 @@ function checkCoreConsumer(tarballs) {
       "--no-audit",
       "--no-fund",
       ...tarballs,
-      `better-sqlite3@${rootVersion("better-sqlite3")}`,
-      `drizzle-orm@${rootVersion("drizzle-orm")}`,
+      `better-sqlite3@${installedVersion("better-sqlite3")}`,
+      `drizzle-orm@${installedVersion("drizzle-orm")}`,
       "@types/node@20",
     ],
     consumer

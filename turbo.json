@@ -1,6 +1,9 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "globalDependencies": [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".pnpmfile.cjs",
     "**/.env.*local",
     "scripts/**",
     "!scripts/promote.*",
@@ -72,6 +75,7 @@
     "clean": {
       "cache": false
     },
+    "sync:injected": { "dependsOn": ["build"], "cache": false },
     "@devfn/cli#build": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#typecheck": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#test": { "dependsOn": ["^build"], "cache": false },
