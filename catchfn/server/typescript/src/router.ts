@@ -15,6 +15,12 @@ export function createCatchFnRouter(service: CatchFnService) {
             if (!body.title || !body.severity) {
               return Response.json({ error: 'Missing required fields' }, { status: 400 });
             }
+            if (typeof body.id !== 'string' || !body.id.trim()) {
+              return Response.json({ error: 'Invalid id: expected a non-empty string' }, { status: 400 });
+            }
+            if (!Number.isSafeInteger(body.timestamp)) {
+              return Response.json({ error: 'Invalid timestamp: expected whole epoch milliseconds' }, { status: 400 });
+            }
 
             const bug = await service.createBug(body);
             return Response.json(bug, { status: 201 });

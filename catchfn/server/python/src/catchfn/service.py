@@ -20,7 +20,7 @@ class CatchFnService:
     async def create_bug(self, report: BugReportEvent) -> BugReportEvent:
         # report.receivedAt = datetime.now().timestamp() * 1000
         data = report.model_dump()
-        data['receivedAt'] = datetime.now().timestamp() * 1000
+        data['receivedAt'] = int(datetime.now().timestamp() * 1000)
 
         # Depending on the DB adapter, complex types (lists, dicts) might need JSON serialization
         # Assuming the adapter handles it or we are using a document store

@@ -63,7 +63,7 @@ app.use('/api/bugs', toExpress(catchFn.router));
 
 ## API Endpoints
 
-- `POST /bugs` - Create a new bug report
+- `POST /bugs` - Create a new bug report (`id`, `timestamp` in whole epoch milliseconds, `title` and `severity` are required)
 - `GET /bugs` - List bugs
 - `GET /bugs/:id` - Get bug details
 

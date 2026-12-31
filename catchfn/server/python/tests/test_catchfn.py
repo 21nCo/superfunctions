@@ -90,6 +90,12 @@ async def test_creates_and_reads_a_report(adapter, call):
     assert bug["receivedAt"] > 0
 
 
+async def test_stores_the_receipt_time_in_whole_milliseconds(adapter, call):
+    await call(HttpMethod.POST, "/bugs", REPORT)
+    (stored,) = adapter.tables["catchfn_bugs"]
+    assert isinstance(stored["receivedAt"], int)
+
+
 async def test_lists_reports_newest_first(call):
     for timestamp in (1, 3, 2):
         body = {**REPORT, "id": f"bug_{timestamp}", "timestamp": timestamp}

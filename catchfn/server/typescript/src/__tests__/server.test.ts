@@ -88,6 +88,19 @@ describe.each([
     expect(await (await get('/bugs')).json()).toEqual([]);
   });
 
+  it.each([
+    ['id', undefined],
+    ['id', ' '],
+    ['timestamp', undefined],
+    ['timestamp', '2026-01-01'],
+    ['timestamp', 1.5],
+  ])('answers 400 naming %s when it is %j and stores nothing', async (field, value) => {
+    const refused = await post({ ...report, [field]: value });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: expect.stringContaining(field) });
+    expect(await (await get('/bugs')).json()).toEqual([]);
+  });
+
   it('answers 404 for an unknown id', async () => {
     expect((await get('/bugs/missing')).status).toBe(404);
   });
