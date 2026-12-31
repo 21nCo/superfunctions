@@ -1485,12 +1485,12 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   let rest = { lineTo: -1, folded: -1, end: -1 };
   // A further header on that line, remembered when the next one (or the line's end) shows where it ends, so each part
   // of the line is read for one further header only (linear).
-  let further: { key: string; start: number; quotes: Quotes } | null = null;
+  let further: { key: string; start: number; quotes: Quotes; singleQuoted: boolean } | null = null;
   // Where the value of a further header read last ends, when header-like text in it was read as the next header.
   let furtherValue = -1;
   const learnFurther = (to: number) => {
     if (!further) return;
-    const { key, start, quotes } = further;
+    const { key, start, quotes, singleQuoted } = further;
     further = null;
     AUTH_SCHEME.lastIndex = start;
     const from = AUTH_SCHEME.exec(input) ? AUTH_SCHEME.lastIndex : start;
@@ -1550,7 +1550,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
             if (at >= rest.lineTo) typedFold(key, match.index, at);
             continue;
           }
-          further = { key, start, quotes: quotesBefore(match.index, true) };
+          further = { key, start, quotes: quotesBefore(match.index, true), singleQuoted: match[1] === "" && input[match.index - 1] === "'" };
         } else if (separator.lastIndex > rest.end) separator.lastIndex = rest.end;
         continue;
       }
