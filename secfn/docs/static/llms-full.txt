@@ -39,18 +39,18 @@ npm install @secfn/server @secfn/runtime @superfunctions/db hono @hono/node-serv
 
 ## Run a server and read a secret
 
-Call `secfn()` to describe the app. Pass the database and runtime options to
-`createServer()`. This example uses the in-memory database.
+Call `createSecFnServer()` with a database adapter and the runtime options.
+This example uses the in-memory database.
 
 ```ts
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { secfn } from "@secfn/server";
+import { createSecFnServer } from "@secfn/server";
 import { createSecFnRuntime } from "@secfn/runtime";
 
-const secrets = secfn().createServer({
-  database: memoryAdapter(),
+const secrets = createSecFnServer({
+  db: memoryAdapter(),
   basePath: "/secfn",
   encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "local" },
   // Runtime callers send their tenant and namespace as headers. The server checks
@@ -101,11 +101,25 @@ console.log(await runtime.get("DATABASE_URL"));
 
 Set `SECFN_MASTER_KEY` to a long random string before you run it. Token scopes are `secret:<key>`, `set:<name>`, `secret:*`, `set:*` or `*`.
 
-Existing apps can still use the deprecated `createSecFnServer()` with either
-`database` or its deprecated alias `db`. If you supply both, use the same
-adapter for each.
-
 This example has no admin access: without an `authorize` callback every admin route is denied. Before you expose admin routes, add `authorize` and a real session check, and take the admin tenant, namespace and allowed actions from the verified session in `context`. Keep the `x-secfn-*` headers for runtime calls only: callers control them, and only runtime routes check them against a service token. See [server setup](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/server.md).
+
+## Declare and start separately
+
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. You can export the declaration from its own module for
+[schema generation](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/migrations.md). Pass the database and runtime options
+to `createServer()` when you start the app.
+
+```ts
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
+import { secfn } from "@secfn/server";
+
+const declaration = secfn();
+const secrets = declaration.createServer({
+  database: memoryAdapter(),
+  encryption: { masterKey: process.env.SECFN_MASTER_KEY! },
+});
+```
 
 ## Before production
 
@@ -142,9 +156,10 @@ Start with [getting started](https://github.com/21nCo/superfunctions/blob/dev/se
 
 `getSecFnSchema()` supplies the portable `@superfunctions/db` schema. A fresh installation still needs the PostgreSQL-specific version 4 migration for the null-safe secret-set uniqueness constraint. Migrations are the operator's responsibility; server startup does not apply them.
 
-To generate ORM schema files, export the declaration from a file listed in the
-Superfunctions CLI configuration. The CLI can load it without database
-credentials or a master key.
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. To generate ORM schema files with the declaration, export it
+from a file listed in the Superfunctions CLI configuration. The CLI can load
+it without database credentials or a master key.
 
 ```ts
 // secfn-app.ts
@@ -210,9 +225,11 @@ Core contracts and utilities for SecFn V1. The scanner's file, directory, and Gi
 - RBAC, audit event, secret, service token, runtime, and server config types.
 - `SecFnError` variants.
 - `getSecFnSchema()` for `@superfunctions/db` schema discovery.
-- `getSchema()` for the versioned schema `{ version, schemas }`, also used by
-  the `secfn()` declaration in `@secfn/server`. A running server's
-  `getSchema()` returns the table list.
+- `getSchema()` for the versioned schema `{ version, schemas }`. A running
+  server's `getSchema()` returns the table list.
+
+The current source also has `secfn()` in `@secfn/server`, which uses the
+versioned schema. Versions of `@secfn/server` up to 0.0.6 do not export it.
 
 ## Example
 
@@ -336,6 +353,7 @@ with per-call `repeatable_read` transaction support.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 
+See [Declare and start separately](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md#declare-and-start-separately) for the setup available in the current source.
 
 ## Example
 
@@ -538,6 +556,8 @@ Secret sets map members to output names. New sets validate members and output na
 
 
 Create the server with an adapter-backed database, encryption key source, trusted request context, and host authorization. The returned object contains `router`, `vault`, `access`, `rateLimit`, `audit`, `scanner`, and `getSchema()`.
+
+See [Declare and start separately](https://github.com/21nCo/superfunctions/blob/dev/secfn/docs/content/docs/getting-started.md#declare-and-start-separately) for the setup available in the current source.
 
 ```ts
 import type { Adapter } from "@superfunctions/db";

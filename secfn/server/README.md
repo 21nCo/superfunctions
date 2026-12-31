@@ -18,8 +18,10 @@ of database integration readiness.
 
 ## Server setup
 
-Export a SecFn declaration from its own module. The Superfunctions CLI can
-read its versioned schema without a database, network access, or a key.
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. Export a SecFn declaration from its own module. The
+Superfunctions CLI can read its versioned schema without a database, network
+access, or a key.
 
 ```ts
 // secfn-app.ts

@@ -16,9 +16,11 @@ Core contracts and utilities for SecFn V1. The scanner's file, directory, and Gi
 - RBAC, audit event, secret, service token, runtime, and server config types.
 - `SecFnError` variants.
 - `getSecFnSchema()` for `@superfunctions/db` schema discovery.
-- `getSchema()` for the versioned schema `{ version, schemas }`, also used by
-  the `secfn()` declaration in `@secfn/server`. A running server's
-  `getSchema()` returns the table list.
+- `getSchema()` for the versioned schema `{ version, schemas }`. A running
+  server's `getSchema()` returns the table list.
+
+The current source also has `secfn()` in `@secfn/server`, which uses the
+versioned schema. Versions of `@secfn/server` up to 0.0.6 do not export it.
 
 ## Example
 

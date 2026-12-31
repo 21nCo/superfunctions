@@ -5,9 +5,10 @@ description: Apply SecFn's schema and PostgreSQL changes in order.
 
 `getSecFnSchema()` supplies the portable `@superfunctions/db` schema. A fresh installation still needs the PostgreSQL-specific version 4 migration for the null-safe secret-set uniqueness constraint. Migrations are the operator's responsibility; server startup does not apply them.
 
-To generate ORM schema files, export the declaration from a file listed in the
-Superfunctions CLI configuration. The CLI can load it without database
-credentials or a master key.
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. To generate ORM schema files with the declaration, export it
+from a file listed in the Superfunctions CLI configuration. The CLI can load
+it without database credentials or a master key.
 
 ```ts
 // secfn-app.ts

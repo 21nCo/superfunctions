@@ -15,18 +15,18 @@ npm install @secfn/server @secfn/runtime @superfunctions/db hono @hono/node-serv
 
 ## Run a server and read a secret
 
-Call `secfn()` to describe the app. Pass the database and runtime options to
-`createServer()`. This example uses the in-memory database.
+Call `createSecFnServer()` with a database adapter and the runtime options.
+This example uses the in-memory database.
 
 ```ts
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
-import { secfn } from "@secfn/server";
+import { createSecFnServer } from "@secfn/server";
 import { createSecFnRuntime } from "@secfn/runtime";
 
-const secrets = secfn().createServer({
-  database: memoryAdapter(),
+const secrets = createSecFnServer({
+  db: memoryAdapter(),
   basePath: "/secfn",
   encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "local" },
   // Runtime callers send their tenant and namespace as headers. The server checks
@@ -77,11 +77,25 @@ console.log(await runtime.get("DATABASE_URL"));
 
 Set `SECFN_MASTER_KEY` to a long random string before you run it. Token scopes are `secret:<key>`, `set:<name>`, `secret:*`, `set:*` or `*`.
 
-Existing apps can still use the deprecated `createSecFnServer()` with either
-`database` or its deprecated alias `db`. If you supply both, use the same
-adapter for each.
-
 This example has no admin access: without an `authorize` callback every admin route is denied. Before you expose admin routes, add `authorize` and a real session check, and take the admin tenant, namespace and allowed actions from the verified session in `context`. Keep the `x-secfn-*` headers for runtime calls only: callers control them, and only runtime routes check them against a service token. See [server setup](/docs/server).
+
+## Declare and start separately
+
+The current source also has `secfn()` in `@secfn/server`. Versions up to 0.0.6
+do not export it. You can export the declaration from its own module for
+[schema generation](/docs/migrations). Pass the database and runtime options
+to `createServer()` when you start the app.
+
+```ts
+import { memoryAdapter } from "@superfunctions/db/adapters/memory";
+import { secfn } from "@secfn/server";
+
+const declaration = secfn();
+const secrets = declaration.createServer({
+  database: memoryAdapter(),
+  encryption: { masterKey: process.env.SECFN_MASTER_KEY! },
+});
+```
 
 ## Before production
 

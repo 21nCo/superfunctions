@@ -83,7 +83,7 @@ The example's `context` reads tenant and namespace from caller-controlled header
 
 ## Server setup
 
-SecFn does not follow the [common pattern](/docs/common-pattern). It starts in one step with `createSecFnServer({ db, encryption, ... })`, taking `db` instead of a declaration and `createServer({ database })` step. The returned server exposes `getSchema()` for migrations.
+Start the npm example in one step with `createSecFnServer({ db, encryption, ... })`. The current source also supports the [common pattern](/docs/common-pattern) through `secfn()`, which returns a declaration with the versioned schema and a `createServer({ database, ... })` method. Versions of `@secfn/server` up to 0.0.6 do not export `secfn()`.
 
 ## What it works with
 
