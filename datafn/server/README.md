@@ -222,7 +222,14 @@ as a client reaches 80% of a limit, rounded up, before the first
 const server = await createDatafnServer({
   schema,
   database,
-  rateLimit: { enabled: true, maxRequests: 100, windowSeconds: 60 },
+  // Your own code reads the user from the session or token.
+  context: async (request) => ({ userId: await readUserId(request) }),
+  rateLimit: {
+    enabled: true,
+    maxRequests: 100,
+    windowSeconds: 60,
+    keyExtractor: (ctx) => ctx.userId,
+  },
   observability: {
     events: (event) => {
       if (event.type === "datafn.rate_limit_near") {
@@ -234,15 +241,22 @@ const server = await createDatafnServer({
 });
 ```
 
+`keyExtractor` says which client a request counts for. Without it the server
+counts per namespace from `namespaceProvider`. Without either, all users share one
+count: they get one warning together, and one busy user can cause refusals for
+the others.
+
 There is one event per client, action and window. In `best-effort` mode, servers
 that share the cache can each send one. The event holds the `x-request-id` header
-as `requestId`, and never the client key, the path or a network address. The
+as `requestId`, if the request has one, and never the client key, the path or a
+network address. To find the user, look up that id in your own request log. The
 request waits for the receiver, as with the other events, and a receiver that
 fails does not change the answer. Plugin routes send neither this event nor
 `datafn.rate_limited`.
 
 Set `rateLimit.nearLimit` to `{ ratio: 0.5 }` for another mark, or to `false` to
-turn the event off.
+turn the event off. `ratio` must be above 0 and at most 1. With a limit below 5,
+the default mark is the last allowed request.
 
 ### DbMapping
 

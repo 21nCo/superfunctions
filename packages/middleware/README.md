@@ -172,7 +172,8 @@ The request that takes the count from below the mark to the mark or past it
 sends one `rate_limit.near` event (`RateLimitNearEvent`) through
 `observability`. The mark is `ratio` times the limit, rounded up: 80 here. With
 `{}`, `ratio` is 0.8. The event is off unless you set `nearLimit`, and `false`
-turns it off.
+turns it off. (`@datafn/server` turns it on by itself and sends its own event,
+`datafn.rate_limit_near`.)
 
 - The event has the limiter's `component`, the `requestId` of the call if you
   pass one, and `metadata` with `action`, `limit`, `count` and `windowMs`. It
