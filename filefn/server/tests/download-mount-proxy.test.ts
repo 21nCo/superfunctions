@@ -18,7 +18,10 @@ function mountFor(files: DownloadMountFiles<Context>) {
   const diagnostics: DownloadMountDiagnostic[] = [];
   const mount = createDownloadMount({
     files,
-    proxyUrl: (fileId, _versionId, disposition) => `/files/${fileId}/raw?disposition=${disposition}`,
+    proxyUrl: (fileId, versionId, disposition) => {
+      const versionPath = versionId === undefined ? '' : `/versions/${versionId}`;
+      return `/files/${fileId}${versionPath}/raw?disposition=${disposition}`;
+    },
     onDiagnostic: (entry) => diagnostics.push(entry),
   });
   return { mount, diagnostics };
@@ -75,6 +78,24 @@ describe('download mount proxy', () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
   });
 
+  it('uses one content type value for the inline policy and headers', async () => {
+    const bytes = encoder.encode('<p>Inert HTML fixture</p>');
+    const readContentType = vi.fn(() => 'text/html');
+    const stream = new Blob([bytes]).stream();
+    const { mount, getDownloadStream } = mountWithStream(stream);
+    getDownloadStream.mockResolvedValue({
+      fileId: FILE_ID, versionId: VERSION_ID, stream, size: bytes.byteLength,
+      get contentType() { return readContentType(); },
+    });
+
+    const response = await mount.proxy({ fileId: FILE_ID, ctx: OWNER, disposition: 'inline' });
+
+    expect(readContentType).toHaveBeenCalledTimes(1);
+    expect(response.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(response.headers.get('Content-Disposition')).toBe('attachment');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
   it.each([
     ['another file', { fileId: 'file-other' }],
     ['another version', { versionId: 'ver-other' }],
@@ -127,6 +148,24 @@ describe('download mount proxy', () => {
     expect(response.status).toBe(404);
     expect(getVersion).not.toHaveBeenCalled();
     expect(getDownloadStream).not.toHaveBeenCalled();
+  });
+
+  it('returns unavailable without opening a stream when the version cannot stream', async () => {
+    const { mount, diagnostics, getDownloadStream, getVersion } = mountWithStream(new ReadableStream());
+    getVersion.mockResolvedValue({ fileId: FILE_ID, versionId: VERSION_ID, canStream: false });
+    const request = { fileId: FILE_ID, versionId: VERSION_ID, ctx: OWNER };
+
+    const describeResponse = await mount.describe(request);
+    const proxyResponse = await mount.proxy(request);
+
+    expect(describeResponse.status).toBe(500);
+    expect(proxyResponse.status).toBe(describeResponse.status);
+    expect(await proxyResponse.json()).toEqual(await describeResponse.json());
+    expect(getDownloadStream).not.toHaveBeenCalled();
+    expect(diagnostics).toMatchObject([
+      { operation: 'describe', outcome: 'error', reason: 'storage-cannot-stream' },
+      { operation: 'proxy', outcome: 'error', reason: 'storage-cannot-stream' },
+    ]);
   });
 
   it('cancels the stream if response setup fails', async () => {
@@ -190,22 +229,52 @@ describe('download mount proxy', () => {
     expect(diagnostics).toMatchObject([{ operation: 'proxy', outcome: 'proxy' }]);
   });
 
-  it('describes and streams the authorized version from FileFn storage', async () => {
+  it('ends the body with a controlled error and cancels storage on a non-byte chunk', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(RASTER_BYTES);
+        controller.enqueue('not a byte chunk');
+      },
+      cancel,
+    });
+    const { mount, diagnostics } = mountWithStream(stream);
+    const response = await mount.proxy({ fileId: FILE_ID, ctx: OWNER });
+    const reader = response.body!.getReader();
+
+    expect((await reader.read()).value).toEqual(RASTER_BYTES);
+    await expect(reader.read()).rejects.toMatchObject({
+      code: 'FILEFN_DOWNLOAD_UNAVAILABLE', message: 'The download is unavailable',
+    });
+    expect(diagnostics).toMatchObject([
+      { operation: 'proxy', outcome: 'proxy' },
+      { operation: 'proxy', outcome: 'error', reason: 'stream-error', code: 'FILEFN_DOWNLOAD_UNAVAILABLE' },
+    ]);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('follows a descriptor URL to an explicit past version in FileFn storage', async () => {
     const root = await mkdtemp(join(tmpdir(), 'filefn-mount-proxy-'));
     try {
       const fileFn = makeLocalFileFn(root, 'download_mount_proxy');
       const file = await uploadText(fileFn, OWNER, 'fixture.txt', 'FileFn download fixture');
+      const latest = await uploadText(fileFn, OWNER, 'fixture.txt', 'New FileFn fixture', 'docs', { fileId: file.fileId });
+      expect(latest.versionId).not.toBe(file.versionId);
       const { mount } = mountFor(fileFn.services.downloads);
-      const target = { fileId: file.fileId, versionId: file.versionId, ctx: OWNER };
 
-      const descriptor = await mount.describe(target);
+      const descriptor = await mount.describe({ fileId: file.fileId, versionId: file.versionId, ctx: OWNER });
       expect(descriptor.status).toBe(200);
       expect(descriptor.headers.get('Cache-Control')).toBe('no-store');
-      expect(await descriptor.json()).toMatchObject({
-        ok: true, data: { url: `/files/${file.fileId}/raw?disposition=attachment` },
+      const body = await descriptor.json();
+      expect(body).toMatchObject({
+        ok: true, data: { url: `/files/${file.fileId}/versions/${file.versionId}/raw?disposition=attachment` },
       });
 
-      const response = await mount.proxy(target);
+      const url = new URL(body.data.url, 'https://filefn.test');
+      const [, fileId, versionId] = /^\/files\/([^/]+)(?:\/versions\/([^/]+))?\/raw$/.exec(url.pathname)!;
+      const disposition = url.searchParams.get('disposition') === 'inline' ? 'inline' : 'attachment';
+      const response = await mount.proxy({ fileId, versionId, ctx: OWNER, disposition });
       expect(response.status).toBe(200);
       expect(response.headers.get('Content-Disposition')).toMatch(/^attachment;/);
       expect(await response.text()).toBe('FileFn download fixture');

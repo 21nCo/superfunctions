@@ -544,6 +544,8 @@ async function authorizeDownloadTarget<Ctx>(
   return { versionId: targetVersionId, canStream: version.canStream };
 }
 
+const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)!.get!;
+
 function guardDownloadStream(
   reader: ReadableStreamDefaultReader<unknown>,
   onStreamError: (error: unknown) => FileFnError,
@@ -573,6 +575,11 @@ function guardDownloadStream(
           release(current);
           controller.close();
           return;
+        }
+        // The intrinsic checks the typed array's brand, including across realms.
+        if (typedArrayTag.call(value) !== 'Uint8Array') {
+          void current.cancel().catch(() => {});
+          throw new TypeError('Download stream must yield Uint8Array chunks');
         }
         controller.enqueue(value as Uint8Array);
       } catch (error) {
@@ -742,17 +749,21 @@ export function createDownloadMount<Ctx>(options: DownloadMountOptions<Ctx>): Do
       let openedStream: ReadableStream | undefined;
       let openedReader: ReadableStreamDefaultReader<unknown> | undefined;
       try {
-        const { versionId: targetVersionId } = await authorizeDownloadTarget(files, fileId, versionId, ctx);
+        const { versionId: targetVersionId, canStream } = await authorizeDownloadTarget(files, fileId, versionId, ctx);
         verified = true;
+        if (canStream !== true) {
+          return failed('proxy', metadata, undefined, { reason: 'storage-cannot-stream', verified });
+        }
         const result = await files.getDownloadStream(fileId, targetVersionId, ctx);
         openedStream = result.stream;
         if (result.fileId !== fileId || result.versionId !== targetVersionId) {
           return failed('proxy', metadata, undefined, { reason: 'stream-target-mismatch', verified });
         }
-        const headers = buildDownloadHeaders(result);
+        const { contentType, size, fileName } = result;
+        const headers = buildDownloadHeaders({ contentType, size, fileName });
         // Inline only when asked for and the type is safe; a download by default.
         if (disposition !== 'inline') {
-          headers['Content-Disposition'] = contentDisposition('attachment', result.fileName);
+          headers['Content-Disposition'] = contentDisposition('attachment', fileName);
         }
         openedReader = openedStream.getReader();
         const stream = guardDownloadStream(openedReader, (error) => {
