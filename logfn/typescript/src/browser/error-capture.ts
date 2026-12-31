@@ -8,10 +8,11 @@ import { isErrorValue } from "../pipeline/redact.js";
 // Both package entry points can carry their own copy of this module. Share
 // the page's pending beforeunload hooks across them, through async wrappers.
 const BEFORE_UNLOAD_FLUSHES = Symbol.for("@logfn/core:before-unload-flushes");
-type FlushPage = Window & { [BEFORE_UNLOAD_FLUSHES]?: number };
+type UnloadFlushes = { count: number; done: Promise<void>; finish: () => void };
+type FlushPage = Window & { [BEFORE_UNLOAD_FLUSHES]?: UnloadFlushes };
 
-export function hasBeforeUnloadFlush(page: FlushPage): boolean {
-  return (page[BEFORE_UNLOAD_FLUSHES] ?? 0) > 0;
+export function beforeUnloadFlushDone(page: FlushPage): Promise<void> | undefined {
+  return page[BEFORE_UNLOAD_FLUSHES]?.done;
 }
 
 /**
@@ -80,15 +81,23 @@ export function attachFlushHooks(logger: Logger): () => void {
 
   const page: FlushPage = window;
   const unloadHandler = async () => {
-    page[BEFORE_UNLOAD_FLUSHES] = (page[BEFORE_UNLOAD_FLUSHES] ?? 0) + 1;
+    let pending = page[BEFORE_UNLOAD_FLUSHES];
+    if (!pending) {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => { finish = resolve; });
+      pending = page[BEFORE_UNLOAD_FLUSHES] = { count: 0, done, finish };
+    }
+    pending.count += 1;
     try {
       await logger.flush();
     } catch {
       // Best effort
     } finally {
-      const remaining = (page[BEFORE_UNLOAD_FLUSHES] ?? 1) - 1;
-      if (remaining > 0) page[BEFORE_UNLOAD_FLUSHES] = remaining;
-      else delete page[BEFORE_UNLOAD_FLUSHES];
+      pending.count -= 1;
+      if (pending.count === 0) {
+        delete page[BEFORE_UNLOAD_FLUSHES];
+        pending.finish();
+      }
     }
   };
 

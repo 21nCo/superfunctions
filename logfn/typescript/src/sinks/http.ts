@@ -3,7 +3,7 @@
  */
 
 import type { LogEvent, PipelineStage, Sink } from "../types.js";
-import { hasBeforeUnloadFlush } from "../browser/error-capture.js";
+import { beforeUnloadFlushDone } from "../browser/error-capture.js";
 import { ignoreRejection, isSensitiveKey, redactSecFn, setOwn, toError, type RedactionOptions } from "../pipeline/redact.js";
 import { sanitizeEvent, validateAndSerialize } from "../validation.js";
 import { IndexedDbQueue, type StoredEvent } from "./indexeddb-queue.js";
@@ -182,7 +182,8 @@ type StoredFlush = { position: number; written: Set<number>; failures: StoredFai
  * once measured. `done`: sent or dropped. `keep`: under way at a handover, so it is queued
  * again if that fails; false once it was.
  */
-type MemoryEvent = { event: LogEvent; position: number; bytes?: number; done?: boolean; keep?: boolean };
+type MemoryEvent = { event: LogEvent; position: number; bytes?: number; done?: boolean; keep?: boolean; retry?: MemoryRetry };
+type MemoryRetry = { index: number; at: number; failure: DeliveryFailure };
 type AttemptResult = { kind: "sent" } | ({ kind: "retry" | "fail" } & DeliveryFailure);
 
 function positiveInteger(value: number | undefined, fallback: number, name: string): number {
@@ -377,6 +378,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   let draining: Promise<void> | null = null;
   let retryPaused = false;
   let endBackoff: (() => void) | undefined;
+  let memoryRetryTimer: Timer | undefined;
+  let waitingForUnload: Promise<void> | undefined;
   let deferredForUnload = false;
   // Background timers never keep a Node process alive, but while a caller
   // awaits flush() or close() the retry backoff and request timeout must.
@@ -486,7 +489,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   }
 
   function pendingUnload(): boolean {
-    return !closed && page !== undefined && hasBeforeUnloadFlush(page);
+    return !closed && page !== undefined && beforeUnloadFlushDone(page) !== undefined;
   }
 
   function deferForUnload(limit: number): boolean {
@@ -592,23 +595,34 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   }
 
-  async function deliver(items: MemoryEvent[]): Promise<DeliveryFailure | null> {
-    let failure: DeliveryFailure = { error: new Error("not sent") };
-    for (let index = 0; index < attempts; index++) {
-      if (index > 0) {
-        if (retryBlocked(items)) break;
-        // Exponential backoff with jitter
-        await delay(backoffMs * Math.pow(2, index - 1) + Math.random() * 100);
-        if (retryBlocked(items)) break;
-      }
+  async function deliver(items: MemoryEvent[], retry?: MemoryRetry): Promise<DeliveryFailure | null> {
+    let index = retry?.index ?? 0;
+    if (retry) {
+      for (const item of items) item.retry = undefined;
+      if (index === attempts) return retry.failure;
+    }
+    for (;;) {
       // A handover may have sent the events meanwhile.
       if (items.every(({ done }) => done)) return null;
       const result = await attempt(items);
       if (result.kind === "sent") return null;
-      failure = result;
-      if (result.kind === "fail") break;
+      index = result.kind === "fail" ? attempts : index + 1;
+      // Plan the next retry once. If beforeunload cuts the wait short, the
+      // original attempt number and deadline travel with the requeued events.
+      const wait = result.kind === "retry" && index < attempts
+        ? backoffMs * Math.pow(2, index - 1) + Math.random() * 100
+        : 0;
+      const at = Date.now() + wait;
+      if (index < attempts && !retryBlocked(items)) {
+        await delay(wait);
+        if (!retryBlocked(items)) continue;
+      }
+      if (!retryPaused && !parked() && pendingUnload() && items.some(({ keep }) => keep)) {
+        const retry = { index, at, failure: result };
+        for (const item of items) item.retry = retry;
+      }
+      return result;
     }
-    return failure;
   }
 
   function clearFlushTimer(): void {
@@ -880,6 +894,28 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     }
   }
 
+  function waitForMemoryRetry(retry: MemoryRetry | undefined): boolean {
+    if (!retry) return false;
+    const unloading = !closed && page ? beforeUnloadFlushDone(page) : undefined;
+    if (unloading) {
+      if (waitingForUnload !== unloading) {
+        waitingForUnload = unloading;
+        void unloading.then(() => {
+          waitingForUnload = undefined;
+          if (queue[0]?.retry) void drain();
+        });
+      }
+      return true;
+    }
+    const remaining = retry.at - Date.now();
+    if (remaining <= 0) return false;
+    memoryRetryTimer = startTimer(() => {
+      memoryRetryTimer = undefined;
+      void drain();
+    }, remaining);
+    return true;
+  }
+
   // Sends the events queued when it starts, one batch at a time. Later events
   // are picked up by the next drain so a flush cannot be held open forever.
   // The guard is set before any caller code runs: fetch, onDrop and onError
@@ -890,11 +926,14 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
   function drain(limit = stored ? Infinity : accepted, only?: (id: number) => boolean): Promise<void> {
     if (draining) return draining;
     clearFlushTimer();
+    stopTimer(memoryRetryTimer);
+    memoryRetryTimer = undefined;
     if (parked()) {
       handOver();
       return Promise.resolve();
     }
     if (deferForUnload(limit)) return Promise.resolve();
+    if (waitForMemoryRetry(queue[0]?.retry)) return Promise.resolve();
     let settle!: () => void;
     const current = new Promise<void>((resolve) => {
       settle = resolve;
@@ -908,13 +947,16 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           // A handover can remove an entry or put an earlier one back.
           const start = queue.findIndex(({ position }) => position > sentThrough);
           if (start === -1 || queue[start].position > limit) break;
+          const retry = queue[start].retry;
+          if (start !== 0 && retry) break;
           let end = start + 1;
-          while (end < queue.length && end - start < batchSize && queue[end].position <= limit) end += 1;
+          while (end < queue.length && end - start < batchSize && queue[end].position <= limit &&
+            queue[end].retry === retry) end += 1;
           const batch = queue.splice(start, end - start);
           sentThrough = batch[batch.length - 1].position;
           active = batch;
           retryPaused = false;
-          const failure = await deliver(batch).catch((error): DeliveryFailure => ({ error: toError(error) }));
+          const failure = await deliver(batch, retry).catch((error): DeliveryFailure => ({ error: toError(error) }));
           // An open handover can still send its events; it queues them if not.
           const failed = failure ? batch.filter((item) => !item.done && !handed.has(item)) : [];
           const kept = parked() ? failed : failed.filter(({ keep }) => keep);
@@ -923,6 +965,8 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
           active = [];
           if (kept.length > 0) requeue(kept);
           progressed();
+          // Recheck the retry deadline before taking another memory batch.
+          if (queue[0]?.retry) break;
         }
       } finally {
         draining = null;
@@ -940,6 +984,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     if (parked()) {
       if (queue.length > 0 && accepted > offered) scheduleFlush();
     } else if (
+      queue[0]?.retry ||
       (queue.length >= batchSize && !queue.every(({ event }) => fetchLogged.has(event))) ||
       sendableStored() - storedDiagnostics >= batchSize
     ) {
@@ -1120,6 +1165,7 @@ export function sinkHttp(options: HttpSinkOptions): HttpSink {
     try {
       // A durable flush may find nothing to send and leave later events to the timer.
       if (!stored && !unloading) clearFlushTimer();
+      if (unloading && retryBlocked(active)) endBackoff?.();
       const failure = stored && !storedClosed ? await flushStored(stored) : null;
       if (parked() || (unloading && accepted > offered)) handOver();
       let first = true;

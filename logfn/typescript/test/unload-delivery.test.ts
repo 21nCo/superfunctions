@@ -691,22 +691,28 @@ describe("memory queue of a hidden or closing page", () => {
     expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 2, dropped: 0 });
   });
 
-  it("keeps the retry delay when the collector fails during visible beforeunload", async () => {
+  it.each([0, 2_000])("keeps the retry delay through visible beforeunload (already waited %i ms)", async (elapsed) => {
     const { fetch, replies, seen } = openFetch();
     const { sink } = hooked(fetch, { batch: 1, retry: { attempts: 2, backoffMs: 5_000 } });
     sink([eventOf("a", LIMIT + 1)]);
+    if (elapsed > 0) {
+      replies[0].resolve(unavailable);
+      await vi.advanceTimersByTimeAsync(elapsed);
+    }
     unload();
     await settle();
-    replies[0].resolve(unavailable);
-    await vi.advanceTimersByTimeAsync(4_999);
+    if (elapsed === 0) replies[0].resolve(unavailable);
+    await vi.advanceTimersByTimeAsync(4_999 - elapsed);
     expect(seen()).toEqual([["a", false]]);
     expect(sink.stats()).toMatchObject({ queued: 1, inFlight: 0, sent: 0, dropped: 0 });
 
     await vi.advanceTimersByTimeAsync(101);
     expect(seen()).toEqual([["a", false], ["a", false]]);
-    replies[1].resolve(ok);
+    replies[1].resolve(unavailable);
     await settle();
-    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 1, dropped: 0 });
+    expect(sink.stats()).toMatchObject({ queued: 0, inFlight: 0, sent: 0, dropped: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(seen()).toHaveLength(2);
   });
 
   it.each([false, true])("requeues a retry on hide without waiting for backoff (already waiting: %s)", async (alreadyWaiting) => {
