@@ -409,8 +409,13 @@ export function createStoreBackedAuthFnPlacementDirectory(
     throw new AuthFnConfigError('AuthFn placement requires compareAndSet support');
   }
   return {
-    async get(identityKey) {
-      return parsePlacement(await store.get(placementKey(identityKey)));
+    async get(identityKey, { rejectUnreadable = false } = {}) {
+      const raw = await store.get(placementKey(identityKey));
+      const placement = parsePlacement(raw);
+      if (rejectUnreadable && raw !== null && placement?.identityKey !== identityKey) {
+        throw new AuthFnPlacementDirectoryUnavailableError();
+      }
+      return placement;
     },
     async putIfAbsent(placement) {
       validatePlacement(placement);
@@ -601,7 +606,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
   async function loadPlacement(
     identityKey: string,
     cacheMode: PlacementCacheMode,
-    abandoned?: AbortSignal
+    abandoned?: AbortSignal,
+    rejectUnreadable = false
   ): Promise<AuthFnIdentityPlacement | null> {
     const cached = cache.get(identityKey);
     if (
@@ -614,7 +620,8 @@ export function createAuthFnCanonicalGateway<TTarget>(
     }
     let placement: AuthFnIdentityPlacement | null;
     try {
-      placement = await options.placementDirectory.get(identityKey);
+      const directory = options.placementDirectory;
+      placement = rejectUnreadable ? await directory.get(identityKey, { rejectUnreadable }) : await directory.get(identityKey);
     } catch {
       throw new AuthFnPlacementDirectoryUnavailableError();
     }
@@ -630,7 +637,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     cacheMode: PlacementCacheMode,
     abandoned?: AbortSignal
   ): Promise<AuthFnIdentityPlacement> {
-    const existing = await loadPlacement(identity.identityKey, cacheMode, abandoned);
+    const existing = oauthEndpointOf(request)
+      ? await readOAuthRouting(request, (signal) => loadPlacement(identity.identityKey, cacheMode, signal, true))
+      : await loadPlacement(identity.identityKey, cacheMode, abandoned);
     if (existing) return requireActivePlacement(existing);
     if (!identity.allowInitialPlacement) {
       throw new AuthFnRegionNotFoundError('Identity placement is not active');
@@ -710,6 +719,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
       clearTimeout(timer);
       if (onAbort) signal.removeEventListener('abort', onAbort);
     }
+  }
+
+  async function readOAuthRouting<T>(request: Request, read: (abandoned: AbortSignal) => Promise<T>): Promise<T> {
+    const result = await boundedPlacementRead(read, request.signal, Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS);
+    if (!result.settled) {
+      throw result.reason === 'aborted' ? canceledBodyError() : new AuthFnPlacementDirectoryUnavailableError();
+    }
+    return result.value;
   }
 
   /**
@@ -861,6 +878,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
       // A placement that ended while it was cached here answers as an uncached one does.
       if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable'].includes(inactive)) {
         cancelBody(response.body);
+        if (inactive === 'absent') {
+          await readOAuthRouting(ingress, (signal) => loadPlacement(identity.identityKey, 'bypass', signal, true));
+        }
         return fail(cellRefusalError(inactive));
       }
     }
@@ -1004,7 +1024,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
               deadline: interrupted ? 0 : bodyDeadline
             });
           }
-        } else {
+        } else if (!oauthEndpoint) {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
         }
@@ -1026,11 +1046,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
           if (oauthEndpoint) {
             const { parameter } = await readOAuthCredential(sanitizedRequest.clone(), oauthEndpoint);
             if (parameter === 'refresh_token') invalidGrant = 'Refresh token is invalid';
-            const read = await boundedPlacementRead(resolve, request.signal, Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS);
-            if (!read.settled) {
-              throw read.reason === 'aborted' ? canceledBodyError() : new AuthFnPlacementDirectoryUnavailableError();
-            }
-            identity = read.value;
+            identity = await readOAuthRouting(request, resolve);
           } else {
             identity = await resolve();
           }

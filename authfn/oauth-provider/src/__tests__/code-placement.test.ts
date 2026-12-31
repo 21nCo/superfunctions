@@ -1,5 +1,6 @@
 import { authfn, type AuthFnRuntimeConfig } from 'authfn';
 import {
+  createAuthFnBearerIdentityResolver,
   createAuthFnOAuthRequestIdentityResolver,
   createInMemoryAuthFnCredentialPlacementIndex,
   hashAuthFnCredential,
@@ -33,7 +34,8 @@ const identityKeyForUserId = (userId: string) => `user:${userId}`;
 async function createRegion(
   regionId: string,
   index?: AuthFnCredentialPlacementIndex,
-  regions?: AuthFnMultiRegionRegionConfig[]
+  regions?: AuthFnMultiRegionRegionConfig[],
+  rememberConsent = true
 ) {
   const cell = await setupProvider({ email: `${regionId}@example.com` });
   const server = authfn({
@@ -51,14 +53,16 @@ async function createRegion(
         resources: [{ resource: RESOURCE, scopes: ['example:read'] }],
         now: cell.now,
         loginRequired: () => new Response(null, { status: 401 }),
-        consent: () => new Response(null, { status: 500 })
+        consent: ({ params, decisionUrl }) => Response.json({ params, decisionUrl })
       }
     }
   });
-  const store = { database: cell.database };
-  const triple = { clientId: APP.clientId, userId: cell.user.id, resource: RESOURCE };
-  const generation = await readGeneration(store, triple);
-  await recordConsent(store, { ...triple, scopes: ['example:read'], generation, now: cell.now() });
+  if (rememberConsent) {
+    const store = { database: cell.database };
+    const triple = { clientId: APP.clientId, userId: cell.user.id, resource: RESOURCE };
+    const generation = await readGeneration(store, triple);
+    await recordConsent(store, { ...triple, scopes: ['example:read'], generation, now: cell.now() });
+  }
   const authorize = (origin = ORIGIN) => {
     const query = cell.authorizeQuery({ resource: RESOURCE, scope: 'example:read' }, APP);
     return server.router.handle(new Request(`${origin}/auth/oauth/authorize?${query}`, { headers: { cookie: cell.cookie } }));
@@ -68,7 +72,7 @@ async function createRegion(
 }
 
 /** Two regions behind one gateway. `calls` names the region of every request that reached one. */
-async function createRegions() {
+async function createRegions(rememberConsent = true) {
   let failing = false;
   let now = () => new Date(0);
   const memory = createInMemoryAuthFnCredentialPlacementIndex({ now: () => now() });
@@ -78,7 +82,7 @@ async function createRegions() {
     put: (input) => guard(() => memory.put(input)),
     locate: (hash) => guard(() => memory.locate!(hash))
   };
-  const [us, eu] = await Promise.all(REGIONS.map((regionId) => createRegion(regionId, index)));
+  const [us, eu] = await Promise.all(REGIONS.map((regionId) => createRegion(regionId, index, undefined, rememberConsent)));
   now = eu.now;
   const placementDirectory = createInMemoryAuthFnPlacementDirectory([us, eu].map((region, at) => ({
     identityKey: identityKeyForUserId(region.user.id), regionId: REGIONS[at], epoch: 1, state: 'active', updatedAt: now()
@@ -103,12 +107,24 @@ async function createRegions() {
     })!
   }]));
   const calls: string[] = [];
+  const resolveOAuthRequest = createAuthFnOAuthRequestIdentityResolver({ index });
   const gateway = createAuthFnCanonicalGateway<string>({
     publicAuthority: ORIGIN,
     placementDirectory,
     keyring,
-    resolveIdentity: createAuthFnOAuthRequestIdentityResolver({ index }),
+    resolveIdentity: (request) => {
+      // Stand-in for the application's verified browser-session resolver.
+      if (new URL(request.url).pathname === '/auth/oauth/authorize' && request.headers.get('cookie') === eu.cookie) {
+        return { identityKey: identityKeyForUserId(eu.user.id), allowInitialPlacement: false };
+      }
+      return resolveOAuthRequest(request);
+    },
     oauthCredentialErrors: true,
+    resourceRoutes: {
+      classify: (request) => new URL(request.url).pathname === '/test-resource' ? 'api' : null,
+      resolveIdentity: createAuthFnBearerIdentityResolver({ index }),
+      challenge: () => new Response(null, { status: 401 })
+    },
     selectInitialRegion: () => { throw new Error('a sign-in request never places a user'); },
     resolveCell: (regionId) => ({ regionId, audience: `cell:${regionId}`, target: regionId }),
     dispatch: async (regionId, request) => {
@@ -130,6 +146,7 @@ async function createRegions() {
     eu,
     index,
     calls,
+    request: (request: Request) => gateway.handle(request),
     failIndex: (value: boolean) => { failing = value; },
     exchange: (code: string) => post('token', {
       grant_type: 'authorization_code', code, redirect_uri: APP.redirectUris[0], code_verifier: RFC7636_VERIFIER
@@ -142,6 +159,47 @@ async function createRegions() {
 }
 
 describe('a sign-in at one gateway in front of two regions', () => {
+  it('keeps authorization codes out of bearer routing', async () => {
+    const { eu, calls, request } = await createRegions();
+    const code = await eu.code();
+    const bearer = (value: string) => request(new Request(`${ORIGIN}/test-resource`, {
+      headers: { authorization: `Bearer ${value}` }
+    }));
+    const known = await bearer(code);
+    const unknown = await bearer('test-unknown-token');
+    expect([known.status, await known.text()]).toEqual([unknown.status, await unknown.text()]);
+    expect(known.status).toBe(401);
+    expect(calls).toEqual([]);
+  });
+
+  it('sends browser authorization through the gateway to the signed cell', async () => {
+    const { eu, calls, request, exchange } = await createRegions(false);
+    const query = eu.authorizeQuery({ resource: RESOURCE, scope: 'example:read' }, APP);
+    const response = await request(new Request(`${ORIGIN}/auth/oauth/authorize?${query}`, {
+      headers: { cookie: eu.cookie }
+    }));
+    const consent = await response.json() as { params: Record<string, string>; decisionUrl: string };
+    expect(consent.decisionUrl).toBe(`${ORIGIN}/auth/oauth/authorize`);
+    const approved = await request(new Request(consent.decisionUrl, {
+      method: 'POST',
+      headers: { cookie: eu.cookie, 'content-type': 'application/json', 'x-authfn-csrf': eu.session.csrfToken },
+      body: JSON.stringify({ ...consent.params, decision: 'approve' })
+    }));
+    const result = await approved.json() as { data: { redirectTo: string } };
+    const code = new URL(result.data.redirectTo).searchParams.get('code')!;
+    expect((await exchange(code)).status).toBe(200);
+    expect(calls).toEqual(['eu-west-1', 'eu-west-1', 'eu-west-1']);
+  });
+
+  it('leaves no grant or code rows when the placement write fails', async () => {
+    const { eu, failIndex } = await createRegions();
+    failIndex(true);
+    expect((await eu.authorize()).status).toBe(503);
+    for (const model of ['oauth_provider_grants', 'oauth_provider_codes']) {
+      expect(await eu.database.findMany({ model, where: [], namespace: 'authfn' })).toEqual([]);
+    }
+  });
+
   it('exchanges, refreshes and revokes in the home region alone', async () => {
     const { eu, calls, exchange, refresh, revoke, isActive } = await createRegions();
     const first = await exchange(await eu.code());

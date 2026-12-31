@@ -84,6 +84,12 @@ export function hashAuthFnCredential(credential: string): string {
   return hashSecret(credential);
 }
 
+/** Derives an OAuth code's placement key from its stored hash. */
+export function hashAuthFnOAuthCodePlacement(codeHash: string): string {
+  // The separator is outside the bearer credential alphabet.
+  return hashAuthFnCredential(`oauth-code:${codeHash}`);
+}
+
 /** Fixture and single-process index with the same semantics as the store-backed index. */
 export function createInMemoryAuthFnCredentialPlacementIndex(
   options: AuthFnCredentialPlacementIndexOptions & { entries?: AuthFnCredentialPlacementWrite[] } = {}
@@ -221,15 +227,14 @@ export function createAuthFnBearerIdentityResolver(
   const { index } = options;
   return async (request) => {
     const credential = readBearerCredential(request.headers.get('authorization'));
-    return credential ? lookUpIdentity(credential, (credentialHash) => index.resolve(credentialHash)) : null;
+    return credential ? lookUpIdentity(hashAuthFnCredential(credential), (hash) => index.resolve(hash)) : null;
   };
 }
 
 async function lookUpIdentity(
-  credential: string,
+  credentialHash: string,
   read: (credentialHash: string) => Promise<AuthFnCredentialPlacementEntry | null>
 ): Promise<AuthFnGatewayIdentity | null> {
-  const credentialHash = hashAuthFnCredential(credential);
   let entry: AuthFnCredentialPlacementEntry | null;
   try {
     entry = await read(credentialHash);
@@ -265,8 +270,9 @@ export function createAuthFnOAuthRequestIdentityResolver(
   return async (request) => {
     const endpoint = matchOAuthCredentialEndpoint(request, basePath);
     if (!endpoint) return null;
-    const { credential } = await readOAuthCredential(request, endpoint);
-    return lookUpIdentity(credential, (credentialHash) => index.locate!(credentialHash));
+    const { credential, parameter } = await readOAuthCredential(request, endpoint);
+    const hash = hashAuthFnCredential(credential);
+    return lookUpIdentity(parameter === 'code' ? hashAuthFnOAuthCodePlacement(hash) : hash, (key) => index.locate!(key));
   };
 }
 

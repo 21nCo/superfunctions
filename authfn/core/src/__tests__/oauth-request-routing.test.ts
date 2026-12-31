@@ -3,11 +3,13 @@ import {
   createAuthFnOAuthRequestIdentityResolver,
   createInMemoryAuthFnCredentialPlacementIndex,
   createStoreBackedAuthFnCredentialPlacementIndex,
+  createStoreBackedAuthFnPlacementDirectory,
   hashAuthFnCredential,
   type AuthFnCanonicalGatewayOptions,
   type AuthFnCredentialPlacementIndex
 } from '@authfn/multi-region';
 import { describe, expect, it, vi } from 'vitest';
+import { hashAuthFnOAuthCodePlacement } from '../core/credential-placement.js';
 import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/index.js';
 import { AUTHORITY, createHarness, placement } from './gateway-harness.js';
 
@@ -27,7 +29,9 @@ const codeForm = (code = CODE) => `grant_type=authorization_code&code=${code}`;
 const refreshForm = (token = REFRESH) => `grant_type=refresh_token&refresh_token=${token}`;
 
 const write = (credential: string, ttlMs = HOUR) => ({
-  credentialHash: hashAuthFnCredential(credential),
+  credentialHash: credential === CODE
+    ? hashAuthFnOAuthCodePlacement(hashAuthFnCredential(credential))
+    : hashAuthFnCredential(credential),
   identityKey: 'person:ada',
   expiresAt: new Date(START + ttlMs)
 });
@@ -45,8 +49,8 @@ async function setup(
     resolveIdentity: createAuthFnOAuthRequestIdentityResolver({ index }),
     ...options
   });
-  const post = (path: string, body: BodyInit, headers = FORM) =>
-    harness.send(path, headers, { method: 'POST', body, duplex: 'half' } as RequestInit);
+  const post = (path: string, body: BodyInit, headers = FORM, signal?: AbortSignal) =>
+    harness.send(path, headers, { method: 'POST', body, signal, duplex: 'half' } as RequestInit);
   return { ...harness, clock, index, post };
 }
 
@@ -142,6 +146,71 @@ describe('createAuthFnOAuthRequestIdentityResolver', () => {
 });
 
 describe('gateway answers for sign-in requests', () => {
+  it('distinguishes a damaged placement from a missing placement', async () => {
+    let raw: string | null = '{"damaged":true}';
+    const placementDirectory = createStoreBackedAuthFnPlacementDirectory({
+      ...createMemoryAtomicKVStore(),
+      get: async () => raw
+    });
+    const { dispatched, post } = await setup({ oauthCredentialErrors: true, placementDirectory });
+    for (const [path, body] of [[TOKEN, codeForm()], [REVOKE, `token=${REFRESH}`]]) {
+      const response = await post(path, body);
+      expect([response.status, await response.json()]).toEqual([503, UNAVAILABLE]);
+    }
+    raw = null;
+    expect((await post(TOKEN, codeForm())).status).toBe(400);
+    const revoked = await post(REVOKE, `token=${REFRESH}`);
+    expect([revoked.status, await revoked.text()]).toEqual([200, '']);
+    expect(dispatched).toEqual([]);
+  });
+
+  it.each([false, true])('bounds a stalled placement read (retry=%s)', async (retry) => {
+    vi.useFakeTimers();
+    try {
+      const get = vi.fn()
+        .mockImplementationOnce(() => retry ? JSON.stringify(placement('us-east-1', 1)) : new Promise(() => undefined))
+        .mockImplementation(() => new Promise(() => undefined));
+      const placementDirectory = createStoreBackedAuthFnPlacementDirectory({
+        ...createMemoryAtomicKVStore(),
+        get
+      });
+      const { dispatched, post } = await setup({ oauthCredentialErrors: true, placementDirectory });
+      const settled = vi.fn();
+      void post(TOKEN, codeForm()).then(settled);
+      await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(retry ? 2 : 1));
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 503 }));
+      expect(dispatched).toHaveLength(retry ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting for the placement directory when the caller leaves', async () => {
+    const get = vi.fn(() => new Promise<string | null>(() => undefined));
+    const placementDirectory = createStoreBackedAuthFnPlacementDirectory({ ...createMemoryAtomicKVStore(), get });
+    const { dispatched, post } = await setup({ oauthCredentialErrors: true, placementDirectory });
+    const caller = new AbortController();
+    const pending = post(TOKEN, codeForm(), FORM, caller.signal);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    caller.abort();
+    const response = await pending;
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('answers invalid_request when reading the form stream fails', async () => {
+    const { dispatched, post } = await setup();
+    const response = await post(TOKEN, new ReadableStream({
+      start: (controller) => controller.error(new Error('test body read failed'))
+    }));
+    expect([response.status, await response.json()]).toEqual([
+      400, { error: 'invalid_request', error_description: 'Request body could not be read' }
+    ]);
+    expect(dispatched).toEqual([]);
+  });
+
   it.each([
     [TOKEN, codeForm()],
     [TOKEN, refreshForm()],

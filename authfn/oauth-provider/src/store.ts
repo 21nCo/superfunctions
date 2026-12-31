@@ -5,6 +5,7 @@ import {
   type AuthFnSchemaDefinition
 } from 'authfn';
 import { findActiveApiKeyOwner } from 'authfn/core/api-keys';
+import { hashAuthFnOAuthCodePlacement } from 'authfn/core/credential-placement';
 import {
   AUTHFN_OAUTH_PLACEMENT_INDEX_ID_REQUIRED,
   AUTHFN_OAUTH_TOKEN_INVENTORY_TIMED_OUT,
@@ -12,7 +13,6 @@ import {
   AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS,
   authFnRetirementRecordIndexId,
   awaitAuthFnPlacementDeadline,
-  indexAuthFnCredentialPlacement,
   indexAuthFnCredentialPlacements,
   retireAuthFnCredentialPlacement,
   retireAuthFnCredentialPlacements,
@@ -410,26 +410,29 @@ export async function createGrantWithCode(
 ): Promise<{ grantId: string; code: string }> {
   const { redirectUri, codeChallenge, now, ...shared } = input;
   const placement = placementOf(store); // A misconfigured placement fails before any write.
-  const grant = await createGrant(store, { ...shared, now });
-
   const code = createSecret('oac');
+  const codeHash = hashSecret(code);
+  const expiresAt = addSeconds(now, OAUTH_AUTHORIZATION_CODE_TTL_SECONDS);
+  const retire = placement && await indexAuthFnCredentialPlacements(placement, [
+    { credentialHash: hashAuthFnOAuthCodePlacement(codeHash), userId: shared.userId, expiresAt }
+  ]);
+  const onWriteFailure = (error: unknown): never => {
+    void retire?.().catch(() => undefined);
+    throw error;
+  };
+  const grant = await createGrant(store, { ...shared, now }).catch(onWriteFailure);
   const record: OAuthAuthorizationCodeRecord = {
     ...shared,
     id: createIdentifier(CODE_ID_PREFIX),
-    codeHash: hashSecret(code),
+    codeHash,
     grantId: grant.id,
     redirectUri,
     codeChallenge,
-    expiresAt: addSeconds(now, OAUTH_AUTHORIZATION_CODE_TTL_SECONDS),
+    expiresAt,
     consumedAt: null,
     createdAt: now
   };
-  await insertForUser(store, MODELS.codes, record);
-  // Before the code is returned, so a gateway can route its exchange to this region.
-  if (placement) {
-    const { codeHash: credentialHash, userId, expiresAt } = record;
-    await indexAuthFnCredentialPlacement(placement, { credentialHash, userId, expiresAt });
-  }
+  await insertForUser(store, MODELS.codes, record).catch(onWriteFailure);
   return { grantId: grant.id, code };
 }
 
