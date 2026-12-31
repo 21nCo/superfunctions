@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.55
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
 ## 0.0.54
 
-- Update exact UIfn pins for `@uifn/core` 0.0.53; no code changes.
+- Update the exact Core, DOM, and adapter-kit dependencies.
 
 ## 0.0.53
 

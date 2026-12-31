@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.54
+
+- Release alongside `@uifn/registry` 0.0.54 so the `uifn` front door matches both; no code changes.
+
 ## 0.0.53
 
-- Release alongside `@uifn/registry` 0.0.53 so the `uifn` front door matches both; no code changes.
+- Align Core with the UIfn front door and Registry for the Solid packaging fix.
 
 ## 0.0.52
 

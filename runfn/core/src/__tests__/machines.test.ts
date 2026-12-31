@@ -945,6 +945,17 @@ describe("provider boundary", () => {
     expect(match("example key phrase")).toBe(false);
   });
 
+  it("recognizes a key escaped twice in JSON but not three times", () => {
+    const match = secretMatcher(['test-"käse\\key"']);
+    const once = String.raw`test-\"k\u00e4se\\key\"`;
+    const twice = JSON.stringify(once).slice(1, -1);
+    for (const text of [once, twice, twice.replace("e4", "E4"), encodeURIComponent(twice)]) {
+      expect(match("before " + text + " after")).toBe(true);
+    }
+    expect(match(JSON.stringify(twice).slice(1, -1))).toBe(false);
+    expect(match(String.raw`before test-\\\"k\\u00e4se\\\\other\\\" after`)).toBe(false);
+  });
+
   it.each(forms)("discards unsafe error details in form %s", async (value) => {
     const hiddenGetter = vi.fn(() => value);
     const { machines } = setup(createInMemoryAdapter({

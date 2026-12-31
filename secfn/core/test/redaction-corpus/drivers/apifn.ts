@@ -36,14 +36,16 @@ interface ApiFnOptions {
   frozenExpected?: string[];
   /** Text each output holds, in input order (`details.keeps`). */
   keeps?: Array<string | string[]>;
-  /** `keeps` reads the output percent-decoded up to three times (with `+` as space). */
-  decodedKeeps?: boolean;
+  /** `keeps` reads the output percent-decoded up to three times (with `+` as space), or once strictly (`decodeURIComponent`) when `"strict-once"`. */
+  decodedKeeps?: boolean | "strict-once";
   /** Text no output holds in any letter case (`details.absent`). */
   absent?: string[];
   /** Report whether each string output, or emitted body, parses as JSON (`details.parses`). */
   parses?: boolean;
-  /** `absent` reads the output percent-decoded, markers removed. */
-  decoded?: boolean;
+  /** Top-level own properties each parsed JSON output object must hold with deep-strict equality (`details.jsonFields`). */
+  jsonFields?: Record<string, unknown>;
+  /** `absent` reads the output percent-decoded, markers removed; `"strict-safe"` decodes once escaping lone `%`; `"strict-then-safe"` decodes once strictly then once escaping lone `%`. */
+  decoded?: boolean | "strict-safe" | "strict-then-safe";
   /**
    * Report whether each URL resolves to the same path segments, each as written unless masked or holding a hidden span
    * (`details.segments`); `"masked"` excuses only a segment that shows a marker.
@@ -99,6 +101,10 @@ interface ApiFnOptions {
   reportShape?: ReportShapeSpec | ReportShapeSpec[];
   /** Check LogFn reporter lifecycle outcome per row (`details.lifecycleCheck`). */
   lifecycleCheck?: LifecycleCheckSpec[];
+  /** Carry withheld `error` / `expected` fields on attempt/assertion records and preserve empty capped slots as `undefined`, as frozen `report-redaction.ts` emits them. */
+  withholdListFields?: boolean;
+  /** Run a direct entry through its internal emitter (`redactBodyIn`, `urlIn`, etc.) instead of the public wrapper. */
+  internalEmitter?: boolean;
 }
 
 interface TargetCheckSpec {
@@ -120,6 +126,8 @@ interface ReportShapeSpec {
   summaryEquals?: unknown;
   durationEquals?: number;
   undefinedPaths?: string[];
+  /** Array paths whose elements from the given index onward must all be `undefined`. */
+  undefinedTailFrom?: Record<string, number>;
 }
 
 interface LifecycleEventExpectation {
@@ -979,7 +987,7 @@ function runLogfnLifecycle(
  */
 function collectThenScrub(
   exchange: Exchange, registry: CredentialRegistry, names: readonly string[], report = false,
-  options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete"> = {},
+  options: Pick<ApiFnOptions, "bodyLimit" | "provenanceIncomplete" | "withholdListFields"> = {},
 ): Record<string, unknown> {
   if (exchange.events) {
     return runLogfnLifecycle(exchange.events, names, report, options);
@@ -1061,11 +1069,11 @@ function collectThenScrub(
     const echo = complete && exchange.echo !== undefined ? registry.scrub(exchange.echo) : undefined;
     return { complete, verified, emitted: walkJson(selected, ctx), echo };
   }
-  const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots);
+  const base = emitExchange(exchange, registry, ctx, withheld, options.bodyLimit, mainSnapshots, options.withholdListFields);
   if (resultSlots !== undefined) {
     const unreadable = { withheld: WITHHELD };
     base.results = resultSlots.map((slot) => slot
-      ? emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots)
+      ? emitExchange(slot.exchange, registry, ctx, withheld, options.bodyLimit, slot.snapshots, options.withholdListFields)
       : unreadable);
   }
   // In report mode, verify runs after full report emission (matching frozen block 552 and 873).
@@ -1075,7 +1083,7 @@ function collectThenScrub(
 
 function emitExchange(
   rawExchange: Exchange, registry: CredentialRegistry, ctx: Context, withheld: boolean, bodyLimit: number | undefined,
-  snapshots?: ExchangeSnapshots,
+  snapshots?: ExchangeSnapshots, withholdListFields = false,
 ): Record<string, unknown> {
   const exchange = snapshots?.prepared ?? rawExchange;
   const { url, request, response, diagnostics = [], reportMeta, siblingError, echo, secondEcho } = exchange;
@@ -1195,9 +1203,22 @@ function emitExchange(
     if (!lists || !Object.hasOwn(lists, field)) continue;
     const list = lists[field];
     out[field] = Array.isArray(list) ? Array.from(list, (item: unknown) => {
+      if (withholdListFields && item === undefined && (field === "attempts" || field === "assertions")) {
+        return undefined;
+      }
       if (withheld && isPlainRecord(item)) {
-        if (field === "attempts" && typeof item.attempt === "number") return { attempt: item.attempt };
-        if (field === "assertions" && typeof item.passed === "boolean") return { passed: item.passed };
+        if (field === "attempts" && typeof item.attempt === "number") {
+          return {
+            attempt: item.attempt,
+            ...(withholdListFields && Object.hasOwn(item, "error") && item.error !== undefined ? { error: WITHHELD } : {}),
+          };
+        }
+        if (field === "assertions" && typeof item.passed === "boolean") {
+          return {
+            passed: item.passed,
+            ...(withholdListFields && Object.hasOwn(item, "expected") && item.expected !== undefined ? { expected: WITHHELD } : {}),
+          };
+        }
       }
       return diagnostic(item);
     }) : diagnostic(list);
@@ -1343,6 +1364,12 @@ function checkReportShape(out: unknown, spec: ReportShapeSpec): boolean {
   if (spec.summaryEquals !== undefined && !isDeepStrictEqual(fieldAt(out, "reportMeta.summary"), spec.summaryEquals)) return false;
   if (spec.durationEquals !== undefined && fieldAt(out, "reportMeta.duration") !== spec.durationEquals) return false;
   if (spec.undefinedPaths !== undefined && !spec.undefinedPaths.every((path) => fieldAt(out, path) === undefined)) return false;
+  if (spec.undefinedTailFrom !== undefined && !Object.entries(spec.undefinedTailFrom).every(([path, from]) => {
+    const list = fieldAt(out, path);
+    if (!Array.isArray(list) || from > list.length) return false;
+    for (let i = from; i < list.length; i += 1) if (list[i] !== undefined) return false;
+    return true;
+  })) return false;
   return true;
 }
 
@@ -1385,21 +1412,51 @@ function facts(inputs: unknown[], outputs: unknown[], options: ApiFnOptions, hid
   if (options.keeps) {
     details.keeps = texts.length === options.keeps.length && read.every((out, i) => {
       const raw = typeof out === "string" ? out : flatten(out);
-      const shown = options.decodedKeeps ? decodeLenientThree(raw) : raw;
+      let shown: string;
+      if (options.decodedKeeps === "strict-once") {
+        try { shown = decodeURIComponent(raw); } catch { return false; }
+      } else {
+        shown = options.decodedKeeps ? decodeLenientThree(raw) : raw;
+      }
       return [options.keeps![i]].flat().every((kept) => shown.includes(kept));
     });
   }
   if (options.absent) {
+    let decodeFailed = false;
     const items = outputs.map((out) => {
       const raw = typeof out === "string" ? out : flatten(out);
+      if (options.decoded === "strict-safe" || options.decoded === "strict-then-safe") {
+        try {
+          const step = options.decoded === "strict-then-safe" ? decodeURIComponent(raw) : raw;
+          return decodeURIComponent(step.replace(/%(?![0-9a-f]{2})/gi, "%25")).toLowerCase();
+        } catch {
+          decodeFailed = true;
+          return "";
+        }
+      }
       return (options.decoded ? decodeLenientThree(raw.split(REDACTED).join("")) : raw).toLowerCase();
     });
-    details.absent = options.absent.every((text) => {
+    details.absent = !decodeFailed && options.absent.every((text) => {
       const needle = text.toLowerCase();
       return items.every((shown) => !shown.includes(needle));
     });
   }
   if (options.parses) details.parses = outputs.every(parses);
+  if (options.jsonFields) {
+    const entries = Object.entries(options.jsonFields);
+    details.jsonFields = outputs.every((out) => {
+      const body = bodyOf(out);
+      if (typeof body !== "string") return false;
+      try {
+        const parsed = JSON.parse(body) as unknown;
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+        const record = parsed as Record<string, unknown>;
+        return entries.every(([key, expected]) => Object.prototype.hasOwnProperty.call(record, key) && isDeepStrictEqual(record[key], expected));
+      } catch {
+        return false;
+      }
+    });
+  }
   if (options.segments) details.segments = outputs.every((out, i) => sameSegments(inputs[i], out, options.base, options.segments === "masked" ? [] : hidden));
   if (options.member) details.member = outputs.length === options.member.length && outputs.every((out, i) => !options.member![i] || maskedMember(inputs[i], out, options.member![i]));
   if (options.echoed) details.echoed = outputs.length === options.echoed.length && outputs.every((out, i) => (out as { echo?: unknown }).echo === options.echoed![i]);
@@ -1608,8 +1665,9 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     if (options.levels) details.levels = levelsOk;
     return { output: flatten(allOutputs), value: allOutputs, details };
   }
-  // The capture suite calls the internal emitters with a recording context. Other direct entries use the public API.
+  // The capture suite (and cases opting into internalEmitter) call the internal emitters directly; other direct entries use the public API.
   const captureOnly = testCase.origin.file === "apifn/core/__tests__/redact-capture.test.ts";
+  const useInternal = captureOnly || options.internalEmitter === true;
   const emit = emitter(testCase.entry, options);
   const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
@@ -1620,7 +1678,7 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   );
   const rowOptions = (index: number) => options.bases ? { ...options, base: options.bases[index] } : options;
   const rowEmitter = (index: number) => options.bases ? emitter(testCase.entry, rowOptions(index)) : emit;
-  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => captureOnly
+  const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => useInternal
     ? rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }))
     : redactDirect(testCase.entry, one, rowOptions(index), registry);
   const redact = (one: unknown, index: number): unknown => redactWith(one, index, rowRegistry(index));
@@ -1766,6 +1824,20 @@ function batchRatio(options: ApiFnOptions, work: Work): boolean {
   return [0, 1, 2, 3, 4].some(() => best(dec) / Math.max(best(ref), 0.5) < 4);
 }
 
+/** Frozen block's fastest-of-three timing protocol: includes input construction, no warm-up, floor on both sizes. */
+function fastestThree(testCase: RedactionCase, options: ApiFnOptions, work: Work): boolean {
+  const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
+  const fastest = (n: number): number => Math.max(
+    minBaseMs,
+    Math.min(...[0, 1, 2].map(() => {
+      const started = performance.now();
+      for (const row of each(at(n))) operation(testCase, row, options, work)();
+      return performance.now() - started;
+    })),
+  );
+  return fastest(big) / fastest(small) < maxRatio;
+}
+
 /**
  * The source's work checks: timing (8x takes under 24x), URL-parse characters, View characters, or batch ratio.
  */
@@ -1773,6 +1845,7 @@ function linear(testCase: RedactionCase, options: ApiFnOptions, work: Work): boo
   if (work.mode === "url-chars") return urlChars(testCase, options, work);
   if (work.mode === "view-chars") return viewChars(testCase, options, work);
   if (work.mode === "batch-ratio") return batchRatio(options, work);
+  if (work.mode === "fastest-3") return fastestThree(testCase, options, work);
   const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
   const elapsed = (input: unknown): number => {
     const run = operation(testCase, input, options, work);
@@ -1804,8 +1877,14 @@ export const apifnDriver: Driver = {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const options = (testCase.context?.options ?? {}) as ApiFnOptions;
     if (testCase.entry === "apifn.runCollection") return runReport(input as RunnerInput, options);
-    const run = execute(testCase, input, options);
     const work = workInputs.get(testCase.id);
+    if (work?.mode === "fastest-3") {
+      const linearResult = linear(testCase, options, work);
+      const run = execute(testCase, input, options);
+      run.details = { ...run.details, linear: linearResult };
+      return run;
+    }
+    const run = execute(testCase, input, options);
     if (work) run.details = { ...run.details, linear: linear(testCase, options, work) };
     return run;
   },

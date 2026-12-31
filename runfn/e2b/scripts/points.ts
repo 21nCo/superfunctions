@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { inspect, isDeepStrictEqual } from "node:util";
-import { RunFnError } from "@runfn/core";
+import { protectAdapterText, RunFnError } from "@runfn/core";
 import { CALLER_LIFE, expectGone, killedCaller, poll } from "./killed-caller.js";
 import { LiveFailure, MINUTE, PAUSE_LIFE, type Point } from "./run.js";
 
@@ -24,6 +24,7 @@ async function folderHashes(root: string) {
 }
 
 export function livePoints(apiKey: string, entry: string, keyFile: string): Point[] {
+  const { contains } = protectAdapterText([apiKey]);
   return [
     {
       name: "killed-caller",
@@ -86,7 +87,7 @@ export function livePoints(apiKey: string, entry: string, keyFile: string): Poin
       maxLifeMs: MINUTE,
       async execute(context) {
         function scan(value: string) {
-          if (value.includes(apiKey)) throw new LiveFailure("The key appeared in captured data.");
+          if (contains(value)) throw new LiveFailure("The key appeared in captured data.");
         }
         const info = await context.start(MINUTE);
         const machine = await context.attach(info.id);

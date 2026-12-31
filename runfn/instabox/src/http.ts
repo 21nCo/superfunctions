@@ -1,4 +1,4 @@
-import { RunFnError, type RunFnErrorCode } from "@runfn/core";
+import { protectAdapterText, RunFnError, type RunFnErrorCode } from "@runfn/core";
 
 const codes: Readonly<Record<string, RunFnErrorCode>> = {
   unauthenticated: "AUTH_FAILED",
@@ -85,36 +85,22 @@ export function connect({ apiKey, apiOrigin = "https://api.instabox.sh", fetch: 
     throw new RunFnError("INVALID_INPUT");
   }
 
-  const keyBytes = Buffer.from(apiKey);
-  const base64 = keyBytes.toString("base64");
-  const base64url = keyBytes.toString("base64url");
-  const forms = [...new Set([
-    apiKey, encodeURIComponent(apiKey), base64, base64.replace(/=+$/, ""),
-    base64url, base64url.padEnd(base64.length, "="),
-  ])].sort((left, right) => right.length - left.length);
-
-  function containsKey(value: string): boolean {
-    if (forms.some((form) => value.includes(form))) return true;
-    try {
-      return decodeURIComponent(value).includes(apiKey);
-    } catch {
-      return false;
-    }
-  }
+  const text = protectAdapterText([apiKey]);
+  const containsKey = text.contains;
   if (containsKey(origin.href)) throw new RunFnError("INVALID_INPUT");
 
   function failure(body: unknown, status?: number, retryAfter?: string | null): RunFnError {
     const error = body && typeof body === "object" ? body as Record<string, unknown> : {};
-    const diagnostic = (value: unknown) =>
-      typeof value === "string" && /^[a-z\d_.:/%+=-]{1,128}$/i.test(value) && !containsKey(value) ? value : undefined;
-    const providerCode = diagnostic(error.code);
+    const providerCode = typeof error.code === "string" ? error.code : undefined;
     const seconds = error.retryAfterSeconds ?? (retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined);
     const retryAfterMs = typeof seconds === "number" && seconds >= 0 && Number.isSafeInteger(seconds * 1_000)
       ? seconds * 1_000 : undefined;
     const fallback = status === 401 || status === 403 ? "AUTH_FAILED"
       : status === 402 || status === 429 ? "PROVIDER_BUSY" : status === 400 ? "INVALID_INPUT" : "PROVIDER_UNAVAILABLE";
     const code = providerCode && Object.hasOwn(codes, providerCode) ? codes[providerCode] : fallback;
-    return new RunFnError(code, { providerCode, requestId: diagnostic(error.requestId), retryAfterMs });
+    return text.error(new RunFnError(code, {
+      providerCode, requestId: typeof error.requestId === "string" ? error.requestId : undefined, retryAfterMs,
+    }));
   }
 
   async function request(
@@ -155,7 +141,7 @@ export function connect({ apiKey, apiOrigin = "https://api.instabox.sh", fetch: 
     throw error;
   }
 
-  return { request, failure, containsKey, forms };
+  return { request, failure, containsKey, output: text.output };
 }
 
 export type Api = ReturnType<typeof connect>;

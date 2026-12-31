@@ -22,6 +22,16 @@ test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => 
   assert.deepEqual(result.cycles, []);
 });
 
+test('Solid component declaration dependencies match the headless adapter pins', () => {
+  const styled = JSON.parse(readFileSync('uifn/components-solid/package.json', 'utf8'));
+  const adapter = JSON.parse(readFileSync('uifn/solid/package.json', 'utf8'));
+  for (const name of ['@uifn/core', '@uifn/dom']) {
+    const pin = adapter.dependencies?.[name];
+    assert.match(pin ?? '', /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/, `${name} must use an exact stable version`);
+    assert.equal(styled.dependencies?.[name], pin, `${name} must use the adapter's exact version`);
+  }
+});
+
 const experimentalChecks = {
   skip: process.env.UIFN_PACKAGE_GRAPH_STABLE_ONLY === '1' || process.env.UIFN_EXPERIMENTAL_ABSENT === '1',
 };

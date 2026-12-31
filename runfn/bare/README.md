@@ -56,7 +56,7 @@ A create reply arriving after you stop its allocation by ID can still return a h
 
 Pass an argument array to run a command directly. The adapter may support a string for a shell command. Each call has a timeout and can receive an abort signal. `RunFnError.code` is stable across adapters. `RESULT_UNKNOWN` means the command may have run. `STOP_FAILED` means the provider did not confirm cleanup. Inspect the machine and its deadline before issuing anything again.
 
-`machine.files.write` and `machine.files.read` transfer bytes using workspace-relative paths. `copyIn` and `copyOut` transfer an entire directory on adapters that support archives. Paths must stay in the workspace and archives must contain ordinary files and directories.
+`machine.files.write` and `machine.files.read` transfer bytes using workspace-relative paths. `copyIn` and `copyOut` transfer an entire directory on adapters that support archives. Paths must stay in the workspace and archives must contain ordinary files and directories. `copyOut` refuses a local target that already exists. If another program creates an empty folder at the target at the last moment, the copy can replace that folder on Unix. On Windows, the copy fails and leaves the folder in place. It never replaces a file or a folder with content.
 
 ## Adapter capabilities
 

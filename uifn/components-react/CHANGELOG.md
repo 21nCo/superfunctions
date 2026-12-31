@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.0.53
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
 ## 0.0.52
 
-- Update exact UIfn pins for `@uifn/core` 0.0.53; no code changes.
+- Update the exact React adapter dependency to 0.0.54.
 
 ## 0.0.51
 
