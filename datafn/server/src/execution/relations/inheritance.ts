@@ -7,7 +7,8 @@ import { getRelationJoinTableName, normalizeRelationPayload, resolveCapabilities
 import type { CapabilityEntry, ShareableCapability } from "@datafn/core";
 import type { Adapter } from "@superfunctions/db";
 import type { DFQLMutation } from "../mutation/dfql.js";
-import { getPermissionsTable } from "../mutation/share.js";
+import { getPermissionsTable, holdsExactly } from "../mutation/share.js";
+import { getSpv2MigrationRuntimeConfig } from "../migration/spv2.js";
 
 const RELATION_INHERITED_GRANT_KIND = "relation_inherited";
 
@@ -504,6 +505,12 @@ export async function applyRelationInheritanceForShare(input: {
   return { ok: true };
 }
 
+/**
+ * Ends the access that the person inherits from a parent, or from the whole type, and from the
+ * records below it that no other active share opens. Access from a record that another active share
+ * still opens stays. Having made a record is no share: the person keeps a folder of their own, but
+ * not the access that they inherited through it.
+ */
 export async function applyRelationInheritanceForUnshare(input: {
   db: Adapter;
   schema: DatafnSchema;
@@ -511,47 +518,44 @@ export async function applyRelationInheritanceForUnshare(input: {
   parentResource: string;
   parentId: string | null;
   principalId: string;
-}): Promise<InheritanceResult> {
-  const config = getInheritanceConfig(input.schema, input.parentResource);
-  if (!config || config.relations.length === 0) {
-    return { ok: true };
-  }
+  /** Whether that also holds for the unshared parent itself. If not, all access from it ends. */
+  keepShared: boolean;
+  /** The shares of the person on this type that are left in the older table. */
+  olderShares: Record<string, unknown>[];
+}): Promise<void> {
+  if (!getInheritanceConfig(input.schema, input.parentResource)?.relations.length) return;
 
-  const rows = await input.db.findMany({
+  const rows = (await input.db.findMany<Record<string, unknown>>({
     model: getPermissionsTable(input.parentResource),
     where: [
       { field: "resourceNs", operator: "eq", value: input.namespace },
       { field: "principalId", operator: "eq", value: input.principalId },
-      { field: "grantKind", operator: "eq", value: RELATION_INHERITED_GRANT_KIND },
     ],
     namespace: input.namespace,
-  });
+  })).filter((row) => holdsExactly(row, { resourceNs: input.namespace, principalId: input.principalId }));
 
-  const validRelationNames = new Set(config.relations.map((relation) => relation.relationName));
-  const filteredRows = rows
-    .map((row) => row as Record<string, unknown>)
-    .filter((row) => {
-      const sourceRef = normalizeNonEmptyString(row.sourceRef);
-      if (!sourceRef) {
-        return false;
-      }
-      const parts = sourceRef.split(":");
-      if (parts.length < 3) {
-        return false;
-      }
-      const [sourceResource, sourceParentId] = parts;
-      const relationName = parts.slice(2).join(":");
-      if (sourceResource !== input.parentResource) {
-        return false;
-      }
-      if (input.parentId && sourceParentId !== input.parentId) {
-        return false;
-      }
-      return validRelationNames.has(relationName);
-    });
+  const parents = new Map<string, { type: string; rows: typeof rows }>();
+  const key = (type: unknown, id: unknown) => JSON.stringify([type, id]);
+  // The older tables of other types are not read here. While they give access, only parents of this type count.
+  const types = getSpv2MigrationRuntimeConfig().readMode === "v2" ? input.schema.resources.map(({ name }) => name) : [input.parentResource];
+  for (const type of types) for (const { relationName } of getInheritanceConfig(input.schema, type)?.relations ?? []) for (const row of rows) {
+    // The id is what stands between type and relation. All three can hold colons.
+    const id = String(row.sourceRef).slice(type.length + 1, -relationName.length - 1);
+    if (row.grantKind !== RELATION_INHERITED_GRANT_KIND || !id || row.sourceRef !== buildSourceRef(type, id, relationName)) continue;
+    if (!parents.has(key(type, id))) parents.set(key(type, id), { type, rows: [] });
+    parents.get(key(type, id))!.rows.push(row);
+  }
+  const inheritedFrom = (type: unknown, id: unknown) => id === null
+    ? [...parents.values()].flatMap((parent) => parent.type === type ? parent.rows : [])
+    : parents.get(key(type, id))?.rows ?? [];
 
-  await deletePermissionRows(input.db, input.namespace, filteredRows);
-  return { ok: true };
+  const direct = new Set(inheritedFrom(input.parentResource, input.parentId)), ending = new Set(direct);
+  // Both loops also visit what they add.
+  for (const row of ending) for (const below of inheritedFrom(row.resourceType, row.resourceId)) ending.add(below);
+  const open = [...input.olderShares, ...rows.filter((row) => isGrantActive(row) && !ending.has(row))];
+  for (const { resourceType, resourceId } of open) for (const row of inheritedFrom(resourceType, resourceId))
+    if ((input.keepShared || !direct.has(row)) && ending.delete(row) && isGrantActive(row)) open.push(row);
+  await deletePermissionRows(input.db, input.namespace, [...ending]);
 }
 
 export async function applyRelationInheritanceForRelate(input: {
