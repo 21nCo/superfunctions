@@ -22,6 +22,10 @@ export interface CompatibilityPanelOptions {
 
 export function buildCompatibilityPanel(options: CompatibilityPanelOptions): CompatibilityPanel {
   const registry = buildRegistry(options.repoRoot ?? findRepoRoot());
+  if (!registry.ok) {
+    const error = registry.errors[0];
+    throw new Error(`${error.code}: ${error.message}`);
+  }
   const manifest = registry.bySlug[options.slug];
   if (!manifest) throw new Error(`UIFN_STORYBOOK_METADATA_MISSING: ${options.slug}`);
   const dependencies = [...new Set(Object.values(manifest.frameworks).flatMap((framework) => framework.dependencies.map((dependency) => dependency.name)))].sort();

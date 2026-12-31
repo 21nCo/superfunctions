@@ -4,7 +4,6 @@ import { fillOwnVersions } from './own-versions';
 import {
   validateDependencyGraph,
   validateManifest,
-  type RegistryCatalogPayload,
   type RegistryManifest,
   type RegistryValidationIssue,
 } from './schema';
@@ -34,12 +33,22 @@ function signedText(payload: unknown): string {
   return Buffer.from(payload, 'utf8').toString('utf8');
 }
 
+function readCatalog(payload: string): ReturnType<typeof fillOwnVersions> {
+  let catalog: unknown;
+  try {
+    catalog = JSON.parse(payload);
+  } catch {
+    return { artifacts: [], errors: [{ code: 'UIFN_REGISTRY_CATALOG_INVALID', field: 'catalog', message: 'The signed catalog contains invalid JSON.' }] };
+  }
+  return fillOwnVersions(catalog, ownVersions);
+}
+
 export function buildRegistry(_rootDir?: string, options: BuildRegistryOptions = {}): BuiltRegistry {
-  const payload = signedText(options.payloadOverride ?? REGISTRY_CATALOG_PAYLOAD_JSON);
+  const payload = signedText('payloadOverride' in options ? options.payloadOverride : REGISTRY_CATALOG_PAYLOAD_JSON);
   const trust = verifyRegistryCatalogSignature(payload);
   // Only verified bytes are parsed, and our own versions are filled in after that.
-  const filled = trust.ok ? fillOwnVersions(JSON.parse(payload) as RegistryCatalogPayload, ownVersions) : { artifacts: [], errors: [] };
-  const artifacts = options.catalogOverride ? structuredClone([...options.catalogOverride]) : filled.artifacts;
+  const filled = trust.ok ? readCatalog(payload) : { artifacts: [], errors: [] };
+  const artifacts = options.catalogOverride && !filled.errors.length ? structuredClone([...options.catalogOverride]) : filled.artifacts;
   const errors = [...filled.errors, ...artifacts.flatMap((manifest) => validateManifest(manifest).errors)];
   errors.push(...validateDependencyGraph(artifacts).errors);
   if (!trust.ok) errors.push({ code: 'UIFN_REGISTRY_SIGNATURE_INVALID', field: 'catalog.signature', message: 'The offline registry catalog signature is invalid.' });

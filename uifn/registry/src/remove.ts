@@ -8,6 +8,8 @@ export interface RemoveOptions { rootDir: string; lockKeys: string[]; dryRun?: b
 
 export function removeInstalled(options: RemoveOptions) {
   const registry = buildRegistry();
+  const catalogError = registry.errors.find(({ code }) => code === 'UIFN_REGISTRY_CATALOG_INVALID');
+  if (catalogError) return { ok: false, dryRun: Boolean(options.dryRun), removed: [], error: catalogError };
   const lockfile = readLockFile(options.rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId });
   const requested = options.lockKeys.map((value) => value.includes(':') ? value : `component:${value}`);
   const entries = requested.map((key) => [key, lockfile.items[key]] as const);

@@ -24,6 +24,7 @@ export interface DiffResult {
   entries: DiffEntry[];
   changed: DiffEntry[];
   catalogTrusted: boolean;
+  errors?: BuiltRegistry['errors'];
 }
 
 export function diffInstalled(rootDir: string): DiffResult {
@@ -75,5 +76,5 @@ export function diffLockSnapshot(rootDir: string, lockfile: UifnLockFile, regist
     });
   });
   const changed = entries.filter((entry) => entry.status !== 'unchanged');
-  return { ok: registry.ok && changed.length === 0, lockPath: '.uifn/registry.lock', entries, changed, catalogTrusted: registry.trust.ok };
+  return { ok: registry.ok && changed.length === 0, lockPath: '.uifn/registry.lock', entries, changed, catalogTrusted: registry.trust.ok, ...(registry.ok ? {} : { errors: registry.errors }) };
 }

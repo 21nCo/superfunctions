@@ -62,8 +62,10 @@ export type SignedRegistryManifest = Omit<RegistryManifest, 'frameworks'> & {
   frameworks: Record<RegistryFramework, Omit<RegistryFrameworkMetadata, 'dependencies'> & { dependencies: SignedRegistryDependency[] }>;
 };
 
+export const REGISTRY_CATALOG_SCHEMA_VERSION = 2;
+
 export interface RegistryCatalogPayload {
-  schemaVersion: 2;
+  schemaVersion: typeof REGISTRY_CATALOG_SCHEMA_VERSION;
   registryVersion: string;
   generatorVersion: string;
   canonicalVersion: string;
