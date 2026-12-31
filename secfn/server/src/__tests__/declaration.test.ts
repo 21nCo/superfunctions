@@ -45,8 +45,11 @@ it("requires a database at runtime and rejects conflicting aliases before touchi
   expect(() => createSecFnServer({ encryption })).toThrow("SecFn server requires database");
   // @ts-expect-error Verify the runtime error for untyped callers.
   expect(() => app.createServer({ encryption })).toThrow("SecFn server requires database");
-  expect(() => createSecFnServer({ database: untouched, db: memoryAdapter(), encryption }))
-    .toThrow(/^SecFn server options database and db must refer to the same adapter$/);
+  const legacyOptions = { db: untouched, encryption };
+  const options = { ...legacyOptions, database: new Proxy(memoryAdapter(), { get: accessed, has: accessed }) };
+  const conflict = /^SecFn server options database and db must refer to the same adapter$/;
+  expect(() => createSecFnServer(options)).toThrow(conflict);
+  expect(() => app.createServer(options)).toThrow(conflict);
   expect(accessed).not.toHaveBeenCalled();
 });
 
