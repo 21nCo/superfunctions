@@ -18,6 +18,8 @@ Core contracts and utilities for SecFn V1. The scanner's file, directory, and Gi
 
 ## Example
 
+Set `SECFN_MASTER_KEY` in the environment from your application’s secret store.
+
 ```ts
 import {
   buildSecretAad,
@@ -27,7 +29,9 @@ import {
   getSecFnSchema,
 } from "@secfn/core";
 
-const keyProvider = createStaticKeyProvider(process.env.SECFN_MASTER_KEY!, "env:main");
+const masterKey = process.env.SECFN_MASTER_KEY;
+if (!masterKey) throw new Error("Set SECFN_MASTER_KEY before running this example");
+const keyProvider = createStaticKeyProvider(masterKey, "env:main");
 
 const aad = buildSecretAad({
   tenantId: "acme",
@@ -42,3 +46,25 @@ const schema = getSecFnSchema();
 ```
 
 Production storage, admin routes, runtime routes, RBAC services, rate limiting, and audit persistence live in `@secfn/server`.
+
+## Scanning a folder
+
+`scanDirectory` reads regular files recursively without following symlinks. It
+skips unreadable files, files over the size limit (1 MiB by default), and
+`.git` directories. The defaults also skip `node_modules`, `dist`, `build`, and `coverage` at
+the scan root, and `.next` directories at any depth.
+
+Starting in 0.0.6, the scan includes hidden files and directories such as
+`.env.example` and `.settings/`. Version 0.0.5 skipped them. Pass
+`excludePaths` to skip specific paths. The globs are relative to the scanned
+folder and replace the default exclusions. The `.git` exclusion still applies.
+
+```ts
+import { createSecurityScanner } from "@secfn/core";
+
+const scanner = createSecurityScanner({
+  excludePaths: [".env.example", ".settings/**"],
+});
+const findings = await scanner.scanDirectory(process.argv[2] ?? ".");
+console.log(findings.map(({ file, ruleId }) => ({ file, ruleId })));
+```
