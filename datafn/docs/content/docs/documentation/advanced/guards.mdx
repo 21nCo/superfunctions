@@ -22,6 +22,8 @@ await client.table("todos").mutate({
 
 If the guard fails (the current record does not match the condition), the mutation is rejected.
 
+> **`/datafn/push` does not evaluate `if`.** A pushed mutation is applied even when its guard does not match, and the mutations a client queues in offline storage are sent this way, so do not rely on `if` for them. For a guarded write, send it directly to `/datafn/mutation` or as a mutation step in `/datafn/transact`, which `client.transact` calls.
+
 ## How Guards Work
 
 1. The server fetches the current record from the database.
@@ -106,7 +108,7 @@ Guards are fail-closed by design:
 - **Database error**: Guard fails. Errors are logged for observability but the mutation is not executed.
 - **Invalid filter**: Guard fails.
 
-This ensures that mutations protected by guards never execute in an ambiguous state.
+Where a guard is evaluated, this ensures that its mutation never executes in an ambiguous state.
 
 ## Use Cases
 

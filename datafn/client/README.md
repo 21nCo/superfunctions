@@ -424,7 +424,7 @@ await client.mutate({
 
 **Advanced mutation features:**
 - **Idempotency**: `clientId` + `mutationId` for deduplication
-- **Optimistic concurrency**: `if` guards prevent conflicts
+- **Optimistic concurrency**: `if` guards are checked for writes sent to `/datafn/mutation` or `/datafn/transact` (as `client.transact` does), but not for the mutations `mutate` queues in offline storage, which are sent through `/datafn/push`
 - **Context**: pass arbitrary context data to plugins and events
 
 ### table.signal(fragment)
