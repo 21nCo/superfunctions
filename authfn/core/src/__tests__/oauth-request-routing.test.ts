@@ -2,6 +2,7 @@ import {
   createAuthFnBearerIdentityResolver,
   createAuthFnOAuthRequestIdentityResolver,
   createInMemoryAuthFnCredentialPlacementIndex,
+  createInMemoryAuthFnPlacementDirectory,
   createStoreBackedAuthFnCredentialPlacementIndex,
   createStoreBackedAuthFnPlacementDirectory,
   hashAuthFnCredential,
@@ -10,8 +11,9 @@ import {
 } from '@authfn/multi-region';
 import { describe, expect, it, vi } from 'vitest';
 import { hashAuthFnOAuthCodePlacement } from '../core/credential-placement.js';
+import { AUTHFN_BODY_READ_TIMEOUT_MS, AUTHFN_MAX_BODY_BYTES } from '../http/body-limit.js';
 import { createMemoryAtomicKVStore } from '../../../../packages/db/src/adapters/memory/index.js';
-import { AUTHORITY, createHarness, placement } from './gateway-harness.js';
+import { AUTH, AUTHORITY, CLIENT_HEADERS, RESOURCE, createHarness, placement } from './gateway-harness.js';
 
 const TOKEN = '/auth/oauth/token';
 const REVOKE = '/auth/oauth/revoke';
@@ -39,7 +41,8 @@ const write = (credential: string, ttlMs = HOUR) => ({
 /** A gateway in front of two regions; Ada is at home in the second one. */
 async function setup(
   options: Partial<AuthFnCanonicalGatewayOptions<string>> = { oauthCredentialErrors: true },
-  overrides: Partial<AuthFnCredentialPlacementIndex> = {}
+  overrides: Partial<AuthFnCredentialPlacementIndex> = {},
+  cellDirectory?: AuthFnCanonicalGatewayOptions<string>['placementDirectory']
 ) {
   const clock = { now: START };
   const index = { ...createInMemoryAuthFnCredentialPlacementIndex({ now: () => new Date(clock.now) }), ...overrides };
@@ -48,7 +51,7 @@ async function setup(
   const harness = createHarness(placement('eu-west-1', 1), {
     resolveIdentity: createAuthFnOAuthRequestIdentityResolver({ index }),
     ...options
-  });
+  }, cellDirectory);
   const post = (path: string, body: BodyInit, headers = FORM, signal?: AbortSignal) =>
     harness.send(path, headers, { method: 'POST', body, signal, duplex: 'half' } as RequestInit);
   return { ...harness, clock, index, post };
@@ -146,6 +149,80 @@ describe('createAuthFnOAuthRequestIdentityResolver', () => {
 });
 
 describe('gateway answers for sign-in requests', () => {
+  it.each(['oversized', 'stalled'])('cancels the source of a rejected %s upload', async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const { dispatched, post } = await setup();
+      const cancel = vi.fn();
+      const pending = post(TOKEN, new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (kind === 'oversized') controller.enqueue(new Uint8Array(AUTHFN_MAX_BODY_BYTES + 1));
+        },
+        cancel
+      }));
+      await vi.advanceTimersByTimeAsync(AUTHFN_BODY_READ_TIMEOUT_MS);
+      const response = await pending;
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(dispatched).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['used', 'locked'])('refuses a form with an already %s body', async (state) => {
+    const { dispatched, handle } = await setup();
+    const request = new Request(`${AUTHORITY}${TOKEN}`, { method: 'POST', headers: FORM, body: codeForm() });
+    const reader = state === 'locked' ? request.body!.getReader() : undefined;
+    try {
+      if (state === 'used') await request.text();
+      const response = await handle(request);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+      expect(dispatched).toEqual([]);
+    } finally {
+      reader?.releaseLock();
+    }
+  });
+
+  it.each(['deadline', 'abort'])('bounds a cached request’s cell placement read by %s', async (bound) => {
+    vi.useFakeTimers();
+    try {
+      const cellDirectory = createInMemoryAuthFnPlacementDirectory([placement('eu-west-1', 1)]);
+      const { handled, post } = await setup(undefined, {}, cellDirectory);
+      expect((await post(TOKEN, codeForm())).status).toBe(200);
+      const get = vi.spyOn(cellDirectory, 'get').mockImplementation(() => new Promise(() => undefined));
+      const caller = new AbortController();
+      const settled = vi.fn();
+      void post(TOKEN, codeForm(), FORM, caller.signal).then(settled);
+      await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+      if (bound === 'abort') caller.abort();
+      await vi.advanceTimersByTimeAsync(bound === 'deadline' ? AUTHFN_BODY_READ_TIMEOUT_MS : 0);
+      expect(handled).toHaveLength(1);
+      expect(settled).toHaveBeenCalledOnce();
+      const response: Response = settled.mock.calls[0]![0];
+      if (bound === 'deadline') expect([response.status, await response.json()]).toEqual([503, UNAVAILABLE]);
+      else expect(response.status).toBe(408);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('lets the strict reread decide a revocation after the cell refuses it (active=%s)', async (active) => {
+    const placementDirectory = createInMemoryAuthFnPlacementDirectory();
+    const current = placement('eu-west-1', 1);
+    const get = vi.spyOn(placementDirectory, 'get').mockResolvedValueOnce(current).mockResolvedValue(active ? current : null);
+    const { dispatched, handled, post } = await setup({ oauthCredentialErrors: true, placementDirectory }, {},
+      createInMemoryAuthFnPlacementDirectory());
+    const response = await post(REVOKE, `token=${REFRESH}`);
+    if (active) expect([response.status, await response.json()]).toEqual([503, UNAVAILABLE]);
+    else expect([response.status, await response.text()]).toEqual([200, '']);
+    expect(get).toHaveBeenNthCalledWith(2, ADA.identityKey, { rejectUnreadable: true });
+    expect(dispatched).toHaveLength(1);
+    expect(handled).toEqual([]);
+  });
+
   it('distinguishes a damaged placement from a missing placement', async () => {
     let raw: string | null = '{"damaged":true}';
     const placementDirectory = createStoreBackedAuthFnPlacementDirectory({
@@ -333,5 +410,39 @@ describe('gateway answers for sign-in requests', () => {
     }
     expect((await post(TOKEN, `${codeForm()}&pad=${'x'.repeat(65_536)}`)).status).toBe(413);
     expect(dispatched).toEqual([]);
+  });
+});
+
+describe('placement identity checks', () => {
+  const otherIdentity = { ...placement('eu-west-1', 1), identityKey: 'person:grace' };
+
+  it.each([AUTH, RESOURCE])('refuses a mismatched directory answer for %s at either routing check', async (path) => {
+    const wrongDirectory = createInMemoryAuthFnPlacementDirectory();
+    vi.spyOn(wrongDirectory, 'get').mockResolvedValue(otherIdentity);
+    for (const atCell of [false, true]) {
+      const { handled, dispatched, send } = createHarness(placement('eu-west-1', 1),
+        atCell ? {} : { placementDirectory: wrongDirectory }, atCell ? wrongDirectory : undefined);
+      const response = await send(path, CLIENT_HEADERS);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' } });
+      expect(dispatched).toHaveLength(atCell ? 1 : 0);
+      expect(handled).toEqual([]);
+    }
+  });
+
+  it('does not route or cache a placement claim returned for another identity', async () => {
+    const placementDirectory = createInMemoryAuthFnPlacementDirectory();
+    const get = vi.spyOn(placementDirectory, 'get').mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(placement('eu-west-1', 1));
+    vi.spyOn(placementDirectory, 'putIfAbsent').mockResolvedValue({ inserted: false, existing: otherIdentity });
+    const { dispatched, send } = createHarness(placement('eu-west-1', 1), {
+      placementDirectory, resolveIdentity: () => ({ ...ADA, allowInitialPlacement: true })
+    });
+    const refused = await send(AUTH, CLIENT_HEADERS);
+    const recovered = await send(AUTH, CLIENT_HEADERS);
+    expect([refused.status, recovered.status]).toEqual([503, 200]);
+    expect(await refused.json()).toMatchObject({ error: { code: 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' } });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(dispatched).toHaveLength(1);
   });
 });
