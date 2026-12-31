@@ -215,7 +215,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (changed && !changed.files.has(entry.file)) continue;
     const count = counts.get(id)?.count ?? 0;
     if (count >= entry.count || !await wasChecked(entry)) continue;
-    if (PACKAGE_RULES.has(entry.rule) || scan.installDependentRules.has(entry.rule) ||
+    if (PACKAGE_RULES.has(entry.rule) || scan.installDependentRules.has(entry.rule) || scan.scannedSources.get(entry.file) ||
         executableConfigs.some(scope => contains(scope.cwd, resolve(cwd, entry.file)))) {
       if (flags.updateBaseline && policy.forFile(resolve(cwd, entry.file))(entry.rule) !== 'off') lowerCounts.push(
         `  ${JSON.stringify(entry.file)}  ${entry.rule}  ${entry.fingerprint}  saved ${entry.count}, found ${count}`);

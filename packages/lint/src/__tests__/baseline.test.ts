@@ -576,16 +576,17 @@ describe('install-dependent source counts', () => {
   it.each(['json', 'mjs'])('handles a stale-exception decrease under %s config', async kind => {
     const file = `superfunctions.config.${kind}`;
     const stale = 'superfunctions/stale-exception';
-    const config = { lint: { exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } };
+    const current = { lint: { adopt: ['uifn'] } };
+    const config = { lint: { ...current.lint, exceptions: [{ rule, issue, paths: [source], expires: '2000-01-01' }] } };
     if (kind === 'json') await write(file, JSON.stringify(config));
     else await write(file, `
       import { existsSync } from 'node:fs';
       export default () => existsSync(new URL('./node_modules/test-custom/package.json', import.meta.url))
-        ? {} : ${JSON.stringify(config)};
+        ? ${JSON.stringify(current)} : ${JSON.stringify(config)};
     `);
     expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ file, rule: stale }] });
     const saved = await readFile(baselinePath, 'utf8');
-    if (kind === 'json') await write(file, '{}');
+    if (kind === 'json') await write(file, JSON.stringify(current));
     else await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0"}');
     const update = await lint({ updateBaseline: true });
     expect(update).toMatchObject({
@@ -593,6 +594,19 @@ describe('install-dependent source counts', () => {
       updateNotice: kind === 'json' ? undefined : expect.stringContaining(stale),
     });
     if (kind === 'mjs') expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
+  it('keeps and lists a textual finding in a script with parser-dependent directives', async () => {
+    const file = 'src/view.tsx';
+    const directive = `// sfs-lint-disable-next-line test/other -- ${issue}`;
+    await write(file, `${directive}\nlegacy();`);
+    expect(await lint(allow)).toMatchObject({ didUpdate: true, increases: [{ file, rule }] });
+    const saved = await readFile(baselinePath, 'utf8');
+    await write(file, `${directive}\nmodern();`);
+    expect(await lint({ updateBaseline: true })).toMatchObject({
+      didUpdate: false, updateNotice: expect.stringContaining(rule),
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 
   it('keeps and lists a lexer finding absent once TypeScript parses the same file', async () => {

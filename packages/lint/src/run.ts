@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { inferAdoption, type LintSeverity, type RegistryOptions } from '@superfunctions/project';
 import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
-import { readDirectives } from './directives.js';
+import { readDirectives, SCRIPT_DIRECTIVES } from './directives.js';
 import { BUILT_IN_FACETS, readFile } from './facets.js';
 import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
@@ -102,7 +102,7 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   const typescript = loaded.status === 'loaded' ? loaded.source : undefined;
   const findings = new Map<string, Finding>();
   const lagEvidence = new Map<Finding, LagEvidence>();
-  const scannedSources = new Set<string>();
+  const scannedSources = new Map<string, boolean>();
   const root = await realpath(project.cwd);
   // Only directly inside a scope, because a route such as `app/tests` is not a test.
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
@@ -115,9 +115,9 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
   // TypeScript changes parsing, custom checks can use installed adoption, and implicit adapters can gain suppression.
-  const installDependentRules = new Set([DIRECTIVE_RULE, ...rules.filter(({ pack, rule }) =>
+  const installDependentRules = new Set(rules.filter(({ pack, rule }) =>
     rule.check || (rule.match && usesSourceParser(rule.match)) ||
-    (!pack.fn && (pack.id === 'db' || pack.id === 'filefn'))).map(({ rule }) => rule.id)]);
+    (!pack.fn && (pack.id === 'db' || pack.id === 'filefn'))).map(({ rule }) => rule.id));
   const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
   const supply = await checkSupply(project, notes, policy, root, installPaths);
@@ -152,7 +152,7 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     if (onlyFiles && !onlyFiles.has(path)) continue;
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
-    scannedSources.add(path);
+    scannedSources.set(path, SCRIPT_DIRECTIVES.test(path) && source.includes('sfs-lint-disable-next-line'));
     const file = readFile(path, source, facets, typescript);
     const scopes = project.scopes.filter(({ cwd }) => contains(cwd, absolute));
     const severityFor = policy.forFile(absolute);
