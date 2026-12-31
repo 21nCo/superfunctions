@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { BareReleaseError, EXCEPTIONS_FILE, FRONT_DOOR_TEST_TEMPLATE, SHIM_FILE, SHIM_TEMPLATE, TEMPLATE, assertBareRelease, assertPublished, checkBareManifests, checkFrontDoorRelease, checkPackedBare, frontDoorOf, loadBareExceptions, loadBareProductList } from './assert-bare-release.mjs';
 import { ReleaseTargetError, loadReleaseTargets } from './resolve-release-tag.mjs';
 
@@ -547,8 +549,7 @@ const runShim = (shim, args, env = {}, cwd = undefined) => {
 };
 
 /**
- * A stand-in npm-cli.js that records its arguments and runs `npm exec ... -- <bin> <args>` as npm would: the fetched
- * CLI's bin, when `fetchedCli` names its version, with the arguments after the bin name; otherwise it exits `status`.
+ * A stand-in npm-cli.js that records its arguments and installs the fixture at the requested prefix, or exits `status`.
  */
 function fakeNpm(t, { fetchedCli, status = 1 } = {}) {
   const dir = tempDir(t, 'bare-shim-npm-');
@@ -557,13 +558,13 @@ function fakeNpm(t, { fetchedCli, status = 1 } = {}) {
   const record = path.join(dir, 'args.json');
   writeFileSync(
     path.join(dir, 'npm-cli.js'),
-    `const { writeFileSync } = require('node:fs');\n` +
-      `const { spawnSync } = require('node:child_process');\n` +
+    `const { cpSync, writeFileSync } = require('node:fs');\n` +
+      `const path = require('node:path');\n` +
       `const args = process.argv.slice(2);\n` +
+      `if (args[0] === 'prefix') { console.log(process.cwd()); process.exit(0); }\n` +
       `writeFileSync(${JSON.stringify(record)}, JSON.stringify(args));\n` +
       `if (${Boolean(fetchedCli)}) {\n` +
-      `  const result = spawnSync(process.execPath, [${JSON.stringify(path.join(cliDir, 'cli.mjs'))}, ...args.slice(args.indexOf('--') + 2)], { stdio: 'inherit' });\n` +
-      `  process.exitCode = result.status;\n` +
+      `  cpSync(${JSON.stringify(cliDir)}, path.join(args[args.indexOf('--prefix') + 1], 'node_modules/@fixture/cli'), { recursive: true });\n` +
       `} else process.exitCode = ${status};\n`,
   );
   return { npmCli: path.join(dir, 'npm-cli.js'), args: () => JSON.parse(readFileSync(record, 'utf8')) };
@@ -579,27 +580,52 @@ test('shim: runs the installed CLI at its version with Node.js, with arguments, 
   assert.equal(runShim(path.join(root, 'node_modules/fixture', SHIM_FILE), ['0']).output.origin, 'installed');
 });
 
-test('shim: has npm fetch and run the CLI at exactly its version when no matching copy is installed', t => {
+test('shim: passes the environment to the installed CLI without logging it', t => {
+  const { root, shim } = installedProduct(t);
+  const fixtureKey = 'test-api-key';
+  writeFileSync(path.join(root, 'node_modules/@fixture/cli/cli.mjs'),
+    `console.log(JSON.stringify({ hasKey: process.env.TEST_API_KEY === ${JSON.stringify(fixtureKey)} }));\n`);
+  const run = runShim(shim, [], { NODE_DEBUG: 'child_process', TEST_API_KEY: fixtureKey });
+  assert.equal(run.status, 0);
+  assert.equal(run.output.hasKey, true);
+  assert.equal(run.stderr.includes(fixtureKey), false, 'the shim must keep environment values out of diagnostics');
+});
+
+test('shim: passes a CLI option value to the fetched CLI without giving it to npm', t => {
+  const { shim } = installedProduct(t, { installedCli: null });
+  const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
+  const args = ['0', '--api-key', 'test-api-key'];
+  const run = runShim(shim, args, { npm_execpath: npm.npmCli, NODE_DEBUG: 'child_process', TEST_API_KEY: 'test-environment-key' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.output.args, args);
+  assert.equal(npm.args().includes('test-api-key'), false, 'npm must receive only the pinned package');
+  assert.equal(run.stderr.includes('test-api-key'), false);
+  assert.equal(run.stderr.includes('test-environment-key'), false);
+});
+
+test('shim: uses npm to install the pinned CLI and starts it directly', t => {
   const { shim } = installedProduct(t, { installedCli: '1.2.2' });
   const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
   const run = runShim(shim, ['4', 'status'], { npm_execpath: npm.npmCli });
   assert.equal(run.status, 4, run.stderr);
   assert.equal(run.output.origin, 'fetched');
   assert.deepEqual(run.output.args, ['4', 'status']);
-  assert.deepEqual(npm.args(), ['exec', '--yes', '--package=@fixture/cli@1.2.3', '--', 'fixture', '4', 'status']);
+  const npmArgs = npm.args();
+  assert.deepEqual(npmArgs.slice(0, 2), ['install', '--prefix']);
+  assert.deepEqual(npmArgs.slice(-2), ['--', '@fixture/cli@1.2.3']);
+  assert.throws(() => lstatSync(npmArgs[2]), /ENOENT/, 'the temporary installation is removed');
 });
 
-test('shim: a CLI npm reaches at another version (a nested copy npm reused) refuses to run', t => {
-  // npm reused a nested 1.2.3 but the bin name on its PATH is the project's 1.2.2.
+test('shim: refuses a fetched CLI with a different version', t => {
   const { shim } = installedProduct(t, { installedCli: '1.2.2' });
   const npm = fakeNpm(t, { fetchedCli: '1.2.2' });
   const run = runShim(shim, ['0'], { npm_execpath: npm.npmCli });
   assert.equal(run.status, 1);
   assert.equal(run.output, null);
-  assert.match(run.stderr, /expected @fixture\/cli 1\.2\.3, found 1\.2\.2; run npx @fixture\/cli@1\.2\.3/);
+  assert.match(run.stderr, /npm did not install @fixture\/cli@1\.2\.3 with a valid fixture bin/);
 });
 
-test('shim: passes npm\'s exit code through when npm cannot fetch or run the CLI', t => {
+test('shim: passes npm\'s exit code through when installation fails', t => {
   const { shim } = installedProduct(t, { installedCli: null });
   const npm = fakeNpm(t, { status: 7 });
   assert.equal(runShim(shim, [], { npm_execpath: npm.npmCli }).status, 7);
@@ -638,20 +664,11 @@ test('shim: an installed bin that resolves outside its package is never run; npm
   assert.equal(run.output.origin, 'fetched');
 });
 
-test('shim: stops instead of looping when npm runs the bare command again', t => {
+test('shim: rejects recursive invocation under the same CLI expectation', t => {
   const { shim } = installedProduct(t, { installedCli: null });
-  // An npm that resolves the command name back to the bare package's own bin.
-  const dir = tempDir(t, 'bare-shim-loop-');
-  writeFileSync(
-    path.join(dir, 'npm-cli.js'),
-    `const { spawnSync } = require('node:child_process');\n` +
-      `const args = process.argv.slice(2);\n` +
-      `const result = spawnSync(process.execPath, [${JSON.stringify(shim)}, ...args.slice(args.indexOf('--') + 2)], { stdio: 'inherit' });\n` +
-      `process.exitCode = result.status;\n`,
-  );
-  const run = runShim(shim, ['0'], { npm_execpath: path.join(dir, 'npm-cli.js') });
+  const run = runShim(shim, ['0'], { BARE_EXPECTED_CLI: '@fixture/cli@1.2.3' });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /npm ran this command again instead of @fixture\/cli@1\.2\.3's fixture bin/);
+  assert.match(run.stderr, /already launching @fixture\/cli@1\.2\.3/);
 });
 
 test('shim: one Ctrl+C to the process group reaches the CLI once, and the shim exits as the CLI did', { skip: process.platform === 'win32' }, async t => {
@@ -692,22 +709,57 @@ test('shim: a SIGTERM or SIGHUP sent to the shim alone reaches the CLI as SIGTER
   }
 });
 
-test('shim: a SIGHUP sent to the shim reaches npm as SIGTERM, which npm relays to the CLI', { skip: process.platform === 'win32' }, async t => {
-  const { shim } = installedProduct(t, { installedCli: null });
-  const dir = tempDir(t, 'bare-shim-hup-');
-  const record = path.join(dir, 'signal.txt');
-  writeFileSync(
-    path.join(dir, 'npm-cli.js'),
-    `const { writeFileSync } = require('node:fs');\n` +
-      `for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => { writeFileSync(${JSON.stringify(record)}, signal); process.exit(0); });\n` +
-      `console.log('ready');\n` +
-      `setInterval(() => {}, 1000);\n`,
-  );
-  const child = spawn(process.execPath, [shim], { env: { ...process.env, npm_execpath: path.join(dir, 'npm-cli.js') }, stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise(resolve => child.stdout.once('data', resolve));
-  child.kill('SIGHUP');
-  await new Promise(resolve => child.once('exit', resolve));
-  assert.equal(readFileSync(record, 'utf8'), 'SIGTERM');
+test('shim: removes an interrupted installation without starting the CLI', { skip: process.platform === 'win32' }, async t => {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    await t.test(signal, async t => {
+      const { root, shim } = installedProduct(t, { installedCli: null });
+      const fixture = path.join(root, 'fixture-cli');
+      const launched = path.join(root, 'launched');
+      const prefixFile = path.join(root, 'prefix.txt');
+      const signalFile = path.join(root, 'signal.txt');
+      writeCli(fixture, '1.2.3', 'fetched');
+      writeFileSync(path.join(fixture, 'cli.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(launched)}, 'started');\n`);
+
+      const npmCli = path.join(root, 'npm-cli.js');
+      writeFileSync(npmCli,
+        `const { cpSync, writeFileSync } = require('node:fs');\n` +
+        `const path = require('node:path');\n` +
+        `const args = process.argv.slice(2);\n` +
+        `if (args[0] === 'prefix') { console.log(process.cwd()); process.exit(0); }\n` +
+        `const directory = args[args.indexOf('--prefix') + 1];\n` +
+        `cpSync(${JSON.stringify(fixture)}, path.join(directory, 'node_modules/@fixture/cli'), { recursive: true });\n` +
+        `for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => {\n` +
+        `  writeFileSync(${JSON.stringify(signalFile)}, signal);\n` +
+        `  setTimeout(() => process.exit(0), 50);\n` +
+        `});\n` +
+        `writeFileSync(${JSON.stringify(prefixFile)}, directory);\n` +
+        `console.error('ready');\n` +
+        `setInterval(() => {}, 1000);\n`,
+      );
+      const child = spawn(process.execPath, [shim], {
+        cwd: root, detached: true,
+        env: { ...process.env, NODE_DEBUG: '', npm_execpath: npmCli }, stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+      t.after(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+        await exited;
+      });
+      await Promise.race([
+        once(child.stderr, 'data', { signal: AbortSignal.timeout(5000) }),
+        exited.then(() => assert.fail('npm installation must start')),
+      ]);
+      const directory = readFileSync(prefixFile, 'utf8');
+      assert.ok(lstatSync(directory).isDirectory());
+      if (signal === 'SIGINT') process.kill(-child.pid, signal);
+      else child.kill(signal);
+      const result = await exited;
+      assert.equal(readFileSync(signalFile, 'utf8'), signal === 'SIGINT' ? signal : 'SIGTERM');
+      assert.throws(() => lstatSync(launched), /ENOENT/, 'the CLI must not start');
+      assert.throws(() => lstatSync(directory), /ENOENT/, 'the temporary installation is removed');
+      assert.deepEqual(result, { code: null, signal });
+    });
+  }
 });
 
 test('shim: with BARE_CLI_NO_NPM=1 it never falls back to npm', t => {
@@ -754,16 +806,14 @@ test('shim: hostile arguments reach the installed CLI unchanged and run no shell
   assert.throws(() => readFileSync(pwned), /ENOENT/);
 });
 
-// The stand-in npm records what the shim hands npm and runs the CLI directly. This checks the shim-to-npm handoff only:
-// real npm exec then starts the CLI's bin with its own argument escaping, which this test does not cover.
-test('shim: hostile arguments reach npm only after its --, as single arguments, and the shim runs no shell', t => {
+test('shim: passes arguments directly to the fetched CLI without interpreting them', t => {
   const { root, shim } = installedProduct(t, { installedCli: null });
   const npm = fakeNpm(t, { fetchedCli: '1.2.3' });
   const pwned = path.join(root, 'pwned');
   const args = ['0', ...hostileArguments(pwned)];
   const run = runShim(shim, args, { npm_execpath: npm.npmCli }, root);
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(npm.args(), ['exec', '--yes', '--package=@fixture/cli@1.2.3', '--', 'fixture', ...args]);
+  assert.ok(args.every(arg => !npm.args().includes(arg)));
   assert.deepEqual(run.output.args, args);
   assert.throws(() => readFileSync(pwned), /ENOENT/);
 });
@@ -863,6 +913,40 @@ async function localRegistry(t) {
       });
     },
   };
+}
+
+for (const [scenario, settings, npmrc, userConfig] of [
+  ['with lockfile-only and dry-run modes disabled', {}, 'package-lock-only=true\ndry-run=true'],
+  ['without applying workspace selection', { NpM_CoNfIg_WoRkSpAcE: 'app' }, '\uFEFFworkspace[]=app\nworkspaces=true'],
+  ['in local mode despite global settings', { NpM_CoNfIg_GlObAl: 'true', NPM_CONFIG_LOCATION: 'global' }, 'global=true\nlocation=global'],
+  ['when npm uses the project file as user config', {}, 'prefix=./global', true],
+]) {
+  test(`shim: installs from the project registry ${scenario}`, async t => {
+    const { root, shim } = installedProduct(t, { installedCli: null });
+    const registry = await localRegistry(t);
+    const cliDirectory = tempDir(t, 'bare-shim-scoped-cli-');
+    writeCli(cliDirectory, '1.2.3', 'project registry');
+    const npmKeys = Object.keys(settings);
+    writeFileSync(path.join(cliDirectory, 'cli.mjs'), `console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(npmKeys)}.map(key => [key, process.env[key]]))));\n`);
+    registry.publish(cliDirectory);
+
+    writeJson(path.join(root, 'package.json'), { name: 'test-project', private: true, workspaces: ['app'] });
+    const configFile = path.join(root, '.npmrc');
+    writeFileSync(configFile, `${npmrc}\n@fixture:registry=${registry.url}\n`);
+    const cwd = path.join(root, 'app', 'nested');
+    writeJson(path.join(root, 'app/package.json'), { name: 'test-app' });
+    mkdirSync(cwd);
+    const env = {
+      ...process.env, npm_config_cache: path.join(root, 'cache'), npm_config_registry: 'http://127.0.0.1:9/',
+      npm_config_fetch_retries: '0', ...settings,
+    };
+    if (userConfig) env.npm_config_userconfig = realpathSync(configFile);
+    for (const directory of [root, cwd]) {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [shim, '0'], { cwd: directory, env });
+      assert.deepEqual(JSON.parse(stdout), settings);
+      assert.doesNotMatch(stderr, /prefix cannot be changed from project config/);
+    }
+  });
 }
 
 function commitPackFixture(root) {

@@ -13,7 +13,5 @@
     { "product": "probefn", "reason": "npm refused the name probefn as too similar to an existing package; ProbeFn ships under @probefn/* only." },
     { "product": "runfn", "reason": "npm refused the name runfn as too similar to an existing package; RunFn ships under @runfn/* only." }
   ],
-  "missing": [
-    { "product": "secfn", "issue": "SEC-29" }
-  ]
+  "missing": []
 }
