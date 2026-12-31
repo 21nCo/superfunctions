@@ -823,8 +823,9 @@ class DbBackedPlugFnDatabaseAdapter implements PlugFnDatabaseStorageAdapter {
   async upsertSyncCheckpoint(
     checkpoint: PlugFnSyncCheckpoint
   ): Promise<PlugFnSyncCheckpoint> {
+    const submittedCheckpoint = cloneRecord(checkpoint);
     return retrySyncCheckpointInsert(this.database, () =>
-      writeSyncCheckpoint(this.database, this.models.syncCheckpoints, cloneRecord(checkpoint)));
+      writeSyncCheckpoint(this.database, this.models.syncCheckpoints, submittedCheckpoint));
   }
 
   async getSyncCheckpoint(

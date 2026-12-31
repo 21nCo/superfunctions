@@ -188,6 +188,61 @@ describe('database workflow storage', () => {
     ).resolves.toBeNull();
   });
 
+  it.each(['standalone', 'claimed'] as const)('retries a %s checkpoint with the submitted inputs', async (kind) => {
+    const database = memoryAdapter();
+    const models = createPlugFnDatabaseAdapter({ database }).models;
+    const checkpoint = {
+      id: 'test-checkpoint', provider: 'fixture', connectionId: 'test-connection', resource: 'test-resource',
+      checkpoint: { cursor: 'submitted' }, updatedAt: new Date(),
+    };
+    const updates = { status: 'completed' as const, fetchedCount: 7, checkpoint: { cursor: 'submitted' } };
+    await database.create({ model: models.syncCheckpoints, data: { ...checkpoint, checkpoint: { cursor: 'other-worker' } } });
+    await database.create({ model: models.syncJobs, data: { id: 'test-job', status: 'running', claimToken: 'test-claim' } });
+
+    let insertStarted!: () => void;
+    const inserting = new Promise<void>((resolve) => { insertStarted = resolve; });
+    let releaseInsert!: () => void;
+    const released = new Promise<void>((resolve) => { releaseInsert = resolve; });
+    let firstLookup = true;
+    const simulateCompetingInsert = (adapter: typeof database): typeof database => ({
+      ...adapter,
+      async findOne<T>(params: Parameters<typeof adapter.findOne>[0]) {
+        if (params.model === models.syncCheckpoints && firstLookup) {
+          firstLookup = false;
+          return null;
+        }
+        return adapter.findOne<T>(params);
+      },
+      async create<T>(params: Parameters<typeof adapter.create>[0]) {
+        if (params.model !== models.syncCheckpoints) return adapter.create<T>(params);
+        insertStarted();
+        await released;
+        throw new Error('competing checkpoint insert won');
+      },
+    });
+    const storage = createPlugFnDatabaseAdapter({ database: {
+      ...simulateCompetingInsert(database),
+      transaction: (callback) => database.transaction((tx) => callback(simulateCompetingInsert(tx))),
+    } });
+
+    const write = kind === 'standalone' ? storage.upsertSyncCheckpoint(checkpoint)
+      : new AdapterRuntimeStorage(storage).checkpointClaimedSyncJob('test-job', 'test-claim', updates, checkpoint);
+    const firstResult = await Promise.race([inserting, write]);
+    checkpoint.checkpoint.cursor = 'changed';
+    updates.fetchedCount = 9;
+    updates.checkpoint.cursor = 'changed';
+    releaseInsert();
+    expect(firstResult).toBeUndefined();
+    await write;
+
+    await expect.soft(storage.getSyncCheckpoint(checkpoint.connectionId, checkpoint.resource))
+      .resolves.toMatchObject({ checkpoint: { cursor: 'submitted' } });
+    if (kind === 'claimed') {
+      await expect(storage.getSyncJob('test-job'))
+        .resolves.toMatchObject({ status: 'completed', fetchedCount: 7, checkpoint: { cursor: 'submitted' } });
+    }
+  });
+
   it.each([
     ['claimed webhook update', (database: ReturnType<typeof memoryAdapter>) =>
       createPlugFnDatabaseAdapter({ database })

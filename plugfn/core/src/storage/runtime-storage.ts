@@ -502,6 +502,8 @@ export class AdapterRuntimeStorage {
       }
       const unconfirmed = new Error('Sync checkpoint job write was not confirmed');
       const database = this.adapter.database;
+      const submittedUpdates = structuredClone(updates);
+      const submittedCheckpoint = structuredClone(checkpointInput);
       return retrySyncCheckpointInsert(database, () => database.transaction(async (transaction) => {
         const job = await updateGuardedRow<PlugFnSyncJob>(transaction, {
           model: this.adapter.models.syncJobs,
@@ -510,13 +512,13 @@ export class AdapterRuntimeStorage {
             { field: 'status', operator: 'eq', value: 'running' },
             { field: 'claimToken', operator: 'eq', value: claimToken },
           ],
-          data: { ...updates, updatedAt: new Date() },
+          data: { ...submittedUpdates, updatedAt: new Date() },
         });
         if (!job) throw unconfirmed;
-        if (checkpointInput) {
+        if (submittedCheckpoint) {
           await writeSyncCheckpoint(transaction, this.adapter.models.syncCheckpoints, {
-            id: checkpointId(checkpointInput.connectionId, checkpointInput.resource),
-            ...checkpointInput,
+            id: checkpointId(submittedCheckpoint.connectionId, submittedCheckpoint.resource),
+            ...submittedCheckpoint,
             updatedAt: new Date(),
           });
         }
