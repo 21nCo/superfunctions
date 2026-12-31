@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
-import type { BillFnVerifyCheckoutInput } from '@billfn/core';
+import { createBillFn, type BillFnVerifyCheckoutInput } from '@billfn/core';
+import { memoryAdapter } from '@superfunctions/db/testing';
 import { describe, expect, it } from 'vitest';
 import { createDodoProvider } from '../index.js';
 import recorded from './fixtures/dodo-api-v1.124.0.json';
@@ -10,19 +11,25 @@ const incomingPayment = {
   ...recorded.webhooks.paymentSucceededForSubscription.data,
   customer: subscription.customer
 };
+const customerlessPayment = recorded.webhooks.paymentSucceededForSubscription.data;
 const secret = Buffer.from('test-dodo-payment-evidence');
+const paymentPath = `/payments/${startingPayment.payment_id}`;
+const subscriptionPath = `/subscriptions/${subscription.subscription_id}`;
 
 function adapter(
-  payment = startingPayment,
-  history: Array<Pick<typeof startingPayment, 'payment_id' | 'status' | 'total_amount'>> = []
+  payment: Record<string, unknown> = startingPayment,
+  history: Array<Pick<typeof startingPayment, 'payment_id' | 'status' | 'total_amount'>> = [],
+  read?: (path: string) => Response | undefined
 ) {
   return createDodoProvider({
     apiKey: 'test-dodo-api-key',
     webhookSecret: 'whsec_' + secret.toString('base64'),
     fetch: async (input) => {
       const url = new URL(String(input));
+      const override = read?.(url.pathname);
+      if (override) return override;
       switch (url.pathname) {
-        case `/subscriptions/${subscription.subscription_id}`:
+        case subscriptionPath:
           return Response.json(subscription);
         case `/payments/${payment.payment_id}`:
           return Response.json(payment);
@@ -38,30 +45,35 @@ function adapter(
   });
 }
 
-async function paymentWebhook(
-  provider: ReturnType<typeof adapter>,
-  payment: Omit<typeof incomingPayment, 'checkout_session_id'> & { charge_type?: string; checkout_session_id: string | null }
-) {
-  const rawBody = JSON.stringify({ type: 'payment.succeeded', data: payment });
+function notice(data: Record<string, unknown>) {
+  const rawBody = JSON.stringify({ type: 'payment.succeeded', data });
   const id = 'event-payment-evidence';
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac('sha256', secret).update(`${id}.${timestamp}.${rawBody}`).digest('base64');
   const headers = new Headers({
     'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}`
   });
-  const [event] = await provider.parseWebhook!({ rawBody, headers });
-  return event.billingState;
+  return { rawBody, headers };
+}
+
+async function parsePayment(provider: ReturnType<typeof adapter>, payment: Record<string, unknown>) {
+  const [event] = await provider.parseWebhook!(notice(payment));
+  return event;
+}
+
+async function paymentWebhook(provider: ReturnType<typeof adapter>, payment: Record<string, unknown>) {
+  return (await parsePayment(provider, payment)).billingState;
 }
 
 describe('subscription payment evidence', () => {
-  it('checks the recorded starting payment when the checkout already names its subscription', async () => {
+  function checkoutInput(): BillFnVerifyCheckoutInput {
     const { metadata, payment_id: paymentId, checkout_session_id: checkoutId } = startingPayment;
     const price = {
       priceId: metadata.billfn_price_id, provider: 'dodo', providerProductId: metadata.billfn_product_id,
       currency: 'USD', amount: 1200, kind: 'subscription', interval: 'month'
     } as const;
     const at = startingPayment.created_at;
-    const input: BillFnVerifyCheckoutInput = {
+    return {
       checkoutSession: {
         checkoutSessionId: metadata.billfn_checkout_session_id, billingAccountId: metadata.billfn_billing_account_id,
         planKey: 'test-plan', priceId: price.priceId, provider: 'dodo', providerCheckoutId: checkoutId,
@@ -74,9 +86,48 @@ describe('subscription payment evidence', () => {
       plan: { productKey: 'test-product', planKey: 'test-plan', displayName: 'Test plan', features: {}, limits: {}, prices: [price] },
       price
     };
+  }
+
+  it('checks the recorded starting payment when the checkout already names its subscription', async () => {
+    const input = checkoutInput();
+    const paymentId = startingPayment.payment_id;
     expect(await adapter({ ...startingPayment, status: 'processing' }).verifyCheckout!(input))
       .toMatchObject({ providerChargeId: paymentId, paymentConfirmed: false });
     expect(await adapter().verifyCheckout!(input)).toMatchObject({ providerChargeId: paymentId, paymentConfirmed: true });
+  });
+
+  it.each([false, true])('keeps verifying after a renewal replaced the recorded charge (read unavailable: %s)', async (unavailable) => {
+    const input = checkoutInput();
+    const renewalId = 'test-renewal-payment';
+    const renewal = { ...incomingPayment, payment_id: renewalId, charge_type: 'renewal', checkout_session_id: null, metadata: {} };
+    const renewed = { ...subscription, previous_billing_date: subscription.next_billing_date, next_billing_date: '2027-01-17T09:01:00Z' };
+    const provider = adapter(startingPayment, [startingPayment, renewal], (path) => {
+      if (path === `/payments/${renewalId}`) return unavailable ? new Response(null, { status: 404 }) : Response.json(renewal);
+      if (path === subscriptionPath) return Response.json(renewed);
+      return undefined;
+    });
+    expect(await provider.verifyCheckout!(input)).toMatchObject({ providerChargeId: startingPayment.payment_id, paymentConfirmed: true });
+    const state = await paymentWebhook(provider, renewal);
+    expect(state?.providerChargeId).toBe(renewalId);
+    input.checkoutSession.providerChargeId = state?.providerChargeId;
+    const verified = await provider.verifyCheckout!(input);
+    expect(verified.subscriptionStatus).toBe('active');
+    expect(verified.paymentConfirmed).toBeUndefined();
+    expect(verified.providerChargeId).toBeUndefined();
+  });
+
+  it('reports the declined charge a successful retry replaced in the same checkout', async () => {
+    const retry = { ...startingPayment, payment_id: 'test-replacement-payment' };
+    const declined = { ...startingPayment, status: 'failed' };
+    const provider = adapter(declined, [], (path) => {
+      if (path === `/checkouts/${startingPayment.checkout_session_id}`) {
+        return Response.json({ id: startingPayment.checkout_session_id, payment_id: retry.payment_id });
+      }
+      return path === `/payments/${retry.payment_id}` ? Response.json(retry) : undefined;
+    });
+    expect(await provider.verifyCheckout!(checkoutInput())).toMatchObject({
+      providerChargeId: retry.payment_id, paymentConfirmed: true, replacedUnpaidChargeId: declined.payment_id
+    });
   });
 
   it('confirms payment only for the customer of the subscription', async () => {
@@ -89,11 +140,65 @@ describe('subscription payment evidence', () => {
       .not.toHaveProperty('paymentConfirmed');
   });
 
+  it.each([false, true])('reads the customer omitted by the recorded notice (other customer: %s)', async (other) => {
+    const payment = other ? { ...startingPayment, customer: { ...subscription.customer, customer_id: 'test-other-customer' } } : startingPayment;
+    const event = await parsePayment(adapter(payment), customerlessPayment);
+    expect(event.billingState?.paymentConfirmed).toBe(other ? undefined : true);
+    expect(event.retryPaymentEvidence).toBeUndefined();
+  });
+
+  it.each([
+    ['another Dodo checkout', { checkout_session_id: 'test-wrong-checkout' }],
+    ['another BillFn checkout', { checkout_session_id: null, metadata: { ...incomingPayment.metadata, billfn_checkout_session_id: 'test-wrong-checkout' } }],
+    ['a mixed cart', { product_cart: [{ product_id: 'test-one-time-item', quantity: 1 }] }]
+  ])('gives no proof for %s', async (_name, patch) => {
+    const provider = adapter(startingPayment, [], (path) => path === subscriptionPath
+      ? Response.json({ ...subscription, checkout_session_id: startingPayment.checkout_session_id })
+      : undefined);
+    expect((await paymentWebhook(provider, { ...incomingPayment, charge_type: 'new', ...patch }))?.paymentConfirmed).toBeUndefined();
+  });
+
+  it('does not ask for a retry when the provider says the payment does not exist', async () => {
+    const event = await parsePayment(adapter({}, [], () => new Response(null, { status: 404 })), customerlessPayment);
+    expect(event.retryPaymentEvidence).toBeUndefined();
+    expect(event.billingState?.paymentConfirmed).toBeUndefined();
+  });
+
+  it('keeps a temporary evidence failure out of receipts and state, and processes the same notice on retry', async () => {
+    let unavailable = true;
+    const provider = adapter(startingPayment, [], (path) => path === paymentPath && unavailable
+      ? new Response(null, { status: 503 })
+      : undefined);
+    const db = memoryAdapter({ debug: false });
+    const billfn = createBillFn({ db, providers: { dodo: provider }, catalog: { plans: [checkoutInput().plan] } });
+    const input = { provider: 'dodo' as const, ...notice(customerlessPayment) };
+    const stored = (model: string) => db.findMany({ model, where: [], namespace: 'billfn' });
+    await expect(billfn.handleWebhook(input)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR', retryable: true });
+    expect(await stored('webhookReceipts')).toHaveLength(0);
+    expect(await stored('subscriptions')).toHaveLength(0);
+    unavailable = false;
+    expect(await billfn.handleWebhook(input)).toMatchObject({ ok: true });
+    expect(await stored('webhookReceipts')).toHaveLength(1);
+  });
+
   it.each([false, true])('checks for a previous positive charge before dating a recurring payment (previous charge: %s)', async (previous) => {
     const payment = { ...incomingPayment, payment_id: 'test-recurring-payment', charge_type: 'renewal', checkout_session_id: null };
     const history = previous ? [payment, startingPayment] : [payment];
     const state = await paymentWebhook(adapter(startingPayment, history), payment);
     expect(state).toMatchObject({ providerChargeId: payment.payment_id, subscriptionStatus: 'active' });
     expect(state?.paymentConfirmed).toBe(previous ? undefined : true);
+  });
+
+  it('keeps a zero recurring payment unpaid when the history has no positive charge', async () => {
+    const payment = { ...incomingPayment, total_amount: 0, charge_type: 'renewal', checkout_session_id: null };
+    expect((await paymentWebhook(adapter(), payment))?.paymentConfirmed).toBe('nothing_charged');
+  });
+
+  it.each([undefined, null, '7', -1, Number.POSITIVE_INFINITY])('requires a valid trial length to identify the first period (%s)', async (trial_period_days) => {
+    const provider = adapter(startingPayment, [], (path) => path === subscriptionPath
+      ? Response.json({ ...subscription, trial_period_days })
+      : undefined);
+    const linked = { providerSubscriptionId: subscription.subscription_id } as Parameters<NonNullable<typeof provider.fetchLinkedSubscription>>[0]['subscription'];
+    expect((await provider.fetchLinkedSubscription!({ subscription: linked }))?.paymentConfirmed).toBeUndefined();
   });
 });

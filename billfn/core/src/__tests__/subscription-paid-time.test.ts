@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { PURCHASED_AT_METADATA_KEY } from '../entitlement-source.js';
@@ -112,6 +113,20 @@ function setup() {
       model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: id }], data, namespace: 'billfn'
     });
   }
+  /** BILL-109's persisted timestamp and event, before purchase marks carried proof of a particular charge. */
+  async function storeLegacyDate(subscription: BillFnSubscription, purchasedAt: string | null) {
+    const type = 'billfn.purchase_time.attested';
+    const { id: subscriptionId, createdAt, billingAccountId } = subscription;
+    const digest = createHash('sha256').update(JSON.stringify([subscriptionId, createdAt, type, purchasedAt])).digest('base64url');
+    const id = `evt_subscription_fact_${digest}`;
+    await db.deleteMany({ model: 'billingEvents', where: [{ field: 'id', operator: 'eq', value: id }], namespace: 'billfn' });
+    await db.create({ model: 'billingEvents', data: {
+      id, type, billingAccountId, createdAt, payload: { subscriptionId }
+    }, namespace: 'billfn' });
+    await olderCoreStores(subscriptionId, { metadata: {
+      ...subscription.metadata, [PURCHASED_AT_METADATA_KEY]: { subscriptionId, purchasedAt }
+    } });
+  }
   const list = () => billfn.services.subscriptions.list({ subject });
   const paidTime = async (id: string) => (await list()).find((entry) => entry.id === id)?.purchasedAt;
   async function refundTime(providerChargeId: string) {
@@ -122,7 +137,7 @@ function setup() {
     expect(response.status).toBe(200);
     return authorize.mock.lastCall?.[0].purchasedAt;
   }
-  return { db, billfn, instance, checkout, verify, start, event, row, olderCoreStores, list, paidTime, refundTime };
+  return { db, billfn, instance, checkout, verify, start, event, row, olderCoreStores, storeLegacyDate, list, paidTime, refundTime };
 }
 
 describe('paid time of a subscription that renews', () => {
@@ -323,6 +338,37 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBeUndefined();
   });
 
+  it('preserves an unpaid mark when rejected late proof leaves the linked charge alone', async () => {
+    const { start, event, row, paidTime } = setup();
+    const purchase = await start({ ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });
+    await event(purchase, nov3, active);
+    await event(purchase, nov4, {
+      ...paid('charge-other'),
+      raw: { metadata: { billfn_billing_account_id: 'test-other-account' } }
+    }, { occurredAt: nov2 });
+    expect((await row(purchase.id)).providerChargeId).toBe('charge-free');
+    await event(purchase, dec1, paid('charge-first'));
+    expect(await paidTime(purchase.id)).toBe(dec1);
+  });
+
+  it('does not treat claimed proof from a pending state as an unpaid mark', async () => {
+    const { start, event, row, paidTime } = setup();
+    const purchase = await start({
+      ...paid('charge-first'), subscriptionStatus: 'pending', checkoutStatus: 'pending'
+    });
+    expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toBeUndefined();
+    await event(purchase, nov2, paid('charge-first'));
+    expect(await paidTime(purchase.id)).toBeUndefined();
+  });
+
+  it('accepts proof of a successful checkout retry that replaced the marked unpaid charge', async () => {
+    const { checkout, verify, paidTime } = setup();
+    const session = await checkout();
+    const purchase = await verify(session, { ...unpaid, providerChargeId: 'charge-first' }, nov1);
+    await verify(session, { ...paid('charge-retry'), replacedUnpaidChargeId: 'charge-first' }, nov2);
+    expect(await paidTime(purchase.id)).toBe(nov2);
+  });
+
   it.each<[string, State]>([
     ['names no subscription', { providerSubscriptionId: undefined }],
     ['names another billing account', { raw: { metadata: { billfn_billing_account_id: 'another-account' } } }]
@@ -395,9 +441,10 @@ describe('paid time of a subscription that renews', () => {
     expect(await refundTime('charge-renewal')).toBeUndefined();
   });
 
-  it('is not taken from a one-time purchase that became a subscription, nor given to another one-time charge after it', async () => {
-    const { checkout, verify, event, row, list, paidTime, refundTime } = setup();
+  it.each([false, true])('does not transfer a one-time date to a subscription or a new charge (BILL-109 date: %s)', async (legacy) => {
+    const { checkout, verify, event, row, list, paidTime, refundTime, storeLegacyDate } = setup();
     const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
+    if (legacy) await storeLegacyDate(purchase, nov1);
     expect(await paidTime(purchase.id)).toBe(nov1);
     const subscription = { ...purchase, providerSubscriptionId: 'sub-after-year' };
     const stored = (await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY];
@@ -405,8 +452,7 @@ describe('paid time of a subscription that renews', () => {
     await event(subscription, nov2, { ...active, providerChargeId: 'charge-year' }, { priceId: 'price-monthly' });
     expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'subscription' }]);
     expect(await paidTime(purchase.id)).toBeUndefined();
-    // The charge is still the one that paid the year, so its refund keeps the time.
-    expect(await refundTime('charge-year')).toBe(nov1);
+    expect(await refundTime('charge-year')).toBe(legacy ? undefined : nov1);
     await event(subscription, nov3, paid('charge-month'), { priceId: 'price-monthly' });
     expect(await paidTime(purchase.id)).toBeUndefined();
 
@@ -416,5 +462,17 @@ describe('paid time of a subscription that renews', () => {
     expect(await refundTime('charge-second-year')).toBeUndefined();
     // The time itself was written once and is still there.
     expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toEqual(stored);
+  });
+
+  it('keeps a BILL-109 unpaid one-time marker eligible after another pending verification', async () => {
+    const { checkout, verify, paidTime, storeLegacyDate } = setup();
+    const session = await checkout('year');
+    const pending = { ...unpaid, autoRenew: false, providerChargeId: 'charge-year',
+      subscriptionStatus: 'pending', checkoutStatus: 'pending' } as const;
+    const purchase = await verify(session, pending, nov1);
+    await storeLegacyDate(purchase, null);
+    await verify(session, pending, nov2);
+    await verify(session, { ...paid('charge-year'), autoRenew: false }, nov3);
+    expect(await paidTime(purchase.id)).toBe(nov3);
   });
 });

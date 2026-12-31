@@ -2486,6 +2486,13 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           });
         }
 
+        if (event.retryPaymentEvidence) {
+          throw createBillFnError({
+            code: 'BILLFN_PROVIDER_ERROR',
+            message: 'Payment evidence could not be read. Retry the webhook delivery.',
+            retryable: true
+          });
+        }
         const receiptId = buildWebhookReceiptId(input.provider, event.providerEventId);
         const receipt: BillFnWebhookReceipt = {
           id: receiptId,
@@ -4427,7 +4434,8 @@ async function describeSubscriptionPrice(deps: ServiceDeps, subscription: BillFn
   // The time belongs to the purchase it was stored for: a subscription through its renewals, a one-time purchase only
   // with its own charge. A row that changed between the two kinds, or took another one-time charge, holds another purchase.
   const ofThisPurchase = mark?.priceKind === described.priceKind && (
-    mark?.priceKind === 'subscription' || mark?.legacy || mark?.providerChargeId === subscription.providerChargeId
+    mark?.priceKind === 'subscription' || mark?.providerChargeId === subscription.providerChargeId ||
+    (mark?.legacy && mark.providerChargeId === undefined)
   );
   return { ...described, ...(ofThisPurchase && mark?.purchasedAt ? { purchasedAt: mark.purchasedAt } : {}) };
 }
@@ -4454,7 +4462,7 @@ async function describeChargePrice(
 ): Promise<{ price?: BillFnPriceDefinition; targetPrice: RefundTargetPrice }> {
   const charged = await readChargePrice(deps, subscription);
   const mark = await readPurchaseMark(deps, subscription);
-  const paidTime = mark?.purchasedAt && mark.providerChargeId && mark.providerChargeId === subscription.providerChargeId
+  const paidTime = mark?.purchasedAt && !mark.legacy && mark.providerChargeId && mark.providerChargeId === subscription.providerChargeId
     ? { purchasedAt: mark.purchasedAt }
     : {};
   if (charged && !charged.priceId) {
@@ -5191,6 +5199,10 @@ async function applyVerificationState(
     const keepsPurchaseTime = Boolean(baseSubscription && hasPurchaseTime(baseSubscription));
     const facts = await unlessStateMustLand(input, async () => {
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
+      if (keepsPurchaseTime && baseSubscription && (providerChargeId !== baseSubscription.providerChargeId ||
+          priceKind !== knownPriceKind(deps, baseSubscription))) {
+        await bindLegacyPurchaseTime(deps, baseSubscription, writeTime);
+      }
       const previousMark = keepsPurchaseTime ? undefined : await readPurchaseMark(deps, baseSubscription);
       let mark = keepsPurchaseTime
         ? undefined
@@ -5564,7 +5576,18 @@ function purchaseMarkFacts({ purchasedAt, priceKind, providerChargeId, chargeOpe
 }
 
 function samePurchaseMark(left: PurchaseMark | undefined, right: PurchaseMark | undefined) {
-  return left === right || Boolean(left && right && JSON.stringify(purchaseMarkFacts(left)) === JSON.stringify(purchaseMarkFacts(right)));
+  return left === right || Boolean(left && right && left.legacy === right.legacy &&
+    JSON.stringify(purchaseMarkFacts(left)) === JSON.stringify(purchaseMarkFacts(right)));
+}
+
+/** Keep legacy dates readable until the row moves away from the charge it held before the change. */
+async function bindLegacyPurchaseTime(deps: ServiceDeps, row: BillFnSubscription, now: Date) {
+  const mark = await readPurchaseMark(deps, row);
+  if (mark?.legacy && mark.purchasedAt && mark.providerChargeId === undefined) {
+    await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt, 'legacy_charge'], now, {
+      providerChargeId: knownPriceKind(deps, row) === 'one_time' ? row.providerChargeId ?? null : null
+    });
+  }
 }
 
 /** A previous core preserves the timestamp by its original attestation and writes back only the timestamp. */
@@ -5789,16 +5812,20 @@ async function readPurchaseMark(deps: ServiceDeps, subscription: BillFnSubscript
       return undefined;
     }
     return await isSubscriptionFactAttested(deps, subscription, PURCHASE_TIME_ATTESTATION, [null])
-      ? { purchasedAt: null, priceKind: 'one_time', waiting: true }
+      ? { purchasedAt: null, priceKind: 'one_time', waiting: true, legacy: true }
       : undefined;
   }
   if (typeof mark.purchasedAt !== 'string') return undefined;
   const attestation = await readSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt]);
   if (!attestation) return undefined;
   const priceKind = attestation.payload?.priceKind === 'subscription' ? 'subscription' : 'one_time';
+  if (attestation.payload?.priceKind === undefined) {
+    const binding = await readSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt, 'legacy_charge']);
+    if (binding?.payload?.providerChargeId === null) return undefined;
+    return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId: readString(binding?.payload ?? {}, 'providerChargeId'), legacy: true };
+  }
   const providerChargeId = readString(attestation.payload ?? {}, 'providerChargeId') ?? undefined;
-  const legacy = attestation.payload?.priceKind === undefined;
-  return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId, ...(legacy ? { legacy: true } : {}) };
+  return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId };
 }
 
 function awaitsPayment(status: SubscriptionStatus) {
@@ -5923,21 +5950,24 @@ function subscriptionPurchaseMark(
   mark: PurchaseMark | undefined,
   now: Date
 ): PurchaseMark | undefined {
-  const { paymentConfirmed, paymentProviderCheckoutId, providerSubscriptionId, providerChargeId } = state;
+  const { paymentConfirmed, paymentProviderCheckoutId, providerSubscriptionId, providerChargeId, replacedUnpaidChargeId } = state;
   const waiting = awaitsPayment(status);
   if (providerSubscriptionId && subscription?.providerSubscriptionId && providerSubscriptionId !== subscription.providerSubscriptionId) {
     return undefined;
   }
+  const sameCharge = mark !== undefined && mark.providerChargeId === providerChargeId;
+  const unpaidState = awaitsPayment(state.subscriptionStatus) || state.subscriptionStatus === 'trialing';
+  if (paymentConfirmed === true && unpaidState) return sameCharge || !providerChargeId ? mark : undefined;
   // A state that names no charge says nothing new about the payment of a subscription already marked.
   if (mark && !providerChargeId) return { ...mark, waiting };
-  const sameCharge = mark !== undefined && mark.providerChargeId === providerChargeId;
   if ((paymentProviderCheckoutId && paymentProviderCheckoutId !== checkoutId) || !paymentAccountMatches(billingAccountId, state)) {
     return sameCharge ? mark : undefined;
   }
   // The marked charge may have been paid unseen, so another charge can be a renewal.
-  if (mark?.chargeOpen && !sameCharge) return undefined;
-  const unpaidState = awaitsPayment(state.subscriptionStatus) || state.subscriptionStatus === 'trialing';
-  if (paymentConfirmed === true && !unpaidState) {
+  if (mark?.chargeOpen && !sameCharge && (
+    paymentConfirmed !== true || !replacedUnpaidChargeId || replacedUnpaidChargeId !== mark.providerChargeId
+  )) return undefined;
+  if (paymentConfirmed === true) {
     if (providerSubscriptionId && providerChargeId) {
       return { purchasedAt: toIsoString(now), priceKind: 'subscription', providerChargeId };
     }
@@ -5968,14 +5998,9 @@ async function metadataWithLatePurchaseMark(
   const previous = await readPurchaseMark(deps, current);
   const names = (field: 'providerSubscriptionId' | 'providerChargeId') => Boolean(state[field]) && state[field] === linked[field];
   if (!previous || !(names('providerSubscriptionId') || names('providerChargeId'))) return undefined;
-  if (state.providerChargeId !== linked.providerChargeId && (
-    state.paymentConfirmed === 'nothing_charged' ||
-    (state.paymentConfirmed === true && (
-      !state.providerSubscriptionId || !paymentAccountMatches(current.billingAccountId, state) ||
-      (state.paymentProviderCheckoutId && state.paymentProviderCheckoutId !== linked.providerCheckoutId)
-    ))
-  )) return undefined;
+  if (state.providerChargeId !== linked.providerChargeId && state.paymentConfirmed === 'nothing_charged') return undefined;
   let mark = subscriptionPurchaseMark(current.billingAccountId, linked.providerCheckoutId, state, current.status, current, previous, now);
+  if (!mark && state.paymentConfirmed === true && current.providerChargeId === linked.providerChargeId) return undefined;
   if (mark?.purchasedAt === null && mark.providerChargeId !== linked.providerChargeId) return undefined;
   if (samePurchaseMark(mark, previous)) return undefined;
   if (mark) mark = await attestPurchaseMark(deps, current, mark, now);
@@ -6326,7 +6351,8 @@ async function upsertEntitlements(
         if (schedule.eligible.has(subscription.id) || subscription.currentPeriodEnd ||
             entitlementStatus(subscription.status) === 'inactive' || knownPriceKind(deps, subscription) === 'subscription') continue;
         // Older lifetime purchases can predate purchase-time tracking. The existing row gives a stable fallback.
-        const at = Date.parse((await readPurchaseMark(deps, subscription))?.purchasedAt ?? subscription.createdAt);
+        const described = await describeSubscriptionPrice(deps, subscription, findSubscriptionPrice(deps.catalog, subscription));
+        const at = Date.parse(described.purchasedAt ?? subscription.createdAt);
         if (at > (planPayments.get(subscription.planKey)?.at ?? Number.NEGATIVE_INFINITY)) {
           planPayments.set(subscription.planKey, { at, term: false });
         }

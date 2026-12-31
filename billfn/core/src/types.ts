@@ -602,6 +602,8 @@ export interface BillFnVerifiedBillingState {
   paymentConfirmed?: boolean | 'nothing_charged';
   /** The provider checkout named by subscription payment evidence, when the adapter cannot match it to the local checkout. */
   paymentProviderCheckoutId?: string;
+  /** An attempted charge the provider verified took nothing and was replaced by this payment in the same checkout. */
+  replacedUnpaidChargeId?: string;
   /** A verified one-time checkout for this purchase completed, including a checkout with no amount due. */
   accessTermConfirmed?: boolean;
   /** When the adapter knows the confirmed payment was made, independently of when its state was observed. */
@@ -709,6 +711,8 @@ export interface BillFnParsedWebhookEvent {
    */
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
+  /** The provider could not verify payment evidence yet. Retry the delivery before recording it. */
+  retryPaymentEvidence?: true;
   /**
    * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the charge's
    * single unsettled refund without a provider refund id that may have reached the provider, when it agrees with the
