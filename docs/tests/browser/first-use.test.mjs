@@ -1,0 +1,199 @@
+// The three first-use repairs of SFNS-653, in a real browser against the built site.
+// Run `npm run test:browser --workspace @superfunctions/docs` after a build. BROWSER selects
+// chromium (default), webkit or firefox; the browser itself comes from `playwright install`.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const docsRoot = fileURLToPath(new URL("../../", import.meta.url));
+// UIfn's Svelte package declares Playwright; the docs workspace has no dependency of its own on it.
+const playwright = createRequire(new URL("../../../uifn/svelte/package.json", import.meta.url))("playwright");
+const viteRoot = dirname(createRequire(import.meta.url).resolve("vite/package.json"));
+const engine = process.env.BROWSER ?? "chromium";
+const port = Number(process.env.DOCS_TEST_PORT ?? 4179);
+const origin = `http://127.0.0.1:${port}`;
+
+let server;
+let browser;
+
+before(async () => {
+  server = spawn(process.execPath, [join(viteRoot, "bin/vite.js"), "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+    cwd: docsRoot, stdio: ["ignore", "ignore", "inherit"],
+  });
+  const deadline = Date.now() + 60_000;
+  while (!(await fetch(`${origin}/docs`).catch(() => undefined))?.ok) {
+    if (server.exitCode !== null || Date.now() > deadline) throw new Error("The docs preview did not start; build the site first.");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  browser = await playwright[engine].launch();
+}, { timeout: 90_000 });
+
+after(async () => {
+  await browser?.close();
+  if (server && server.exitCode === null) {
+    const exited = once(server, "exit");
+    server.kill("SIGTERM");
+    await exited;
+  }
+});
+
+async function withPage(width, run) {
+  const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 } });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    await run(page);
+  } finally {
+    await context.close();
+  }
+}
+
+async function openSearch(page, query, path = "/docs") {
+  await page.goto(origin + path, { waitUntil: "networkidle" });
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog");
+  const box = dialog.locator("input");
+  const results = dialog.locator("li a");
+  await box.fill(query);
+  await results.first().waitFor();
+  return { dialog, box, results };
+}
+
+const address = (page) => {
+  const { pathname, hash } = new URL(page.url());
+  return pathname + hash;
+};
+
+/** How far the heading starts below the header; negative while the header covers it. */
+const headingGap = (page, id) => page.evaluate((heading) =>
+  Math.round(document.getElementById(heading).getBoundingClientRect().top - document.querySelector(".rails-header").getBoundingClientRect().bottom), id);
+
+async function assertHeadingInPlace(page, id, label) {
+  // Two equal readings: the page has stopped moving.
+  let gap;
+  for (let tries = 0; tries < 20; tries += 1) {
+    const next = await headingGap(page, id);
+    if (next === gap) break;
+    gap = next;
+    await page.waitForTimeout(150);
+  }
+  assert.ok(gap >= 0 && gap <= 40, `${label}: #${id} starts ${gap}px below the header`);
+}
+
+describe("a search result opens the matching section", () => {
+  test("toHono shows its section and line, and opens there", () => withPage(1280, async (page) => {
+    const { results } = await openSearch(page, "toHono");
+    const [title, section, line, ...rest] = (await results.first().innerText()).split("\n").map((text) => text.trim()).filter(Boolean);
+    assert.equal(title, "@superfunctions/http-hono");
+    assert.deepEqual(rest, []);
+    assert.equal(section, "Main exports");
+    assert.match(line, /toHono/);
+    await results.first().click();
+    await page.waitForURL("**/docs/packages/http/http-hono#main-exports");
+    await assertHeadingInPlace(page, "main-exports", "opened from search");
+  }));
+
+  test("every createRouter result says which section and line matched", () => withPage(390, async (page) => {
+    const { results } = await openSearch(page, "createRouter");
+    const texts = await results.allInnerTexts();
+    assert.equal(texts.length, 10);
+    for (const text of texts) assert.match(text.split("\n").slice(1).join("\n"), /createRouter/i, text);
+  }));
+
+  test("a result that matches only the title opens the page", () => withPage(1280, async (page) => {
+    const { results } = await openSearch(page, "Super Console");
+    await results.first().click();
+    await page.waitForURL("**/docs/super-console");
+    assert.equal(address(page), "/docs/super-console");
+  }));
+});
+
+describe("the search box works from the keyboard", () => {
+  test("Enter opens the first result when none is marked", () => withPage(1280, async (page) => {
+    const { dialog, box, results } = await openSearch(page, "toHono");
+    const target = await results.first().getAttribute("href");
+    await box.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForURL(`**${target}`);
+  }));
+
+  test("arrow keys mark a result for screen readers and Enter opens it", () => withPage(1280, async (page) => {
+    const { dialog, box, results } = await openSearch(page, "createRouter");
+    const marked = async () => {
+      const id = await box.getAttribute("aria-activedescendant");
+      const selected = await dialog.locator('[role="option"][aria-selected="true"]').evaluateAll((options) => options.map((option) => option.id));
+      assert.deepEqual(selected, id ? [id] : []);
+      return results.evaluateAll((links, current) => links.findIndex((link) => link.id === current), id);
+    };
+    assert.equal(await marked(), -1);
+    for (const [key, index] of [["ArrowDown", 0], ["ArrowDown", 1], ["ArrowDown", 2], ["ArrowUp", 1]]) {
+      await box.press(key);
+      assert.equal(await marked(), index, key);
+    }
+    const target = await results.nth(1).getAttribute("href");
+    await box.press("Enter");
+    await page.waitForURL(`**${target}`);
+  }));
+
+  test("one Escape closes the box while it holds a search", () => withPage(1280, async (page) => {
+    const { dialog, box } = await openSearch(page, "toHono");
+    await box.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 2000 });
+  }));
+});
+
+const sections = [
+  ["/docs/functions/searchfn", "server-setup", 0],
+  ["/docs/together/going-to-production", "deliver-and-receive-webhooks", 2],
+];
+
+/** Holds the diagram library back, so diagrams above the section grow after the page has loaded. */
+async function delayDiagrams(page) {
+  await page.route("**/_app/immutable/**/*.js", async (route) => {
+    const response = await route.fetch();
+    if ((await response.text()).includes("mermaidAPI")) await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.fulfill({ response }).catch(() => {});
+  });
+}
+
+describe("a section address shows its heading below the header", () => {
+  for (const width of [390, 1280]) {
+    for (const [path, id, diagrams] of sections) {
+      test(`${path}#${id} at ${width}px`, () => withPage(width, async (page) => {
+        await delayDiagrams(page);
+        const settled = async (label) => {
+          if (diagrams) await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
+          await assertHeadingInPlace(page, id, label);
+        };
+        await page.goto(`${origin}${path}#${id}`, { waitUntil: "networkidle" });
+        await settled("opened");
+        await page.reload({ waitUntil: "networkidle" });
+        await settled("reloaded");
+        // Away inside the site, and back.
+        await page.locator(".rails-header nav a", { hasText: "Packages" }).click();
+        await page.waitForURL("**/docs/packages");
+        await page.goBack();
+        await page.waitForURL(`**${path}#${id}`);
+        await settled("went back");
+      }));
+    }
+  }
+
+  test("a late diagram does not pull back a reader who has scrolled on", () => withPage(390, async (page) => {
+    const [path, id, diagrams] = sections[1];
+    await delayDiagrams(page);
+    await page.goto(`${origin}${path}#${id}`);
+    await page.locator("html[data-theme]").waitFor();
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
+    await page.mouse.move(200, 500);
+    await page.mouse.wheel(0, 900);
+    await page.waitForTimeout(200);
+    await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
+    await page.waitForTimeout(300);
+    assert.ok(await headingGap(page, id) < -300, "the reader's place was lost");
+  }));
+});
