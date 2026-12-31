@@ -1,13 +1,13 @@
 import { PGlite } from '@electric-sql/pglite';
 import Database from 'better-sqlite3';
-import type { Logger } from 'drizzle-orm';
+import { sql, type Logger } from 'drizzle-orm';
 import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { int, mysqlTable, timestamp, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { customType, integer as pgInteger, pgTable, text as pgText, timestamp as pgTimestamp } from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
-import { integer, sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core';
+import { customType as sqliteCustomType, integer, sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -228,7 +228,7 @@ describe.each(drizzleFixtures)('SQL-only behaviour on %s', (_name, open) => {
   });
 });
 
-it.each([false, true])('refuses groups before any D1 statement (with replicas: %s)', async (replicated) => {
+it.each([false, true])('refuses unsupported groups before any D1 statement (with replicas: %s)', async (replicated) => {
   const mf = new Miniflare({
     cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'where-groups' },
   });
@@ -245,14 +245,23 @@ it.each([false, true])('refuses groups before any D1 statement (with replicas: %
     await db.createMany({ model, data: rows });
     prepare.mockClear();
 
-    for (const operation of ['findOne', 'findMany', 'count', 'update', 'updateMany', 'delete', 'deleteMany', 'upsert'] as const) {
+    for (const operation of ['update', 'delete', 'upsert'] as const) {
       for (const where of [mixedWhere, [nest(9)]]) {
         await expect(db[operation]({ model, where, data: { a: 9 }, create: { id: 'r1' }, update: { a: 9 } }), operation)
           .rejects.toBeInstanceOf(OperationNotSupportedError);
       }
     }
+    for (const operation of ['findOne', 'findMany', 'count', 'updateMany', 'deleteMany'] as const) {
+      await expect(db[operation]({ model, where: [nest(9)], data: { a: 9 } }), operation).rejects.toBeInstanceOf(WhereGroupLimitError);
+      await expect(db[operation]({ model, where: [or(clause('a', 'in', Array(101).fill(1)))], data: { a: 9 } }), operation)
+        .rejects.toMatchObject({ name: 'SchemaValidationError' });
+    }
     expect(prepare).not.toHaveBeenCalled();
-    expect(db.capabilities.operations.whereGroups).toBe(false);
+    expect(db.capabilities.operations.whereGroups).toBe(true);
+
+    expect(await findIds(db, mixedWhere)).toEqual(['r1', 'r2']);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    prepare.mockClear();
 
     expect(await findIds(db, [eq('a', 1), orElse(eq('b', 1)), eq('c', 1)])).toEqual(['r2', 'r4']);
     expect(prepare).toHaveBeenCalledTimes(1);
@@ -260,6 +269,178 @@ it.each([false, true])('refuses groups before any D1 statement (with replicas: %
     await mf.dispose();
   }
 }, 30_000);
+
+describe('where groups on Drizzle D1', () => {
+  const longName = 'long_'.repeat(100);
+  const items = sqliteTable(model, {
+    id: text('id').primaryKey(), __ns: text('__ns'), a: integer('a'), b: integer('b'), c: integer('c'), long: integer(longName),
+  });
+  const isNull = (length: number, field = 'long') => Array.from({ length }, () => eq(field, null));
+  const values = (length: number) => Array.from({ length }, (_, index) => index);
+  const refusal = (message: string) => ({ name: 'SchemaValidationError', message: expect.stringContaining(message) });
+  const prepare = vi.fn();
+  let mf: Miniflare;
+  let db: Adapter;
+  let memory: Adapter;
+
+  beforeAll(async () => {
+    mf = new Miniflare({
+      cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'where-groups' },
+    });
+    const binding = await mf.getD1Database('DB');
+    await binding.prepare(createTable.replace(')', `, ${longName} INTEGER, revision INTEGER)`)).run();
+    prepare.mockImplementation((query: string) => binding.prepare(query));
+    db = drizzleAdapter({
+      db: drizzleD1({ prepare } as unknown as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite',
+    });
+    memory = memoryAdapter();
+  }, 30_000);
+  afterAll(async () => { await mf?.dispose(); });
+  beforeEach(async () => {
+    for (const adapter of [db, memory]) {
+      await adapter.deleteMany({ model, where: [] });
+      await adapter.createMany({ model, data: rows });
+    }
+    prepare.mockClear();
+  });
+
+  it.each(vectors)('selects the rows of the memory adapter for %s', async (_case, where, ids, orderBy) => {
+    expect(await findIds(db, where, orderBy)).toEqual(ids);
+    expect(await findIds(memory, where, orderBy)).toEqual(ids);
+    expect(await db.count({ model, where })).toBe(ids.length);
+  });
+
+  it('writes the rows of the memory adapter, inside the namespace', async () => {
+    expect(db.capabilities.operations.whereGroups).toBe(true);
+    const outcomes = await Promise.all([db, memory].map(async (adapter) => {
+      const scoped = wrapWithRowLevelNamespace(adapter, { enabled: true });
+      await scoped.createMany({ model, data: [{ id: 'n1', a: 1, b: 1 }, { id: 'n2', a: 1, b: 2 }], namespace: 'tenant-a' });
+      return [
+        (await adapter.findOne<{ id: string }>({ model, where: [eq('a', 1), or(eq('c', 1), eq('id', 'none'))] }))?.id,
+        await scoped.updateMany({ model, where: [or(eq('b', 1), eq('b', 7))], data: { a: 8 }, namespace: 'tenant-a' }),
+        await findIds(adapter, [eq('a', 8)]),
+        await adapter.deleteMany({ model, where: [not(or(eq('a', 1), eq('a', 8)))] }),
+        await findIds(adapter, []),
+      ];
+    }));
+    expect(outcomes[0]).toEqual(['r2', 1, ['n1'], 3, ['n1', 'n2', 'r1', 'r2', 'r3']]);
+    expect(outcomes[1]).toEqual(outcomes[0]);
+  });
+
+  it('runs 110 groups side by side and 256 conditions without values', async () => {
+    const siblings = Array.from({ length: 110 }, () => or(eq('b', null)));
+    expect(await findIds(db, siblings)).toEqual(['r6']);
+    expect(await findIds(db, [...isNull(255, 'b'), and(eq('c', null))])).toEqual(['r6']);
+    for (const join of [or, and]) expect(await findIds(db, [join(...isNull(256, 'b'))])).toEqual(['r6']);
+    expect(await db.updateMany({ model, where: siblings, data: { a: 3 } })).toBe(1);
+    expect(await db.deleteMany({ model, where: siblings })).toBe(1);
+  });
+
+  it('runs the deepest trees with their clauses spread over every level', async () => {
+    for (const position of [0, 16, 31]) {
+      for (const [join, field, ids] of [[or, 'b', ['r6']], [and, 'b', ['r6']], [not, 'id', all]] as const) {
+        const deep = (level: number): WhereGroup => {
+          const members: WhereNode[] = isNull(level === 1 ? 32 : 31, field);
+          if (level > 1) members.splice(position, 0, deep(level - 1));
+          return (level % 2 ? join : join === not ? not : or)(...members);
+        };
+        expect(await findIds(db, [deep(8)]), `${field} at ${position}`).toEqual(ids);
+      }
+    }
+  });
+
+  it.each([
+    ['a plain clause', eq('b', null)],
+    ['icontains', clause('id', 'icontains', 'r')],
+    ['eq_exact', clause('id', 'eq_exact', 'r1')],
+    ['not_in', clause('id', 'not_in', ['r1'])],
+  ])('runs or refuses a list that keeps changing between AND and OR around %s', async (_case, first) => {
+    const outcomes: Array<[length: number, outcome: string]> = [];
+    for (let length = 90; length <= 101; length += 1) {
+      const where = [first, or(eq('a', 1)), ...isNull(length - 2, 'c').map((node, index) => index % 2 ? node : orElse(node))];
+      prepare.mockClear();
+      const outcome = await db.findMany({ model, where }).then(() => 'runs', (error: Error) => error.name);
+      outcomes.push([length, outcome]);
+      expect(prepare).toHaveBeenCalledTimes(outcome === 'runs' ? 1 : 0);
+      if (outcome === 'runs') expect(await findIds(db, where)).toEqual(await findIds(memory, where));
+    }
+    expect(outcomes).toEqual(outcomes.map(([length]) => [length, length <= 96 ? 'runs' : 'SchemaValidationError']));
+  });
+
+  it.each<[name: string, extra: number, run: (adapter: Adapter, where: WhereNode[], namespace?: string) => Promise<unknown>]>([
+    ['findMany', 0, (adapter, where, namespace) => adapter.findMany({ model, where, namespace })],
+    ['findMany with limit and offset', 2, (adapter, where, namespace) => adapter.findMany({ model, where, limit: 5, offset: 1, namespace })],
+    ['findOne', 1, (adapter, where, namespace) => adapter.findOne({ model, where, namespace })],
+    ['count', 0, (adapter, where, namespace) => adapter.count({ model, where, namespace })],
+    ['updateMany', 1, (adapter, where, namespace) => adapter.updateMany({ model, where, data: { a: 1 }, namespace })],
+    ['deleteMany', 0, (adapter, where, namespace) => adapter.deleteMany({ model, where, namespace })],
+  ])('runs %s with 100 bound values and refuses 101 before a query', async (_name, extra, run) => {
+    const scoped = wrapWithRowLevelNamespace(db, { enabled: true });
+    for (const [adapter, bound, namespace] of [[db, extra, undefined], [scoped, extra + 1, 'tenant-a']] as const) {
+      for (const filter of [
+        (length: number) => [or(...values(length).map((value) => eq('a', value)))],
+        (length: number) => [or(clause('a', 'in', values(length)))],
+      ]) {
+        prepare.mockClear();
+        await expect(run(adapter, filter(101 - bound), namespace)).rejects.toMatchObject(refusal('binds 101 values'));
+        expect(prepare).not.toHaveBeenCalled();
+        await run(adapter, filter(100 - bound), namespace);
+        expect(prepare).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
+
+  it.each([['contains', 48], ['starts_with', 49], ['ends_with', 49], ['icontains', 48]] as const)(
+    'refuses a %s value whose pattern is over 50 bytes', async (operator, longest) => {
+      const where = (length: number) => [or(clause('id', operator, 'x'.repeat(length)))];
+      expect(await findIds(db, where(longest))).toEqual([]);
+      prepare.mockClear();
+      await expect(findIds(db, where(longest + 1))).rejects.toMatchObject(refusal('LIKE pattern'));
+      expect(prepare).not.toHaveBeenCalled();
+    });
+
+  it('refuses a statement over 100,000 bytes before a query', async () => {
+    expect(await findIds(db, [or(...isNull(150))])).toEqual(all);
+    prepare.mockClear();
+    await expect(findIds(db, [or(...isNull(250))])).rejects.toMatchObject(refusal('bytes long'));
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('runs the update default and encodes its value once for a grouped update', async () => {
+    const onUpdate = vi.fn(() => 1);
+    const encode = vi.fn((value: number) => value);
+    const revision = sqliteCustomType<{ data: number; driverData: number }>({ dataType: () => 'integer', toDriver: encode });
+    const items = sqliteTable(model, { id: text('id').primaryKey(), a: integer('a'), revision: revision('revision').$onUpdate(onUpdate) });
+    const adapter = drizzleAdapter({
+      db: drizzleD1({ prepare } as unknown as Parameters<typeof drizzleD1>[0], { schema: { items } }), dialect: 'sqlite',
+    });
+    expect(await adapter.updateMany({ model, where: [or(eq('id', 'r1'))], data: { a: 9 } })).toBe(1);
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(await adapter.findOne({ model, where: [eq('id', 'r1')] })).toMatchObject({ a: 9, revision: 1 });
+  });
+
+  it('refuses SQL expressions in grouped predicates and assignments before a query', async () => {
+    const deep = sql.raw('abs('.repeat(101) + '0' + ')'.repeat(101));
+    const where = [or(eq('id', 'r1'))];
+    await expect(db.updateMany({ model, where, data: { a: deep } })).rejects.toMatchObject(refusal('requires a bound value'));
+    await expect(findIds(db, [or(eq('a', deep))])).rejects.toMatchObject(refusal('requires a bound value'));
+    await expect(findIds(db, [or(clause('a', 'in', [deep]))])).rejects.toMatchObject(refusal('requires a bound value'));
+    for (const operator of ['contains', 'starts_with', 'ends_with'] as const) {
+      await expect(findIds(db, [or(clause('id', operator, deep))]), operator).rejects.toMatchObject(refusal('requires a bound value'));
+    }
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('sends the same SQL as before for a list without groups', async () => {
+    await db.count({ model, where: [eq('a', 1), eq('b', 1), orElse(eq('c', 1)), eq('c', 0)] });
+    expect(prepare.mock.calls[0][0]).toContain(
+      'where ((("items"."a" = ? and "items"."b" = ?) or "items"."c" = ?) and "items"."c" = ?)');
+    prepare.mockClear();
+    await expect(db.findMany({ model, where: [clause('a', 'in', values(101))] })).rejects.not.toMatchObject({ name: 'SchemaValidationError' });
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+});
 
 it('evaluates groups inside a Drizzle PostgreSQL transaction', async () => {
   const { adapter, close } = await drizzleFixtures[1][1]();

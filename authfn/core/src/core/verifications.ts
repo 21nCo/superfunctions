@@ -579,16 +579,16 @@ async function consumeOtpChallenge(
  * signing in or up with an email code, whatever was set up on the account
  * before that proof may belong to someone else: anyone can sign up with a
  * password for an address they do not own and keep the session it returns.
- * So the account's password is removed and its sessions are revoked before
- * the email is marked verified and the caller's session is issued. The owner
- * can set a password again afterwards.
+ * The account's earlier access is removed before its email is marked verified.
+ * A reset keeps the new password it has just saved.
  */
 async function claimUnverifiedAccount(
   config: AuthFnRuntimeConfig,
   user: AuthFnUserRecord,
-  now: Date
+  now: Date,
+  options?: { keepPassword?: boolean }
 ): Promise<AuthFnUserRecord> {
-  await removePreVerificationAccess(config, user.id, now);
+  await removePreVerificationAccess(config, user.id, now, options);
   return markUserEmailVerified(config, user.id, now);
 }
 
@@ -685,7 +685,7 @@ export async function completeResetPassword(
   }
 
   const savePassword = updatePassword;
-  if (user.emailVerifiedAt && supportsTransactions(config)) {
+  if (supportsTransactions(config)) {
     const { configurableIsolation, isolation } = config.database.capabilities.transactions;
     // Each statement has to see what others committed before it, whatever the database's default is.
     const options = configurableIsolation && isolation?.includes('read_committed') ? { isolationLevel: 'read_committed' as const } : undefined;
@@ -707,11 +707,14 @@ export async function completeResetPassword(
         await removePendingTwoFactorChallenges(step, user.id);
         await endSessionsForUser(step, user.id);
       }, options);
-      // Once more, now that the new password is visible to everyone: where the transaction kept reading
-      // from one snapshot, it missed a sign-in that was saved while it ran. Without a transaction the
-      // same two steps below already run after the password is saved.
-      await removePendingTwoFactorChallenges(config, user.id);
-      await endSessionsForUser(config, user.id);
+      // Sweep again after commit because a transaction with one snapshot can miss a sign-in saved during it.
+      if (user.emailVerifiedAt) {
+        await removePendingTwoFactorChallenges(config, user.id);
+        await endSessionsForUser(config, user.id);
+      } else {
+        // Account claim sweeps sessions and waiting sign-ins and handles credential placement.
+        await claimUnverifiedAccount(config, user, resolveNow(runtimeOptions), { keepPassword: true });
+      }
       return { passwordUpdated: true };
     } catch (error) {
       // Some drivers refuse transactions that their adapter says it supports.
@@ -730,9 +733,7 @@ export async function completeResetPassword(
     await removePendingTwoFactorChallenges(config, user.id);
     await revokeSessionsForUser(config, user.id);
   } else {
-    const now = resolveNow(runtimeOptions);
-    await removePreVerificationAccess(config, user.id, now, { keepPassword: true });
-    await markUserEmailVerified(config, user.id, now);
+    await claimUnverifiedAccount(config, user, resolveNow(runtimeOptions), { keepPassword: true });
   }
 
   return {
