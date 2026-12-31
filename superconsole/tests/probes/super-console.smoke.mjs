@@ -31,11 +31,10 @@ function sanitizedEvidence(value) {
 
 await mkdir(artifactDirectory, { recursive: true });
 
-const npmCli = process.env.npm_execpath;
-assert.ok(npmCli, 'npm_execpath is required to launch the production preview.');
-const preview = spawn(process.execPath, [npmCli, 'run', 'preview'], {
+const preview = spawn('npm', ['run', 'preview'], {
   cwd: consoleDirectory,
   env: { ...process.env, SUPERCONSOLE_INSTALLATION: installationPath },
+  shell: process.platform === 'win32',
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 preview.stdout.on('data', (chunk) => serverLog.push(chunk.toString()));

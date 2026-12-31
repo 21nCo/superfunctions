@@ -133,8 +133,8 @@ const deleted = await adapter.transaction(async (trx) => {
 }, { isolationLevel: 'read_committed' });
 ```
 
-Release gates are package-local: `npm run typecheck`, `npm run build`,
-`npm run lint`, and `npm test`. Tests require the declared native SQLite development
+Release gates are package-local: `pnpm run typecheck`, `pnpm run build`,
+`pnpm run lint`, and `pnpm test`. Tests require the declared native SQLite development
 dependency. Consumers of `@superfunctions/db/testing` must also install Vitest.
 
 ### Capabilities System
@@ -302,7 +302,8 @@ const drafts = await adapter.findMany({
   as `uuid`, `numeric` or a `date` in string mode, in the form a read returns. The
   adapter cannot see a parser that your application sets on the database driver: if
   one turns `numeric` into a number, `not_like` and `not_ilike` can still match it.
-- On SQLite, the whole text counts, also after a NUL character.
+- On SQLite, the whole text counts, also after a NUL character. Patterns with `_`
+  are slow on SQLite databases stored as UTF-16.
 - `NULL` and values that are not read as a string match none of the four operators, so
   `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
   `connector: 'OR'` to include `NULL`.
@@ -430,9 +431,10 @@ const tasks = await adapter.findMany({
   a row whose field is `NULL` in SQL, while the memory adapter returns it; flat
   clauses already behave this way, and groups do not change it.
   Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
-  `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
-  `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
-  On MySQL, `not` around `icontains` leaves it out.
+  `NULL` case yourself when it matters. `icontains`, `like`, `not_like`, `ilike` and
+  `not_ilike` on PostgreSQL and SQLite, and `eq_exact` on SQLite, are false for `NULL`,
+  so `not` around them returns the row. On MySQL, `not` around `icontains` or one of
+  the four LIKE operators leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 

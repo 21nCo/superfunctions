@@ -1,0 +1,12 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "dependsOn": ["^build", "verify:packed"]
+    },
+    "verify:packed": {
+      "dependsOn": ["build"],
+      "cache": false
+    }
+  }
+}

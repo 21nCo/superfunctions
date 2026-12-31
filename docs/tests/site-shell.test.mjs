@@ -62,6 +62,9 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     ["file upload", "@superfunctions/files"],
     ["rate limit", "@superfunctions/middleware"],
     ["@superfunctions/db", "@superfunctions/db"],
+    ["oauth", "Requests, sign-in and errors"],
+    ["error", "Requests, sign-in and errors"],
+    ["log", "LogFn"],
     ["errors createErrorRegistry", "@superfunctions/errors"],
     ["how do I verify a webhook", "@superfunctions/webhooks"],
     ["how do we verify a webhook", "@superfunctions/webhooks"],
@@ -89,6 +92,90 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     const hits = await runtime.query({ query, limit: 10 });
     assert.ok(hits.some((hit) => hit.title === title), query);
   }
+
+  await t.test("authorize ranks documented names before prose matches", async () => {
+    const hits = await runtime.query({ query: "authorize", limit: 10 });
+    const exactIds = new Set(artifact.documents.filter(({ tags }) => tags.includes("authorize")).map(({ id }) => id));
+    const firstProse = hits.findIndex(({ id }) => !exactIds.has(id));
+    assert.ok(firstProse >= 0, "prose hits should still be present");
+    for (const title of ["DataFn", "SecFn"]) {
+      assert.ok(hits.slice(0, firstProse).some((hit) => hit.title === title), `${title} should precede prose hits`);
+    }
+  });
+
+  for (const [query, titles] of [
+    ["server.router.handle()", ["FileFn", "DataFn"]],
+    ["server.router.handle (options)", ["FileFn", "DataFn"]],
+    ["handle", ["FileFn", "DataFn"]],
+    ["await auth.router.handler(request)", ["Getting started"]],
+    ["handle catalog", ["BillFn"]],
+    ["authorize(request) storage", ["@superfunctions/storage-azure"]],
+  ]) {
+    await t.test(`${query} finds the pages that document it`, async () => {
+      const hits = await runtime.query({ query, limit: 10 });
+      for (const title of titles) assert.ok(hits.some((hit) => hit.title === title), title);
+    });
+  }
+
+  await t.test("database ranks the topic title first", async () => {
+    const [first] = await runtime.query({ query: "database", limit: 10 });
+    assert.equal(first?.title, "Database and migrations");
+  });
+
+  await t.test("parenthesized prose still narrows the search", async () => {
+    for (const [query, title] of [
+      ["database (postgres)", "Database and migrations"],
+      ["AuthFn (OAuth)", "AuthFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+
+  await t.test("AuthFn ranks its own page before pages that use its name in code", async () => {
+    const [first] = await runtime.query({ query: "AuthFn", limit: 10 });
+    assert.equal(first?.path, "/docs/functions/authfn");
+  });
+
+  await t.test("every product name ranks its own page first", async () => {
+    const products = artifact.documents.filter(({ path }) =>
+      path === "/docs" || path === "/docs/super-console" || /^\/docs\/functions\/[^/]+$/.test(path));
+    for (const { title, path } of products) {
+      const [first] = await runtime.query({ query: title, limit: 10 });
+      assert.equal(first?.path, path, title);
+    }
+  });
+
+  await t.test("a prose hit does not prevent correcting a word alongside a product name", async () => {
+    for (const [query, title] of [
+      ["DataFn examples", "DataFn"],
+      ["AuthFn errors", "AuthFn"],
+      ["DataFn migrations", "DataFn"],
+      ["ApiFn examples", "ApiFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
+
+  await t.test("pasted call arguments are optional search terms", async () => {
+    const names = await runtime.query({ query: "createServer()", limit: 10 });
+    assert.ok(names.some(({ title }) => title === "FileFn"));
+    for (const query of ["createServer(options)", "createServer (options)", 'createServer(getOptions("x)"))']) {
+      const hits = await runtime.query({ query, limit: 10 });
+      assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
+    }
+  });
+
+  await t.test("matching pasted arguments rank the page with that call first", async () => {
+    for (const [query, title] of [
+      ["console.log(sms.id, sms.status);", "SendFn"],
+      ["app.createServer({ database, storage, ... })", "FileFn"],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+    }
+  });
 });
 
 test("the README covers each required live docs site and is the source of the published states", async () => {

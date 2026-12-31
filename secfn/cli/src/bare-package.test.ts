@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { resolveLockEntry } from "../../../scripts/resolve-npm-lock-entry.mjs";
+import { resolveLockEntry } from "../../../scripts/resolve-lock-entry.mjs";
+import { pnpmPackageGraph, readPnpmLock } from "../../../scripts/workspace-lock.mjs";
 
 type Dependencies = Record<string, string>;
 interface Manifest {
@@ -26,24 +27,27 @@ const read = (file: string) => readFileSync(resolve(root, file), "utf8");
 const manifest = (dir: string) => JSON.parse(read(`${dir}/package.json`)) as Manifest;
 
 /** What npm installs for `pkg`: its dependencies, and its peers unless they are optional. */
-function installedBy(pkg: Partial<Manifest>): string[] {
+function installedBy(pkg: Partial<Manifest>, snapshot = false): string[] {
   const peers = Object.keys(pkg.peerDependencies ?? {}).filter((name) => !pkg.peerDependenciesMeta?.[name]?.optional);
-  return [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {}), ...peers];
+  // pnpm can put an optional peer resolved in the workspace in a snapshot's optional dependencies.
+  const optional = Object.keys(pkg.optionalDependencies ?? {}).filter(
+    (name) => !snapshot || !pkg.peerDependenciesMeta?.[name]?.optional,
+  );
+  return [...Object.keys(pkg.dependencies ?? {}), ...optional, ...peers];
 }
 
 /** Every package a default install of the workspace package at `dir` brings, read from the lockfile. */
-function installGraph(dir: string): Set<string> {
-  const { packages } = JSON.parse(read("package-lock.json")) as {
-    packages: Record<string, Partial<Manifest> & { link?: boolean; resolved?: string }>;
-  };
+function installGraph(dir: string, lock: ReturnType<typeof readPnpmLock>, packages: ReturnType<typeof pnpmPackageGraph>["packages"]): Set<string> {
   const names = new Set<string>();
   const seen = new Set<string>();
   const visit = (location: string): void => {
     if (seen.has(location)) return;
     seen.add(location);
-    for (const name of installedBy(packages[location])) {
+    const workspace = Object.hasOwn(lock.importers, location);
+    const pkg: Partial<Manifest> = workspace ? manifest(location) : packages[location];
+    for (const name of installedBy(pkg, !workspace)) {
       names.add(name);
-      // npm records no entry for an optional dependency it left out.
+      // The lockfile may omit an optional dependency or an uninstalled peer.
       const found = resolveLockEntry(packages, location, name);
       if (found) visit(found);
     }
@@ -81,10 +85,13 @@ describe("the bare secfn package", () => {
     expect(installedBy(bare)).toEqual(["@secfn/core"]);
     expect(bare.dependencies).toEqual({ "@secfn/core": bare.version });
 
-    const core = installGraph("secfn/core");
-    const cliOnly = [...installGraph("secfn/cli"), "@secfn/cli"].filter((name) => name !== "@secfn/core" && !core.has(name));
+    const lock = readPnpmLock(root);
+    const { packages } = pnpmPackageGraph(lock);
+    const core = installGraph("secfn/core", lock, packages);
+    expect(core.has("vitest")).toBe(false);
+    const cliOnly = [...installGraph("secfn/cli", lock, packages), "@secfn/cli"].filter((name) => name !== "@secfn/core" && !core.has(name));
     expect(cliOnly).toContain("@secfn/runtime");
-    const installed = installGraph("secfn/bare");
+    const installed = installGraph("secfn/bare", lock, packages);
     expect(installed).toContain("fast-glob");
     expect(cliOnly.filter((name) => installed.has(name))).toEqual([]);
   });
