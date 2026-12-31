@@ -328,10 +328,11 @@ describe('OAuth provider credential placements', () => {
   });
 
   it('returns no tokens and spends no code when the index fails during the exchange', async () => {
-    const failPuts = { value: true };
+    const failPuts = { value: false };
     const { us, call } = await createCells({ failPuts });
     const callback = await us.authorize();
     const code = callback.searchParams.get('code')!;
+    failPuts.value = true;
 
     const refused = await us.exchange(code);
     expect(refused.status).toBe(503);
