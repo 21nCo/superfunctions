@@ -1461,6 +1461,30 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     await expect(dodo.verifyCheckoutBinding({ ...binding, providerChargeId: 'pay_other' })).resolves.toBe(false);
   });
 
+  it.each([
+    { name: 'accepts a renewal charge', chargePatch: {}, matches: true },
+    { name: 'rejects another subscription’s charge', chargePatch: { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }, matches: false },
+    { name: 'rejects a failed charge', chargePatch: { status: 'failed' }, matches: false }
+  ])('$name of a subscription the checkout’s payment proves', async ({ chargePatch, matches }) => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      'GET /payments/pay_renewal': { ...recorded.getSubscriptionPayment.response, payment_id: 'pay_renewal', checkout_session_id: null, ...chargePatch },
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: recorded.getSubscription.response
+    });
+    const dodo = provider(api.fetchMock);
+
+    for (const providerCheckoutId of [SESSION_ID, PAYMENT_ID]) {
+      await expect(dodo.verifyCheckoutBinding({
+        providerCheckoutId,
+        providerProductId: monthPrice.providerProductId,
+        kind: 'subscription',
+        providerSubscriptionId: SUBSCRIPTION_ID,
+        providerChargeId: 'pay_renewal'
+      })).resolves.toBe(matches);
+    }
+  });
+
   it.each([404, 503])('distinguishes a missing checkout from a retryable provider failure (%i)', async (status) => {
     const api = dodoApi({ [`GET /checkouts/${SESSION_ID}`]: () => new Response(null, { status }) });
     const result = provider(api.fetchMock).verifyCheckoutBinding({

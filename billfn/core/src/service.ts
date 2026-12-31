@@ -8339,9 +8339,7 @@ export async function resolveDodoOwnershipEvidence(
   const raw = state.raw ?? {};
   const nativeCheckoutId = readString(raw, 'checkout_session_id');
   const hint = input.checkoutReferenceId ?? readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id');
-  const recordedCheckout = nativeCheckoutId
-    ? await findCheckoutSessionByProviderCheckoutId(deps, provider, nativeCheckoutId)
-    : await findCheckoutSessionByProviderRef(deps, provider, providerSubscriptionId, providerChargeId);
+  const recordedCheckout = await findRecordedDodoCheckout(deps, state, nativeCheckoutId);
   const checkoutSession = recordedCheckout ?? (!nativeCheckoutId && hint
     ? await findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, hint)
     : null);
@@ -8353,13 +8351,7 @@ export async function resolveDodoOwnershipEvidence(
   ) {
     return null;
   }
-  const exactCheckoutReference = nativeCheckoutId
-    ? checkoutSession.providerCheckoutId === nativeCheckoutId
-    : recordedCheckout
-      ? (providerSubscriptionId && checkoutSession.providerSubscriptionId === providerSubscriptionId) ||
-        (providerChargeId && checkoutSession.providerChargeId === providerChargeId)
-      : hint === checkoutSession.checkoutSessionId || hint === checkoutSession.providerCheckoutId;
-  if (!exactCheckoutReference) {
+  if (!recordedCheckout && hint !== checkoutSession.checkoutSessionId && hint !== checkoutSession.providerCheckoutId) {
     return null;
   }
   const { providerCheckoutId, providerSubscriptionId: storedSubscriptionId } = checkoutSession;
@@ -8386,6 +8378,34 @@ export async function resolveDodoOwnershipEvidence(
     providerChargeId
   });
   return verified ? { kind: 'checkout', billingAccount, checkoutSession } : null;
+}
+
+/**
+ * The checkout whose stored provider reference is exactly one the purchase names. Payment links created before
+ * checkout sessions stored their payment as the checkout ID, while Dodo may still name a session for that payment.
+ */
+async function findRecordedDodoCheckout(
+  deps: OwnershipEvidenceDeps,
+  { providerSubscriptionId, providerChargeId }: VerifiedBillingState,
+  nativeCheckoutId: string | null
+) {
+  for (const id of [nativeCheckoutId, providerChargeId]) {
+    const found = id ? await findCheckoutSessionByProviderCheckoutId(deps, 'dodo', id) : null;
+    if (found && found.providerCheckoutId === id) {
+      return found;
+    }
+  }
+  const found = await findCheckoutSessionByProviderRef(deps, 'dodo', providerSubscriptionId, providerChargeId);
+  if (
+    !found ||
+    !((providerSubscriptionId && found.providerSubscriptionId === providerSubscriptionId) ||
+      (providerChargeId && found.providerChargeId === providerChargeId))
+  ) {
+    return null;
+  }
+  // A checkout stored under another session contradicts the session Dodo names. Only a payment link has none.
+  const { providerCheckoutId } = found;
+  return nativeCheckoutId && providerCheckoutId && !providerCheckoutId.startsWith('pay_') ? null : found;
 }
 
 async function hasVerifiedImport(deps: OwnershipEvidenceDeps, subscription: BillFnSubscription) {

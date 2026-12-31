@@ -539,7 +539,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         // Before checkout sessions, BillFn recorded the payment it created as the checkout id.
         const sessionId = providerCheckoutId && !providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX) ? providerCheckoutId : undefined;
         const paymentId = sessionId ? await getCheckoutPaymentId(sessionId) : providerCheckoutId || providerChargeId;
-        if ((providerCheckoutId && !paymentId) || (providerChargeId && providerChargeId !== paymentId)) {
+        const otherChargeId = providerChargeId !== paymentId ? providerChargeId : undefined;
+        if ((providerCheckoutId && !paymentId) || (otherChargeId && !providerSubscriptionId)) {
           return false;
         }
         if (paymentId) {
@@ -550,15 +551,15 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           if (!providerSubscriptionId) {
             return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId);
           }
-          // The payment must unambiguously name this subscription. Its cart describes one-time items.
-          const ids = payment.subscription_ids;
-          if (
-            payment.is_multi_subscription === true ||
-            (payment.subscription_id != null && payment.subscription_id !== providerSubscriptionId) ||
-            (ids != null && (!Array.isArray(ids) || ids.length > 1 || (ids.length === 1 && ids[0] !== providerSubscriptionId))) ||
-            readDodoPaymentSubscriptionId(payment) !== providerSubscriptionId
-          ) {
+          if (!chargesOnlyDodoSubscription(payment, providerSubscriptionId)) {
             return false;
+          }
+          // A renewal names a later charge than the checkout did. Dodo's record must tie it to the same subscription.
+          if (otherChargeId) {
+            const charge = await getPayment(otherChargeId);
+            if (charge.status !== 'succeeded' || !chargesOnlyDodoSubscription(charge, providerSubscriptionId)) {
+              return false;
+            }
           }
         }
         // A subscription-only checkout already names the purchase, even when there is no payment to read.
@@ -1603,6 +1604,17 @@ function normalizeDodoPaymentStatus(status: string | undefined): 'active' | 'fai
     default:
       return 'pending';
   }
+}
+
+/** Whether a payment unambiguously names this one subscription. Its cart describes one-time items. */
+function chargesOnlyDodoSubscription(payment: Record<string, unknown>, subscriptionId: string): boolean {
+  const ids = payment.subscription_ids;
+  return (
+    payment.is_multi_subscription !== true &&
+    (payment.subscription_id == null || payment.subscription_id === subscriptionId) &&
+    (ids == null || (Array.isArray(ids) && (ids.length === 0 || (ids.length === 1 && ids[0] === subscriptionId)))) &&
+    readDodoPaymentSubscriptionId(payment) === subscriptionId
+  );
 }
 
 /** The subscription a payment charges: its `subscription_id`, or the only entry of `subscription_ids`. */

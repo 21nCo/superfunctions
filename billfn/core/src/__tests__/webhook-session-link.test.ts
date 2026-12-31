@@ -700,6 +700,57 @@ describe('checkout product record', () => {
     expect(verifyCheckoutBinding).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { name: 'as its checkout ID', stored: { providerCheckoutId: 'pay_paid' }, reference: { providerCheckoutId: 'pay_paid' } },
+    {
+      name: 'beside its recorded subscription, for a later charge',
+      stored: { providerCheckoutId: 'pay_first', providerSubscriptionId: 'sub_paid' }, reference: { providerCheckoutId: 'pay_first' }
+    },
+    {
+      name: 'only as its recorded subscription',
+      stored: { providerCheckoutId: null, providerSubscriptionId: 'sub_paid' }, reference: { recordedProviderSubscriptionId: 'sub_paid' }
+    }
+  ])('finds a payment-link checkout stored $name, with or without a native session ID', async ({ stored, reference }) => {
+    const env = await openThenMovePrice();
+    await env.patchSession(stored);
+    const session = (await env.session())!;
+    const verifyCheckoutBinding = vi.fn(async () => true);
+    const deps = { db: env.db, namespace: 'billfn', catalog: env.billfnConfig.catalog, providers: {
+      dodo: { ...env.billfnConfig.providers.dodo!, verifyCheckoutBinding }
+    } };
+    const { billingState } = paidEvent(session.checkoutSessionId, SOLD);
+    const native = { ...billingState, raw: { ...billingState.raw, checkout_session_id: 'cks_native' } };
+
+    await expect(resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state: native, billingAccountId: 'ba_user_another' })).resolves.toBeNull();
+    expect(verifyCheckoutBinding).not.toHaveBeenCalled();
+    for (const state of [native, billingState]) {
+      await expect(resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state })).resolves.toMatchObject({
+        kind: 'checkout', billingAccount: { id: session.billingAccountId }, checkoutSession: { checkoutSessionId: session.checkoutSessionId }
+      });
+      expect(verifyCheckoutBinding).toHaveBeenLastCalledWith({
+        ...reference, providerProductId: SOLD, kind: 'subscription', providerSubscriptionId: 'sub_paid', providerChargeId: 'pay_paid'
+      });
+    }
+    verifyCheckoutBinding.mockResolvedValue(false);
+    await expect(resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state: native })).resolves.toBeNull();
+  });
+
+  it('does not use a checkout stored under another session, or a metadata hint, for a native session ID', async () => {
+    const env = await openProductCheckout(catalog);
+    const session = (await env.session())!;
+    const verifyCheckoutBinding = vi.fn(async () => true);
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: {
+      dodo: { ...env.billfnConfig.providers.dodo!, verifyCheckoutBinding }
+    } };
+    const { billingState } = paidEvent(session.checkoutSessionId, SOLD, { billfn_checkout_session_id: session.checkoutSessionId });
+    const state = { ...billingState, raw: { ...billingState.raw, checkout_session_id: 'cks_native' } };
+
+    await expect(resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state })).resolves.toBeNull();
+    await env.patchSession({ providerSubscriptionId: 'sub_paid', providerChargeId: 'pay_paid' });
+    await expect(resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state })).resolves.toBeNull();
+    expect(verifyCheckoutBinding).not.toHaveBeenCalled();
+  });
+
   it('requires provider proof for a metadata reference and keeps existing-owner renewals separate', async () => {
     const env = await openProductCheckout(catalog);
     const session = (await env.session())!;
