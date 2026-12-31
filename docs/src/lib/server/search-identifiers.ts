@@ -2,13 +2,20 @@ import { redactSensitiveText, type DocsManifest, type DocsSearchArtifact } from 
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes } from "mdast";
 
+function* callNames(name: string) {
+  const full = name.toLowerCase();
+  yield full;
+  if (full.includes(".")) yield full.slice(full.lastIndexOf(".") + 1);
+}
+
 function* codeIdentifiers(node: Nodes): Generator<string> {
   if (node.type === "inlineCode") {
-    const match = /^((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)(?:\([^\r\n]*\))?$/.exec(node.value);
-    if (match) yield match[1].toLowerCase();
+    const match = /^((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)(\([^\r\n]*\))?$/.exec(node.value);
+    if (match?.[2]) yield* callNames(match[1]);
+    else if (match) yield match[1].toLowerCase();
   } else if (node.type === "code") {
     for (const [, name] of node.value.matchAll(/\b((?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*)\(/g)) {
-      yield name.toLowerCase();
+      yield* callNames(name);
     }
   } else if ("children" in node) {
     for (const child of node.children) yield* codeIdentifiers(child);

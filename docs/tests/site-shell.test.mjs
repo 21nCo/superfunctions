@@ -62,7 +62,6 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     ["file upload", "@superfunctions/files"],
     ["rate limit", "@superfunctions/middleware"],
     ["@superfunctions/db", "@superfunctions/db"],
-    ["database", "Database and migrations"],
     ["errors createErrorRegistry", "@superfunctions/errors"],
     ["how do I verify a webhook", "@superfunctions/webhooks"],
     ["how do we verify a webhook", "@superfunctions/webhooks"],
@@ -101,13 +100,23 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     }
   });
 
-  await t.test("qualified calls in fenced examples find their guides", async () => {
-    for (const query of ["server.router.handle()", "server.router.handle (request, /* ) */ options)"]) {
+  for (const [query, titles] of [
+    ["server.router.handle()", ["FileFn", "DataFn"]],
+    ["server.router.handle (options)", ["FileFn", "DataFn"]],
+    ["handle", ["FileFn", "DataFn"]],
+    ["await auth.router.handler(request)", ["Getting started"]],
+    ["handle catalog", ["BillFn"]],
+    ["authorize(request) storage", ["@superfunctions/storage-azure"]],
+  ]) {
+    await t.test(`${query} finds the pages that document it`, async () => {
       const hits = await runtime.query({ query, limit: 10 });
-      for (const title of ["FileFn", "DataFn"]) {
-        assert.ok(hits.some((hit) => hit.title === title), `${query} should find ${title}`);
-      }
-    }
+      for (const title of titles) assert.ok(hits.some((hit) => hit.title === title), title);
+    });
+  }
+
+  await t.test("database ranks the topic title first", async () => {
+    const [first] = await runtime.query({ query: "database", limit: 10 });
+    assert.equal(first?.title, "Database and migrations");
   });
 
   await t.test("pasted call arguments are optional search terms", async () => {
@@ -117,10 +126,6 @@ test("central search keeps lexical matches and a small typo, and rejects partial
       const hits = await runtime.query({ query, limit: 10 });
       assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set(names.map(({ id }) => id)), query);
     }
-    const awaited = await runtime.query({ query: "await auth.router.handler(request)", limit: 10 });
-    assert.ok(awaited.some(({ title }) => title === "Getting started"));
-    const inProse = await runtime.query({ query: "authorize(request) storage", limit: 10 });
-    assert.ok(inProse.some(({ title }) => title === "@superfunctions/storage-azure"));
   });
 });
 

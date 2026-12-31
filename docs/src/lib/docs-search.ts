@@ -7,8 +7,8 @@ const questionWords = new Set([
 function endOfCall(query: string, start: number) {
   if (query[start] !== "(") return;
   let depth = 0;
-  // Skip quoted arguments and comments while looking for the closing parenthesis.
-  for (const { 0: token, index } of query.slice(start).matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/[^\r\n]*|[()]/gs)) {
+  // Skip quoted arguments while looking for the closing parenthesis.
+  for (const { 0: token, index } of query.slice(start).matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[()]/gs)) {
     if (token === "(") depth += 1;
     if (token === ")" && --depth === 0) return start + index + 1;
   }
@@ -28,8 +28,8 @@ function splitQuery(query: string, idsByIdentifier: Map<string, Set<string>>) {
     const keepWhole = known && (callEnd !== undefined || /[_.]|[a-z][A-Z]/.test(name));
     if (!keepWhole && callEnd === undefined) continue;
     if (keepWhole) identifiers.add(identifier);
-    const before = query.slice(cursor, index);
-    prose += `${callEnd === undefined ? before : before.replace(/\b(?:(?:await|new|return)\s+)+$/, "")} ${keepWhole ? "" : name} `;
+    const before = query.slice(cursor, index).replace(/\b(?:(?:await|new|return)\s+)+$/, "");
+    prose += `${before} ${keepWhole ? "" : name} `;
     cursor = callEnd ?? end;
   }
   return { prose: prose + query.slice(cursor), identifiers };
@@ -96,14 +96,10 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
         const ranked = new Map((identifiers.size ? [] : search(words.join(" ")))
           .filter(({ docId }) => indexed.every((hits) => hits.has(String(docId))))
           .map(({ docId, score }) => [String(docId), score]));
-        const rankedPhrase = ranked.size > 0 && terms.length > 1;
-
-        // Include code names alongside prose for identifier searches, and fill gaps in other queries.
-        if (!rankedPhrase) {
-          for (const [index, hits] of indexed.entries()) {
-            for (const id of idsByIdentifier.get(terms[index]) ?? []) {
-              if (!hits.has(id) && inScope(id)) hits.set(id, 1);
-            }
+        // A page can match some words in prose and others in code.
+        for (const [index, hits] of indexed.entries()) {
+          for (const id of idsByIdentifier.get(terms[index]) ?? []) {
+            if (!hits.has(id) && inScope(id)) hits.set(id, 1);
           }
         }
         // Promote a bare name or explicit identifier, while retaining prose relevance for phrases.
@@ -111,7 +107,7 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
         const bareName = terms.length === 1 && !identifiers.size ? terms[0] : undefined;
         const promoteTitles = bareName !== undefined && Array.from(idsByIdentifier.get(bareName) ?? [])
           .some((id) => inScope(id) && documents.get(id)!.tags.includes(bareName));
-        let scores = rankedPhrase ? [...ranked] : intersectMatches(indexed).map(([id, score]) => {
+        let scores = intersectMatches(indexed).map(([id, score]) => {
           const { tags, title } = documents.get(id)!;
           const exactNames = preciseTerms.filter((term) => identifiers.has(term)
             ? idsByIdentifier.get(term)?.has(id)
