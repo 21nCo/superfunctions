@@ -26,6 +26,9 @@ interface DatafnClientConfig {
   /** Sync and connectivity configuration. */
   sync?: DatafnSyncConfig;
 
+  /** Default for every signal's `cache.staleTimeMs`. A signal's own option wins. */
+  signals?: { staleTimeMs?: number };
+
   /** Client-side plugins. */
   plugins?: DatafnPlugin[];
 

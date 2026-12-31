@@ -2,7 +2,7 @@
 
 FileFn is a self-hosted file kernel you mount on the stack you already have: configure storage and a database
 adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile and Python backends.
-Uploads, versions, storage policies, share links and grants are built in; processing, deduplication, quotas and rate
+Uploads, versions, storage policies, share links and grants are built in; processing, quotas and rate
 limits are switched on in configuration. There is no vendor SDK, no per-GB egress markup and no lock-in.
 
 ## Install
@@ -29,7 +29,7 @@ declaration to get the adapter schema and start the server.
 - [Quickstarts](../docs/content/docs/quickstart/index.md) for Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask
   and Swift
 - [Features](../docs/content/docs/features/index.md): uploads, downloads, versions, policies, share links, grants,
-  quotas, rate limiting, deduplication, processing and offline uploads
+  quotas, rate limiting, processing and offline uploads
 - [Adapters](../docs/content/docs/adapters/index.md) for storage, databases and processors
 - [SDKs](../docs/content/docs/sdk/index.md)
 

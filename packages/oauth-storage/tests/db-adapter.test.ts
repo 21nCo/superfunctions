@@ -12,6 +12,72 @@ import {
 } from "../src/index.js";
 
 describe("oauth-storage db adapter bridge", () => {
+  describe("consuming OAuth state", () => {
+    const consumedAt = "2026-01-01T00:01:00.000Z";
+    const pending = {
+      stateId: "test-state", providerId: "google", subject: { kind: "browser-auth" as const, intentId: "test-intent" },
+      redirectUri: "https://app.example/callback", requestedScopes: [],
+      createdAt: "2026-01-01T00:00:00.000Z", expiresAt: "2026-01-01T00:05:00.000Z"
+    };
+    async function stateWith(operations: object, overrides: (memory: Adapter) => Partial<Adapter>) {
+      const memory = memoryAdapter();
+      await memory.initialize();
+      await new DbAdapterOAuthStateStore(memory).put(pending);
+      const capabilities = { ...memory.capabilities, operations: { ...memory.capabilities.operations, ...operations } };
+      return { state: new DbAdapterOAuthStateStore({ ...memory, capabilities, ...overrides(memory) }) };
+    }
+
+    it.each([
+      { returning: false, batch: true, write: "updateMany" },
+      { returning: false, batch: undefined, write: "updateMany" },
+      { returning: false, batch: false, write: "update" },
+      { returning: undefined, batch: true, write: "update" },
+      { returning: true, batch: true, write: "update" }
+    ] as const)("writes once with $write for returning $returning and batch $batch", async ({ write, ...operations }) => {
+      const refuse = () => { throw new QueryFailedError(`expected ${write}`); };
+      const { state } = await stateWith(operations, () => write === "update" ? { updateMany: refuse } : { update: refuse });
+
+      await expect(state.consume(pending.stateId, consumedAt)).resolves.toMatchObject({ ...pending, consumedAt });
+      await expect(state.consume(pending.stateId, consumedAt)).resolves.toBeNull();
+    });
+
+    it.each([0, Number.NaN, Number.POSITIVE_INFINITY, undefined])("refuses a write counted as %s", async (count) => {
+      const { state } = await stateWith({ returning: false }, (memory) => ({
+        async updateMany(params) {
+          await memory.updateMany(params);
+          return count as number;
+        }
+      }));
+      await expect(state.consume(pending.stateId, consumedAt)).resolves.toBeNull();
+    });
+
+    it.each([
+      ["consumed at another time", { consumedAt: "2026-01-01T00:00:30.000Z" }],
+      ["consumed at that time, written differently", { consumedAt: "2026-01-01T00:01:00Z" }],
+      ["consumed at that time but expired", { consumedAt, expiresAt: "2026-01-01T00:00:30.000Z" }],
+      ["not consumed", {}]
+    ])("refuses a record put in between that is %s", async (_, replacement) => {
+      const { state } = await stateWith({ returning: false }, (memory) => ({
+        async updateMany(params) {
+          const count = await memory.updateMany(params);
+          await new DbAdapterOAuthStateStore(memory).put({
+            ...pending, subject: { kind: "browser-auth", intentId: "test-other-intent" }, ...replacement
+          });
+          return count;
+        }
+      }));
+      await expect(state.consume(pending.stateId, consumedAt)).resolves.toBeNull();
+    });
+
+    it("refuses a stored record whose state ID only compares equal in the database", async () => {
+      const { state } = await stateWith({ returning: false }, (memory) => ({
+        updateMany: (params) => memory.updateMany({ ...params, where: [{ field: "state_id", operator: "eq", value: pending.stateId }] }),
+        findOne: (params) => memory.findOne({ ...params, where: [{ field: "state_id", operator: "eq", value: pending.stateId }] })
+      }));
+      await expect(state.consume(pending.stateId.toUpperCase(), consumedAt)).resolves.toBeNull();
+    });
+  });
+
   it("supports oauth state, token, consent, and revocation-failure lifecycle via @superfunctions/db adapter", async () => {
     const adapter = memoryAdapter();
     await adapter.initialize();

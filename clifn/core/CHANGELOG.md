@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
-- New `@clifn/core/mcp` entry point: `commandsFromMcpRegistry` adds one Commander command per tool of an MCP registry. Each top-level input property becomes an option (strings, numbers, booleans, enums, repeatable arrays, JSON for anything else), `--input <json|@file|->` takes the whole argument object, and the action calls the tool through a host-supplied `call` and prints its result through `runAction`. An `isError` result fails the run with `CLIFN_MCP_TOOL_ERROR`. Tools are read structurally, so the package gains no dependency.
+- New entry point `@clifn/core/mcp`. `commandsFromMcpRegistry` turns the tools of an MCP registry into Commander commands, so one set of tool definitions serves agents and the command line.
+  - Each tool becomes one command, and each top-level input property becomes an option when its flag is free: text, numbers, booleans, fixed choices, options you can repeat, and JSON for anything else. `--input <json|@file|->` passes the whole argument object instead, including properties without an option.
+  - You supply `call`, which runs the tool. Its result prints through `runAction`, as text or as one JSON document. A result with `isError` fails the run with `CLIFN_MCP_TOOL_ERROR`.
+  - The package has no new dependency: any object with a matching `listTools()` works.
+- The other entry points keep their exports and behaviour.
+
+Known limits of the new commands. The function that runs a tool must validate its own input.
+
+- An `enum` without a `type` becomes a JSON option. Its choices are not listed in the help and not checked.
+- A name in `required` that is missing from `properties` is not reported when it is left out.
+- A malformed JSON option is refused only after the program's `preAction` hooks have run.
+- With `--input -`, a stdin stream that closes without ending, or was destroyed before the run, gives no error. The run can wait, or stop without calling the tool.
+- Values a host sets on a generated command have no single rule across hooks and repeated parses in one process. For example, a value set by a `preSubcommand` hook in a later run is ignored, and a string set by a `preAction` hook for a JSON option is parsed as if it were typed.
+- Control characters stay as they are in the error for an unknown option or subcommand, in a host's update notice and in an error thrown by a host's `onDiagnostics`. In text mode, line breaks and tabs stay as they are in the name of a missing required property that has no option of its own.
+- If the `error` method of a generated command cannot be redefined, adding the commands stops with a `TypeError`.
 
 ## 0.14.0
 

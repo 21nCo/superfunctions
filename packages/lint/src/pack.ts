@@ -6,6 +6,8 @@ import type { Matcher } from './match.js';
 export const ENGINE_VERSION = '0.1.0';
 export interface Pack {
   id: string;
+  /** The function whose adoption governs this pack. Defaults to the ID when it names a function in the project. */
+  fn?: string;
   /** The engine versions this pack works with, such as `^0.1`. */
   engine: string;
   rules: Rule[];
@@ -28,7 +30,8 @@ export interface CheckContext {
   report(problem: { match: string; index: number; message?: string; suggestion?: string }): void;
 }
 
-export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles'>;
+export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'> &
+  Partial<Pick<Project, 'workspaces'>>;
 
 const COMPARATOR = /^(\^|~|[<>]=?|=)?v?(\d+|[x*])(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:[-+][\w.+-]*)?$/i;
 const ZERO = [0, 0, 0];

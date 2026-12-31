@@ -37,7 +37,7 @@ fileFn.definePolicy("user-document", {
 
 Every storage object lives under `tenants/<tenantId>/`. If you front it with a CDN, configure cache keys to include the tenant prefix to keep tenant data isolated at the cache layer too.
 
-For multiple buckets, register named adapters with `createRoutedStorageAdapter({ adapters, defaultTarget })` and assign trusted policies to those targets. The router has no `resolveTarget` callback. Keep tenant authorization in the host and do not accept an arbitrary adapter/target from the client. See [CDN and storage routing](/docs/recipes/cdn-integration).
+For multiple buckets, register named adapters with `createRoutedStorageAdapter({ adapters, defaultTarget })` and assign trusted policies to those targets. The router has no `resolveTarget` callback. Keep tenant authorization in the host and do not accept an arbitrary adapter/target from the client. See [CDN and storage routing](https://filefn.com/docs/recipes/cdn-integration).
 
 ## Quotas
 
@@ -120,6 +120,6 @@ Now each tenant has its own bucket, and unauthenticated requests fall back to pe
 
 ## See also
 
-- [Core Concepts › Visibility](../core-concepts/visibility) — public / private / shared.
-- [Features › Quota](../features/quota) — quota provider authoring.
-- [Features › Grants](../features/grants) — per-tenant role-based access.
+- [Core Concepts › Visibility](https://filefn.com/docs/core-concepts/visibility) — public / private / shared.
+- [Features › Quota](https://filefn.com/docs/features/quota) — quota provider authoring.
+- [Features › Grants](https://filefn.com/docs/features/grants) — per-tenant role-based access.

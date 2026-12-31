@@ -5,7 +5,7 @@ description: A complete Cloudflare Worker that serves AuthFn and FileFn on one o
 
 # Workers with AuthFn, R2 and Queues
 
-This recipe puts the pieces from [Cloudflare Workers](./cloudflare-workers) and [Processing container](./processing-container) together in one Worker:
+This recipe puts the pieces from [Cloudflare Workers](https://filefn.com/docs/recipes/cloudflare-workers) and [Processing container](https://filefn.com/docs/recipes/processing-container) together in one Worker:
 
 - **AuthFn** serves `/auth/*` and authenticates every FileFn request, with CSRF checks for cookie sessions.
 - **FileFn** serves `/files/*`. File objects go to the region's **R2** bucket and file metadata to the FileFn tables in the region's **Postgres**.
@@ -56,7 +56,7 @@ Deploy one Worker per region. Each region has its own R2 bucket, Postgres databa
 
 Set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `FILEFN_CONTAINER_TOKEN` and `CONTAINER_DATABASE_URL` as secrets for each environment (`wrangler secret put R2_ACCESS_KEY_ID --env eu`). Leave out the queue, container and Durable Object bindings in an environment that sets `FILEFN_PROCESSING` to `device`.
 
-Build the image as the [processing container](./processing-container) recipe shows, add a `db.mjs` (the `FILEFN_DATABASE` module from the container's README, which connects with `DATABASE_URL`) to an image derived from it, and push that image. Hyperdrive serves only Workers, so the container connects to the region's Postgres directly with `CONTAINER_DATABASE_URL`.
+Build the image as the [processing container](https://filefn.com/docs/recipes/processing-container) recipe shows, add a `db.mjs` (the `FILEFN_DATABASE` module from the container's README, which connects with `DATABASE_URL`) to an image derived from it, and push that image. Hyperdrive serves only Workers, so the container connects to the region's Postgres directly with `CONTAINER_DATABASE_URL`.
 
 The browser uploads parts straight to R2 with signed URLs, so the bucket needs a CORS rule for the app's origin. The client reads each part's `ETag` and sends `x-upload-session-token` with the part:
 
@@ -113,7 +113,7 @@ export interface Env {
 }
 ```
 
-`createDatabase(env)` in `src/database.ts` is your `@superfunctions/db` adapter over the region's Postgres, for example the [PostgreSQL adapter](../adapters/db-postgres) with `pg` connecting through `env.HYPERDRIVE.connectionString`. AuthFn and FileFn share it, so its table registry must include both libraries' tables, and their migrations must have run (see [DB adapters](../adapters/db)).
+`createDatabase(env)` in `src/database.ts` is your `@superfunctions/db` adapter over the region's Postgres, for example the [PostgreSQL adapter](https://filefn.com/docs/adapters/db-postgres) with `pg` connecting through `env.HYPERDRIVE.connectionString`. AuthFn and FileFn share it, so its table registry must include both libraries' tables, and their migrations must have run (see [DB adapters](https://filefn.com/docs/adapters/db)).
 
 ## AuthFn
 
@@ -172,7 +172,7 @@ export async function resolveFileFnPrincipal(auth: AuthFnServer, request: Reques
 - Reads (`GET`, `HEAD`) accept a cookie session, a bearer session token or an API key.
 - Every other method goes through `authorizeMutation`, which requires the `x-authfn-csrf` header to match the `authfn.csrf` cookie when the request carries a session cookie. A request without a valid credential resolves to no principal, so FileFn answers `401 FILEFN_AUTH_REQUIRED`. A CSRF mismatch answers `403 FILEFN_FORBIDDEN`. Any other error, such as a database failure, is not turned into a 401.
 - AuthFn accepts an API key in any `Authorization` header, so the scope check applies to every session. Cookie and bearer user sessions carry the `*` scope and pass. An API-key session passes only with `files:read` (or `files:*`) for reads and `files:write` (or `files:*`) for everything else; a key without the needed scope, including a key created without scopes, gets `403 FILEFN_FORBIDDEN` and never the owner's access. The `@authfn/api-keys` plugin adds the `api_keys` table to AuthFn's schema and lets a signed-in user create keys with `POST /auth/api-keys` and a body such as `{"name":"sync","scopes":["files:read"]}`; scopes outside `scopes` are rejected.
-- A user's session or a user-owned API key that passes the scope check acts as the user (`actorId` is the user ID). An unowned service key acts as itself (`actorId` is the key ID). Set up FileFn [policies](../core-concepts/policies) and [grants](../features/grants) for those principals.
+- A user's session or a user-owned API key that passes the scope check acts as the user (`actorId` is the user ID). An unowned service key acts as itself (`actorId` is the key ID). Set up FileFn [policies](https://filefn.com/docs/core-concepts/policies) and [grants](https://filefn.com/docs/features/grants) for those principals.
 
 ## FileFn
 
@@ -228,7 +228,7 @@ export function createFiles(env: Env, ctx: ExecutionContext, database: Adapter, 
 }
 ```
 
-FileFn is created per request so that `runtime.defer` uses that request's `ctx.waitUntil`; see [Cloudflare Workers](./cloudflare-workers) for the base path, background work and rate-limit rules that come with that.
+FileFn is created per request so that `runtime.defer` uses that request's `ctx.waitUntil`; see [Cloudflare Workers](https://filefn.com/docs/recipes/cloudflare-workers) for the base path, background work and rate-limit rules that come with that.
 
 With `FILEFN_PROCESSING: "remote"`, the Worker stubs accept any MIME type (`*/*`) and enqueue one `filefn.processing` job per completed upload. The container decides which processors run for each file using its own `FILEFN_PROCESSORS`. It adds `svg-raster` whenever `thumbnail` is listed, even with `FILEFN_PROCESSORS=thumbnail`. List `svg-raster` explicitly on both sides for clarity, as shown above. Leave the container's `FILEFN_NAMESPACE` unset unless it must match a non-default namespace of this FileFn. With `device`, server processing is off and clients upload thumbnails and converted images with `uploadArtifact` (below).
 

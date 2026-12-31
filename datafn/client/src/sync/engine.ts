@@ -501,6 +501,7 @@ export class SyncEngine {
     searchProvider?: SearchProvider,
     searchIndexVersion?: string,
     private e2ee?: DatafnE2eeConfig,
+    private duringOutboxWrite: <T>(write: () => Promise<T>) => Promise<T> = (write) => write(),
   ) {
     this.config = config;
     this.pushBatchSize = config?.pushBatchSize ?? 100;
@@ -2523,7 +2524,8 @@ export class SyncEngine {
     // The outbox lock first, as a push pass takes it: a send still in flight, in
     // this tab or another, must record its outcome before its entry is repaired.
     const applying = <T>(work: () => Promise<T>) => this.storage.withSyncLock ? this.storage.withSyncLock("outbox", work) : work();
-    return applying(() => this.withLocalWrite(async () => {
+    // Inside both locks: waiting for another tab changes nothing yet.
+    return applying(() => this.withLocalWrite(() => this.duringOutboxWrite(async () => {
       assertCurrent();
       const outbox = await this.readOutbox();
       // A clear in this or another tab since the read began makes it stale, even if the same rows came back.
@@ -2590,7 +2592,7 @@ export class SyncEngine {
         ...recordIds(snapshot.changes.records[resource] ?? []),
         ...(snapshot.changes.deleted[resource] ?? []),
       ], indexWasCurrent.has(resource)]);
-    }));
+    })));
   }
 
   private async readForRepair<T>(read: (signal: AbortSignal) => Promise<T>, stopped: AbortSignal): Promise<T> {
@@ -2662,7 +2664,7 @@ export class SyncEngine {
     record: (response: any) => Promise<void>,
   ): Promise<any> {
     beforeSend();
-    const attempt = (async () => {
+    const attempt = this.duringOutboxWrite(async () => {
       // The sent mark is stored just before the request leaves, after any header, route and credential
       // setup that can still fail without sending anything.
       const response = await (this.remote instanceof DefaultHttpTransport
@@ -2670,7 +2672,7 @@ export class SyncEngine {
         : markSent().then(() => this.remote.push(payload)));
       await record(response);
       return response;
-    })();
+    });
     this.pushAttempt = attempt;
     try { return await attempt; } finally { this.pushAttempt = undefined; }
   }

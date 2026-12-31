@@ -40,7 +40,7 @@ interface FileFn extends FileProvider {
 
 Pass `database` to `createServer()` and `namespace` to `filefn()`. The `db` alias is available only in `createFileFn()`.
 To enable related paging, set `relatedPaging: true` on the declaration and pass `fileApp.getSchema()` to the adapter.
-See [DB adapters](../adapters/db).
+See [DB adapters](https://filefn.com/docs/adapters/db).
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -53,17 +53,17 @@ See [DB adapters](../adapters/db).
 | `rateLimiter` | `RateLimiter` | undefined | Single global rate limiter. |
 | `rateLimit` | `{ mode?, algorithm?, limits? }` | undefined | Per-route rate limits; mode is `"strict"`, `"best-effort"`, or `"local"`. |
 | `observability` | `ObservabilityInput<FileFnObservationEvent>` | undefined | Shared logging, typed events, metrics, traces and request observations. |
-| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing). |
+| `authorizer` | `Authorizer` | Built-in rules for ownership, tenant-shared files, public files and matching read grants, with bounded listing | Passing any authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing). |
 | `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing). |
 | `namespace` | `string` | `"filefn"` | Table prefix. |
-| `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](/docs/recipes/cloudflare-workers). |
+| `basePath` | `string` | root | Path prefix the router serves under, e.g. `"/files"`. See [Cloudflare Workers](https://filefn.com/docs/recipes/cloudflare-workers). |
 | `runtime` | `{ defer?(work: Promise<unknown>): void }` | undefined | Receives background work (queue-less processing, observability event delivery); wire to `ctx.waitUntil` on Workers. |
 | `defaultChunkSizeBytes` | `number` | `5 MiB` | Multipart chunk floor. |
 | `uploadSessionTtlSeconds` | `number` | `86400` | Session TTL. |
 | `signedUrlTtlSeconds` | `number` | `900` | Per-part signed URL TTL. |
-| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, dedup hashing); a completion taken over publishes nothing. |
-| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Content-addressable storage. |
+| `completionTimeoutSeconds` | `number` | `900` | How long an upload completion may hold its session before another completion call may take it over (for example after a crash). Set it above your longest completion (storage finalization, proxy stitching, checksums); a completion taken over publishes nothing. |
+| `dedup` | `{ enabled: boolean }` | `{ enabled: false }` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing` | `{ enabled, processors?, flowFn? }` | `{ enabled: false }` | Processing pipeline. |
 
 ## Migrating from 0.1.x
@@ -203,24 +203,49 @@ the object; it checks it with one HEAD (`statObject`). It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
-characters, in any letter case) belongs to an upload, whose cleanup may be
-deleting the object, so a new import of it fails with `400 FILEFN_INVALID_REQUEST`.
-So does a new import of a key that ends like a stitched object's: `.c` followed by
-12 hexadecimal characters, in any letter case, with or without a version ID.
-The check looks only at the key: copy an object that another FileFn installation
-wrote to a new key before importing it. An import of such a key that is already
-registered still returns its file, and one that stopped after writing its file row
-can be completed by the same owner and tenant with the same `fileId`, unless that
-file has since been deleted or replaced. An unfinished import of a proxy upload's
+characters, in any letter case) belongs to an upload. The upload's cleanup, or a
+delete of its file, may be deleting the object, so an import of it fails with
+`400 FILEFN_INVALID_REQUEST` and publishes nothing. So does an import of a key that
+ends like a stitched object's: `.c` followed by 12 hexadecimal characters, in any
+letter case, with or without a version ID. The check looks only at the key: copy an
+object that another FileFn installation wrote to a new key before importing it. An
+import of such a key that an earlier version finished still returns its file. The
+rule does not cover other upload keys from FileFn versions whose version IDs had an
+earlier format.
+
+An import of such a key that an earlier version registered but did not finish can no
+longer be finished, not even by its owner. Its file is still listed, but it has no
+version, so a download answers `404`. To keep the bytes, in this order:
+
+1. Copy the object at once to a new key that does not have either form, in the
+   storage target of the policy you will import it with. Go on only when the copy
+   is there and has the full size of the object. If the copy fails because the
+   object is gone, there is nothing left to keep.
+2. Stop uploads to that `fileId` and let running ones finish. Keep them stopped
+   until the import in the last step is done.
+3. Delete the old file, but only if it still has no version. Deleting it does not
+   touch the upload's object, but removes the file's access grants and share links,
+   and using the same `fileId` again does not bring them back. If the file has a
+   version, it was replaced by an upload: keep it.
+4. Import the copy, with the same `fileId` if you deleted the old file, or with
+   another one if you kept it. Then allow uploads again.
+
+If you cannot stop uploads, keep the old file and import the copy with another
+`fileId`.
+
+Copy before anything else: upload cleanup keeps a final or stitched object only while
+the old file still points at the unfinished import. Once the file is deleted, or an
+upload replaces its version, cleanup can delete the object. It never keeps a proxy upload's
 part (an upload key ending in `.part<number>`, which a final object's file name can
-also produce) is refused as well: cleanup can delete a part at any time, so copy it
-to a new key before anything else and import the copy. The rule does not cover other upload keys from FileFn
-versions whose version IDs had an earlier format.
+also produce) for an unfinished import. The old file also
+does not protect the object from the owner of the upload: if they have deleted the
+uploaded file, the object is normally gone and its bytes cannot be recovered. Check
+storage before you give up: an object that another file still uses stays.
 
 Imports and upload cleanup check each other's rows in the database, so both need
 reads that see the latest writes: give FileFn the primary database, not a replica
 that may lag behind it. While servers of an earlier version still run, they do not
-follow these rules; finish the update before you retry unfinished imports.
+follow these rules; finish the update before you import again.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
@@ -253,6 +278,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
   importer's, which may not be the `fileId` you passed.
 - **Reruns and races.** Rerun an interrupted batch with the same input (the same
   `fileId`, or none): an import stopped after writing its file row is completed.
+  This does not apply to an upload's key: see the steps above.
   Of two imports racing on one object, the first version insert creates the file
   and the other returns it and removes the file row it had written (a loser stopped
   before that removes it when it is rerun). A file ID is claimed once: an import
@@ -285,14 +311,14 @@ const { file, version, created } = await fileFn.services.files.importObject({
   record that was stored but whose response was lost (the call fails and a rerun
   records again); a process stopped between the record and the insert; a failed
   take-back (the insert's error is thrown; a rerun after an insert that wrote
-  nothing records again); a file deleted while an import of an upload's own key
-  finishes; and, across processes, two imports of one object with
-  the same `fileId` where the losing insert fails with an error other than a
+  nothing records again); an unfinished import of an upload's own key from an
+  earlier version, if that version had already recorded its bytes (deleting the
+  file does not take them back); and, across processes, two imports of one object
+  with the same `fileId` where the losing insert fails with an error other than a
   duplicate key: the loser cannot tell the winner's row from its own, so both
   calls return `created: true` and the bytes are counted twice. One case errs the
-  other way: an import of an upload's own key that fails because its file was
-  replaced, while that file is being deleted, can have its bytes taken back twice. Exactly-once
-  accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
+  other way: an import that fails because its file was deleted meanwhile can have
+  its bytes taken back twice. Exactly-once accounting needs an idempotent quota provider. It emits no `file:uploaded` event and
   schedules no processing; call `services.processing.triggerProcessingForFile` for
   previews.
 - **Trust.** The import trusts that the object at the key is the one meant; an
@@ -304,7 +330,7 @@ const { file, version, created } = await fileFn.services.files.importObject({
 
 ## Routes
 
-`fileFn.router.handle(request)` is the single dispatcher. See [Reference › Routes](../reference/routes) for the full list.
+`fileFn.router.handle(request)` is the single dispatcher. See [Reference › Routes](https://filefn.com/docs/reference/routes) for the full list.
 
 ## Events
 
@@ -313,7 +339,7 @@ fileFn.events.on("file:uploaded", (e) => /* ... */);
 fileFn.events.on("processing.completed", (e) => /* ... */);
 ```
 
-See [Core Concepts › Events](../core-concepts/events).
+See [Core Concepts › Events](https://filefn.com/docs/core-concepts/events).
 
 ## Authoring a custom Authorizer
 
@@ -346,7 +372,7 @@ const fileFn = fileApp.createServer({
 });
 ```
 
-`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](/docs/core-concepts/visibility#listing-with-your-own-authorizer).
+`listCursorKey` is required with an `authorizer`: a secret of at least 32 bytes that seals list cursors. `GET /` asks your `canRead` about at most `listScanLimit` files per request, so a page can be short or empty and still have a `nextCursor`. See [Listing with your own authorizer](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing-with-your-own-authorizer).
 
 ## Authoring a custom QuotaProvider
 
@@ -436,10 +462,10 @@ export {
 } from "@filefn/server";
 ```
 
-`createProcessingJobHandler(fileFn, { maxRetries?, retryDelaySeconds? })` consumes the `filefn.processing` jobs FileFn enqueues through `processing.flowFn`. Its `queue(batch)` method is a Cloudflare Queues consumer and `handle(body, { attempts })` runs one job. The Cloudflare Queues producer is `createCloudflareFlowFnProvider` from `@filefn/processing/queues/cloudflare`. See [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+`createProcessingJobHandler(fileFn, { maxRetries?, retryDelaySeconds? })` consumes the `filefn.processing` jobs FileFn enqueues through `processing.flowFn`. Its `queue(batch)` method is a Cloudflare Queues consumer and `handle(body, { attempts })` runs one job. The Cloudflare Queues producer is `createCloudflareFlowFnProvider` from `@filefn/processing/queues/cloudflare`. See [Cloudflare Workers › Queued processing](https://filefn.com/docs/recipes/cloudflare-workers#queued-processing).
 
 ## See also
 
-- [Core Concepts › Architecture](../core-concepts/architecture).
-- [Reference › Configuration](../reference/configuration).
-- [Reference › Schema](../reference/schema).
+- [Core Concepts › Architecture](https://filefn.com/docs/core-concepts/architecture).
+- [Reference › Configuration](https://filefn.com/docs/reference/configuration).
+- [Reference › Schema](https://filefn.com/docs/reference/schema).

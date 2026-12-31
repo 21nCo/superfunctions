@@ -803,8 +803,9 @@ export function walkJsonSlots(
       if (credential && (!object || !ctx.capture)) {
         // A configured name (X-Credential-Count) is a credential before the count rule, as collectable reads it.
         next = isCount(String(key), value) && policy(String(key)) !== "configured" && !countSpellings(value).some((form) => ctx.registry.has(form)) ? value : maskValue(ctx, owner, [value], "member");
+        if (next !== value) ctx.memberCapture?.found(owner, [value], "member");
         // A pair is captured under each of its aliases ({"name":"state","param":"code"} in a code exchange), whatever their order.
-        if (owner === named && !isArray) aliases.forEach((alias) => alias !== owner && next !== value && ctx.capture?.found(alias, [value], "member"));
+        if (owner === named && !isArray && next !== value) for (const alias of aliases) if (alias !== owner) (ctx.capture ?? ctx.memberCapture)?.found(alias, [value], "member");
       } else if (object) {
         if (seen.has(value)) {
           next = REPEATED;

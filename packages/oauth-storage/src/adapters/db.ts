@@ -145,12 +145,22 @@ export class DbAdapterOAuthStateStore implements OAuthStateStore {
       { field: "consumed_at", operator: "eq", value: null },
       { field: "expires_at", operator: "gt", value: consumedAt }
     ];
+    const data = { consumed_at: consumedAt };
+
+    // Without RETURNING, update() reads the row back with `where`, which this write no longer meets.
+    const operations = this.adapter.capabilities?.operations;
+    if (operations?.returning === false && operations.batch !== false) {
+      const affected = await this.adapter.updateMany({ model: this.model, where, data });
+      if (!Number.isFinite(affected) || affected <= 0) return null;
+      const stored = await this.get(stateId);
+      return stored && isConsumedBy(stored, stateId, consumedAt) ? stored : null;
+    }
 
     try {
       const updated = await this.adapter.update<StateRow>({
         model: this.model,
         where,
-        data: { consumed_at: consumedAt }
+        data
       });
 
       return mapStateRowToRecord(updated);
@@ -168,6 +178,13 @@ export class DbAdapterOAuthStateStore implements OAuthStateStore {
       where: [{ field: "expires_at", operator: "lt", value: before }]
     });
   }
+}
+
+/** False for a record that `put` stored under the same state ID after this call's write. */
+function isConsumedBy(record: OAuthStateRecord, stateId: string, consumedAt: string): boolean {
+  return record.stateId === stateId
+    && record.consumedAt === consumedAt
+    && Date.parse(record.expiresAt) > Date.parse(consumedAt);
 }
 
 function isAdapterNotFoundError(error: unknown): boolean {

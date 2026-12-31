@@ -106,4 +106,4 @@ Behind nginx / Cloudflare:
 
 ## See also
 
-- [Quickstart › FastAPI](../quickstart/fastapi) — minimal version.
+- [Quickstart › FastAPI](https://filefn.com/docs/quickstart/fastapi) — minimal version.

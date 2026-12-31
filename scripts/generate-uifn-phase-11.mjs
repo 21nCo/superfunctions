@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { adapterDomBindingsSource } from './uifn-adapter-dom-bindings.mjs';
+import { adapterDomBindingsSource, hasItemSelect, itemSelectSource } from './uifn-adapter-dom-bindings.mjs';
 
 const root = process.cwd();
 const catalogPath = path.join(root, 'uifn/catalog/generated/catalog.json');
@@ -49,9 +49,12 @@ function primitiveModule(primitive) {
     const many = part.cardinality === 'many';
     const partType = `${partsType}['${part.id}']`;
     const props = `${component}Props`;
-    return `export type ${props} = ReactPrimitivePartProps<${partType}, '${element}', ${many}>;
+    const itemSelect = hasItemSelect(primitive, part);
+    const behavior = itemSelect ? 'reactItemSelectBehavior' : element === 'select' ? 'reactNativeSelectBehavior' : null;
+    const partProps = `ReactPrimitivePartProps<${partType}, '${element}', ${many}>`;
+    return `export type ${props} = ${itemSelect ? `ReactItemSelectProps<${partProps}>` : partProps};
 export const ${component} = React.forwardRef<React.ElementRef<'${element}'>, ${props}>((props, ref) => (
-  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never}${element === 'select' ? ' behavior={reactNativeSelectBehavior}' : ''} />
+  <ReactPrimitivePart definition={${name}Definition as never} part="${part.id}" element="${element}" many={${many}} forwardedRef={ref as React.ForwardedRef<HTMLElement>} props={props as never}${behavior ? ` behavior={${behavior}}` : ''} />
 ));
 ${component}.displayName = '${component}';`;
   });
@@ -67,6 +70,10 @@ ${component}.displayName = '${component}';`;
     ...(primitive.name === 'AngleSlider' ? ['name'] : []),
   ];
   const domBindings = adapterDomBindingsSource(primitive);
+  const itemSelect = itemSelectSource(primitive);
+  const itemSelectImport = hasItemSelect(primitive)
+    ? "import { reactItemSelectBehavior, type ReactItemSelectProps } from '../internal/item-select';\n"
+    : '';
   // A part rendered as a native <select> syncs its options through a module
   // only that part imports, so other primitives don't bundle it.
   const nativeSelectImport = primitive.anatomy.some((part) => intrinsic(part.element) === 'select')
@@ -75,7 +82,7 @@ ${component}.displayName = '${component}';`;
   return `'use client';
 
 import * as React from 'react';
-import { ${coreImports} } from '@uifn/core/primitives/${primitive.id}';
+import { ${itemSelect.coreImport}${coreImports} } from '@uifn/core/primitives/${primitive.id}';
 ${domBindings.importLine}import {
   ReactPrimitivePart,
   ReactPrimitiveRoot,
@@ -86,7 +93,7 @@ ${domBindings.importLine}import {
   type ReactPrimitivePartProps,
   type ReactPrimitiveRootProps,
 } from '../internal/compound';
-${nativeSelectImport}
+${nativeSelectImport}${itemSelectImport}
 const ${name}Context = React.createContext<ReactPrimitiveBridge<${input}> | null>(null);
 const ${name}Definition: ReactPrimitiveDefinition<${input}> = {
   name: '${name}',
@@ -95,7 +102,7 @@ const ${name}Definition: ReactPrimitiveDefinition<${input}> = {
   rootPart: '${rootPart.id}',
   inputNames: ${JSON.stringify(inputNames)},
   context: ${name}Context,
-  ${definitionRuntime}${domBindings.field}
+  ${definitionRuntime}${itemSelect.field}${domBindings.field}
 };
 
 export type ${rootName}Props = ReactPrimitiveRootProps<${input}, '${intrinsic(rootPart.element)}'>;

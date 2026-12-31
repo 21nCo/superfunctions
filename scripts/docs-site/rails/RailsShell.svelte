@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount, type Component, type Snippet } from "svelte";
+  // Tab icon: 21nCo/21n cms/content/superfunctions/brand/v1 (version 1), unchanged. "no-inline" gives it a URL of its own.
+  import faviconIco from "./favicon.ico?url&no-inline";
+  import faviconSvg from "./favicon.svg?url&no-inline";
   import ThemeSwitcher from "./ThemeSwitcher.svelte";
   import { docsSiteIndexable, type RailsSite } from "./site";
 
@@ -52,6 +55,8 @@
 
 <svelte:head>
   {@html themeScript}
+  <link rel="icon" href={faviconIco} sizes="32x32" />
+  <link rel="icon" href={faviconSvg} type="image/svg+xml" />
   {#if !indexable}
     <meta name="robots" content="noindex, nofollow" />
   {/if}
@@ -67,7 +72,12 @@
              outside /docs belong to the product site, so they load as full pages. -->
         <span class="rails-brand">
           <a class="rails-brand-home" href="/" data-sveltekit-reload>
-            <span class="rails-brand-mark" aria-hidden="true">ƒ</span>
+            <!-- Superfunctions mark: 21nCo/21n cms/content/superfunctions/brand/v1 (version 1), mark-light.svg and mark-dark.svg in the text colour. -->
+            <svg class="rails-brand-mark" viewBox="42 44.9 427 427" aria-hidden="true">
+              <path d="M124.405 117.513H110.538C83.731 117.513 62 139.244 62 166.05V350.666C62 377.473 83.731 399.204 110.538 399.204H124.405" fill="none" stroke="currentColor" stroke-width="36.4031"/>
+              <path d="M386.595 117.513H400.462C427.269 117.513 449 139.244 449 166.05V350.666C449 377.473 427.269 399.204 400.462 399.204H386.595" fill="none" stroke="currentColor" stroke-width="36.4031"/>
+              <path d="M279.554 99.7448L159.944 281.76C156.042 288.261 158.209 290.861 166.011 291.295H240.551L222.156 399.661C221.144 405.623 220.328 415.438 226.357 414.974C226.612 414.954 226.875 414.915 227.148 414.856C231.154 413.995 233.898 410.427 236.124 406.987C273.832 348.718 344.359 240.825 348.026 235.823C352.794 229.323 354.527 223.255 345.426 223.255H270.453C276.376 187.286 287.738 113.38 289.521 106.245C291.688 97.5778 283.021 94.1108 279.554 99.7448Z" fill="currentColor" stroke="currentColor" stroke-width="1.73348"/>
+            </svg>
             <span>{site.name}</span>
           </a>
           <a class="rails-brand-family" href="/docs">Docs</a>
