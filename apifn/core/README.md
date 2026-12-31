@@ -368,6 +368,12 @@ Discovered test IDs use the collection-relative request path. Rediscover saved t
 
 `redactUrl`, `redactText`, `redactHeaders`, `redactBody` and `redactJsonValue` replace credentials with `[REDACTED]`. This includes the user name and password in addresses, including addresses nested in other paths and addresses used as JSON keys. Empty and self-closing XML elements with a credential name have their quoted attribute values masked.
 
+Redaction matches a registered path as written when its lowercase hostname is registered separately, even if the address uses different host capitalization or includes the scheme's default port.
+
+The path can stay visible when the registered hostname has capital letters or non-ASCII characters, or when the registered value contains a port, whitespace, a query, special characters, or another address. Redaction can also miss the path in adjacent addresses, form link targets, addresses without a scheme, addresses with unusual separators, and schemes outside the supported web and FTP schemes.
+
+In rare cases, overlapping registered values with percent-encoded or non-ASCII characters can leave part of a value visible when the address uses different host capitalization or an explicit default port. Redaction lowers the risk of exposing secrets and offers no guarantee. Keep secrets out of logs and saved output.
+
 Redaction can also mask harmless data in these cases.
 
 - An `@` in the path or query of an inner address can cause its host and path to be masked. For example, `https://docs.example.test/go/https://pages.example.test/@scope/name` becomes `https://docs.example.test/go/https://[REDACTED]@scope/name`.
