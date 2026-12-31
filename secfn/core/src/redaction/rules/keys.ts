@@ -1376,7 +1376,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       if (next < to) {
         const first = written.slice(start, word);
         const quote = quotes.single === null ? -1 : first.indexOf("'");
-        if (quote > 0 && (endsAfter(input, start + quote) || input[next] === "=")) {
+        if (quote > 0 && (endsAfter(input, start + quote) || input[next] === "=" || AUTH_PARAMS.test(first))) {
           learnToken(start, start + quote, quotes, true, false, false);
         }
         if (TOKEN68.test(first) && !SCHEME_TOKEN.test(first)) {
