@@ -1,6 +1,10 @@
 import type { AdapterConfig } from '../index.js';
-import { drizzleRegistryKey, SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel } from './adapter-helper.js';
+import {
+  drizzleRegistryKey, drizzleRegistryModel, drizzleTableIdentifiers,
+  SCHEMA_VERSIONS_MODEL, sqlitePhysicalModel, type SQLitePhysicalModel,
+} from './adapter-helper.js';
 import { OAUTH_MARKER_COLUMN, OAUTH_TOKEN_MODEL } from './authfn-marker-schema.js';
+import { resolvePhysicalTableName } from './schema-diff.js';
 
 export interface SQLiteLocation { schema: string; name: string; exists: boolean }
 
@@ -29,6 +33,21 @@ export function sqliteQuery(db: any) {
   };
 }
 
+function invalidDrizzleIdentifier(config: AdapterConfig['drizzle']): string | undefined {
+  const token = drizzleTableIdentifiers(drizzleRegistryModel(config, OAUTH_TOKEN_MODEL));
+  const identifiers = {
+    'token table': token.table,
+    'retirement marker column': token.columns?.placementRetiredIndexId?.name,
+    [`${OAUTH_MARKER_COLUMN} column`]: token.columns?.[OAUTH_MARKER_COLUMN]?.name,
+  };
+  for (const [label, name] of Object.entries(identifiers)) {
+    if (typeof name === 'string' && (name.includes('"') || name.includes('\0'))) {
+      return `the Drizzle ${label} ${JSON.stringify(name)} contains a double quote or NUL`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Resolve, from the live catalog, the persistent token table, retirement marker column and
  * schema-version tracker the runtime adapter uses for an AuthFn namespace, and read the
@@ -38,15 +57,19 @@ export function sqliteQuery(db: any) {
 export async function resolveSQLiteAuthFnTarget(
   connection: unknown, adapter: AdapterConfig, library: SQLiteLibrary, adapterVersion: number,
 ): Promise<SQLiteAuthFnTarget> {
+  const refuse = (reason: string): never => {
+    throw new Error(`Cannot resolve the SQLite AuthFn upgrade target for ${library.namespace}: ${reason}.`);
+  };
+  if (adapter.type === 'drizzle') {
+    const invalid = invalidDrizzleIdentifier(adapter.drizzle);
+    if (invalid) refuse(invalid);
+  }
   const query = sqliteQuery(connection);
   const databases: Array<{ seq: number; name: string; file: string }> = await query('PRAGMA database_list');
   const order = ['temp', 'main', ...databases.filter(({ seq }) => Number(seq) > 1)
     .sort((a, b) => Number(a.seq) - Number(b.seq)).map(({ name }) => name)];
   // Statement pragmas cannot be shadowed by a table named like a table-valued pragma function.
   const relations: Relation[] = await query('PRAGMA table_list');
-  const refuse = (reason: string): never => {
-    throw new Error(`Cannot resolve the SQLite AuthFn upgrade target for ${library.namespace}: ${reason}.`);
-  };
   // Name resolution as SQLite does it: TEMP first, then main, then attached databases in order.
   // A qualified reference (Prisma always uses main) is not shadowed by TEMP.
   const resolve = (label: string, name: string, schema?: string): SQLiteLocation => {
@@ -64,15 +87,15 @@ export async function resolveSQLiteAuthFnTarget(
     }
     return { schema: hit.schema, name: hit.name, exists: true };
   };
-  const mapping = (model: string, exactKey?: boolean): SQLitePhysicalModel | undefined => {
+  const mapping = (model: string, options?: Parameters<typeof sqlitePhysicalModel>[2]): SQLitePhysicalModel | undefined => {
     try {
-      return sqlitePhysicalModel(adapter, model, exactKey);
+      return sqlitePhysicalModel(adapter, model, options);
     } catch (error) {
       return refuse((error as Error).message.replace(/^Cannot resolve /, 'cannot resolve ').replace(/\.$/, ''));
     }
   };
 
-  const trackerModel = mapping(SCHEMA_VERSIONS_MODEL);
+  const trackerModel = mapping(SCHEMA_VERSIONS_MODEL, { tracker: true });
   const qualifier = adapter.type === 'prisma' ? 'main' : undefined;
   const [trackerDatabase, trackerTable] = adapter.type === 'kysely'
     ? kyselyTable(adapter.kysely?.schemaVersionsTable ?? SCHEMA_VERSIONS_MODEL) : [qualifier, trackerModel?.table ?? SCHEMA_VERSIONS_MODEL];
@@ -123,9 +146,17 @@ export async function resolveSQLiteAuthFnTarget(
       const delegate = adapter.prisma?.modelMap?.[modelName];
       // A mapped delegate the client does not have yet is undefined at runtime too.
       if (adapter.type === 'prisma' && (!delegate || !adapter.prisma?.prisma?.[delegate])) continue;
-      const model = mapping(modelName, true);
+      const model = mapping(modelName, { exactKey: true });
       const table = model && resolve(`${modelName} table`, model.table, qualifier);
-      if (!table?.exists) continue;
+      if (!table?.exists) {
+        if (adapter.type === 'drizzle' && !adapter.drizzle?.schemaVersionsTable && model) {
+          const planned = resolvePhysicalTableName(library.namespace, modelName);
+          if (foldSQLite(model.table) !== foldSQLite(planned)) {
+            refuse(`the Drizzle registry maps ${modelName} to table ${model.table}, but the migration would create ${planned}`);
+          }
+        }
+        continue;
+      }
       const setting = adapter.type === 'prisma' ? 'adapter.prisma.modelMap'
         : 'adapter.drizzle.schema and adapter.drizzle.namespace';
       throw new Error(`Cannot plan a fresh SQLite AuthFn install for ${library.namespace}: the ${modelName} table ` +

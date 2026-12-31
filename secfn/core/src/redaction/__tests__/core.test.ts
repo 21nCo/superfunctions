@@ -9,19 +9,21 @@ import { allCases } from "../../../test/redaction-corpus/cases/index.js";
 import { evaluate, flatten, resolveCase } from "../../../test/redaction-corpus/evaluate.js";
 import { readFloor } from "../../../test/redaction-corpus/floor-suite.js";
 import { buildInput, fake, PRODUCTS, type RedactionCase } from "../../../test/redaction-corpus/schema.js";
+import * as publicCore from "../../index.js";
 import { createRedactionContext, DEFAULT_MARKER, redactText, type RedactionContext } from "../index.js";
 import { Work, WorkLimitError } from "../work.js";
 import { BEGIN_KEY, END_KEY } from "./pem-fixtures.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
-/**
- * Corpus cases outside this engine's rule families (key names, escapes, provider tokens, private keys), by the issue
- * that owns their form. Each still misses its floor here; the check below fails when one starts to meet it, so the
- * list only shrinks.
- */
+// Remove this test when @secfn/core exports the redaction API.
+it("keeps redaction functions out of the @secfn/core entry point", () => {
+  expect(publicCore).not.toHaveProperty("createRedactionContext");
+  expect(publicCore).not.toHaveProperty("redactText");
+});
+
+/** Text corpus cases grouped by tracking issue. */
 const DEFERRED: Record<string, readonly string[]> = {
-  // URLs: userinfo, fragments, relative and encoded references, nested redirect targets.
   "SEC-15": [
     "oauth/raw-fragment", "oauth/sfns-485-relative-userinfo", "oauth/floor-tab-in-authority",
     "searchfn/sfns-319-userinfo", "searchfn/sfns-319-linear-userinfo-schemes",
@@ -35,9 +37,6 @@ const DEFERRED: Record<string, readonly string[]> = {
     "apifn/families/1656-key-word-value", "apifn/families/1698-token-no-element",
     "apifn/families/2273-file-two-slashes-fail-closed",
   ],
-  // HTTP: header lines that fail closed to the line end, multipart form fields, decoded Basic pairs.
-  "SEC-14": ["nos/base64-credentials", ...["036", "055", "099", "100", "106"].map((n) => `apifn/vectors/shape-${n}`)],
-  // Structured values and output shapes: name/value objects and tuples, markup elements and attributes.
   "SEC-16": [
     ...["041", "042", "043", "054", "062", "063", "064", "065", "066", "067", "068", "069", "070", "073", "078", "079", "083", "084",
       "085", "086", "087", "088", "089", "090", "091", "093", "103", "104", "105", "108"].map((n) => `apifn/vectors/shape-${n}`),
@@ -46,7 +45,6 @@ const DEFERRED: Record<string, readonly string[]> = {
     "apifn/families/0741-start-tag-past-element-window", "apifn/families/1246-element-over-url-token",
     "apifn/families/1410-url-attribute-kept",
   ],
-  // Identity: LogFn's email pattern after adversarial runs.
   "SEC-7": [
     ...["0", "9", "10", "16", "19", "21", "28"].map((n) => `logfn/no-at-sign/${n}`),
     "apifn/families/0860-tab-pair",
@@ -139,7 +137,7 @@ describe("redaction corpus floor (key names, escapes, provider tokens, private k
     expect(failures).toEqual([]);
   }, 120_000);
 
-  it("still misses each deferred case, so the deferred list only shrinks", () => {
+  it("validates the text corpus tracking list", () => {
     const met = [...deferred.keys()].filter((id) => againstFloor(textCases.find((testCase) => testCase.id === id)!).missed.length === 0);
     expect(met).toEqual([]);
   }, 60_000);
@@ -560,8 +558,16 @@ describe("Authorization echoes (SEC-75)", () => {
   it.each(["Bearer", "Custom"])("14: reads a second scheme and credential on a fold after %s", (scheme) => {
     for (const folded of [`Bearer "${credential}"`, `Custom ${credential}`, `Custom '${credential}'`]) {
       const line = `Authorization: ${scheme}\n ${folded}`;
-      hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}\n${marker}`, "configured Bearer");
-      hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${marker}`, "configured Bearer");
+      const later = `echo ${credential} configured Bearer`;
+      const echo = `echo ${marker} configured ${folded.startsWith("Bearer ") ? marker : "Bearer"}`;
+      for (const [text, expected] of [[line, `Authorization: ${marker}\n${marker}`], [JSON.stringify(line), `"Authorization: ${marker}`]]) {
+        const context = createRedactionContext({ marker });
+        const clean = context.clean(text);
+        expect(clean).toBe(expected);
+        expect(context.clean(later)).toBe(echo);
+        expect(context.clean(clean)).toBe(clean);
+        expect(context.clean(later)).toBe(echo);
+      }
     }
   });
 

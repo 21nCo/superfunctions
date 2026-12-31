@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createMdfnRouter, createMdfnService } from "./index";
 
@@ -15,6 +15,132 @@ function reorderObjectKeys<T>(value: T): T {
 }
 
 describe("mdfn server", () => {
+  it.each([
+    { batch: true, exactStringEquality: true },
+    { batch: false, exactStringEquality: true },
+    { batch: true, exactStringEquality: undefined },
+  ])("saves without RETURNING with batch=$batch and exact equality=$exactStringEquality", async ({ batch, exactStringEquality }) => {
+    const memory = memoryAdapter();
+    const database: typeof memory = {
+      ...memory,
+      capabilities: {
+        ...memory.capabilities,
+        operations: { ...memory.capabilities.operations, returning: false, batch, exactStringEquality },
+        transactions: { supported: false },
+      },
+      update(params) {
+        if (batch) throw new Error("guarded update cannot return the saved document");
+        return memory.update(params);
+      },
+      updateMany: vi.fn((params) => {
+        if (!batch) throw new Error("batch writes disabled");
+        return memory.updateMany(params);
+      }),
+    };
+    const service = createMdfnService({ database, durability: "ephemeral", authorize: () => true });
+    const principal = { id: "test-author" };
+    const { id } = await service.create(principal, { markdown: "Before" });
+
+    await expect(service.update(principal, id, { expectedVersion: 1, markdown: "After" }))
+      .resolves.toMatchObject({ markdown: "After", version: 2 });
+    await expect(service.read(principal, id)).resolves.toMatchObject({ markdown: "After", version: 2 });
+    if (batch) {
+      const [write] = vi.mocked(database.updateMany).mock.calls[0]!;
+      expect.soft(write.where).toContainEqual({ field: "collaborationGeneration", operator: exactStringEquality ? "eq_exact" : "eq", value: expect.any(String) });
+      expect(Object.keys(write.data).sort()).toEqual(["markdown", "schemaHash", "sidecar", "sourceHash", "title", "updatedAt", "version"]);
+    }
+  });
+
+  it("rejects a malformed generation before creating the document", async () => {
+    const database = memoryAdapter();
+    const service = createMdfnService({
+      database, durability: "ephemeral", authorize: () => true,
+      createCollaborationGeneration: () => String.fromCharCode(0xd800),
+    });
+    await expect(service.create({ id: "test-author" }, { markdown: "Before" }))
+      .rejects.toMatchObject({ code: "MDFN_COLLAB_GENERATION_INVALID" });
+    await expect(database.findMany({ model: "mdfnDocuments" })).resolves.toEqual([]);
+  });
+
+  it("returns HTTP 409 to the save that loses the version-guarded write", async () => {
+    const memory = memoryAdapter();
+    const principal = { id: "test-author", tenantId: "test-tenant" };
+    let arrive!: () => void;
+    const bothSaving = new Promise<void>((resolve) => { arrive = resolve; });
+    let writes = 0;
+    const config = {
+      database: {
+        ...memory,
+        capabilities: {
+          ...memory.capabilities,
+          operations: { ...memory.capabilities.operations, returning: false },
+          transactions: { supported: false },
+        },
+        async updateMany(params: Parameters<typeof memory.updateMany>[0]) {
+          if (++writes === 2) arrive();
+          await bothSaving;
+          return memory.updateMany(params);
+        },
+      },
+      durability: "ephemeral" as const,
+      authorize: () => true,
+      resolvePrincipal: () => principal,
+    };
+    const service = createMdfnService(config);
+    const router = createMdfnRouter(config, service);
+    const { id } = await service.create(principal, { markdown: "Before" });
+    const responses = await Promise.all(["First", "Second"].map((markdown) => router.handle(
+      new Request(`https://example.test/api/mdfn/documents/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedVersion: 1, markdown }),
+      }),
+    )));
+
+    expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+    await expect(responses.find(({ status }) => status === 409)!.json())
+      .resolves.toEqual({ error: "MDFN_VERSION_CONFLICT" });
+  });
+
+  it("does not use a later document version for the first save's result, revision or receipt", async () => {
+    const memory = memoryAdapter();
+    let laterEdit: (() => Promise<unknown>) | undefined;
+    const service = createMdfnService({
+      database: {
+        ...memory,
+        capabilities: {
+          ...memory.capabilities,
+          operations: { ...memory.capabilities.operations, returning: false },
+          transactions: { supported: false },
+        },
+        async updateMany(params) {
+          const count = await memory.updateMany(params);
+          if (params.data.version === 2) await laterEdit?.();
+          return count;
+        },
+      },
+      durability: "ephemeral",
+      authorize: () => true,
+    });
+    const principal = { id: "test-author" };
+    const { id } = await service.create(principal, { markdown: "Before" });
+    laterEdit = async () => {
+      await memory.update({
+        model: "mdfnDocuments",
+        where: [{ field: "id", operator: "eq", value: id }],
+        data: { version: 3, markdown: "Second save" },
+      });
+    };
+    await expect(service.update(principal, id, {
+      expectedVersion: 1, markdown: "First save", idempotencyKey: "test-edit",
+    })).resolves.toMatchObject({ version: 2, markdown: "First save" });
+    await expect(service.read(principal, id)).resolves.toMatchObject({ version: 3, markdown: "Second save" });
+    await expect(service.version(principal, id, 2)).resolves.toMatchObject({ markdown: "First save" });
+    await expect(memory.findMany({ model: "mdfnReceipts" })).resolves.toMatchObject([
+      { result: { version: 2, markdown: "First save" } },
+    ]);
+  });
+
   it("rejects oversized JSON bodies before document parsing", async () => {
     const router = createMdfnRouter({
       database: memoryAdapter(),

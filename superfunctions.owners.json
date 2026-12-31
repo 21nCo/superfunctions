@@ -198,7 +198,6 @@
     "runfn-e2b": "public",
     "runfn-instabox": "public",
     "runfn-ssh": "public",
-    "runfn": "public",
     "searchfn": "public",
     "searchfn-adapter-contracts": "public",
     "searchfn-adapter-elasticsearch": "public",

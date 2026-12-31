@@ -282,17 +282,18 @@ async function readPnpmMemberDependencies(directory, physicalRoot, sections) {
     try {
       const manifest = name === 'package.json' ? parsePackageJson(source, true)
         : name === 'package.json5' ? JSON5.parse(source) : parseYaml(source);
-      return Object.fromEntries(sections.map(section => [section, Object.fromEntries(
+      const dependencies = Object.fromEntries(sections.map(section => [section, Object.fromEntries(
         entries(manifest?.[section]).flatMap(([dependency, spec]) => typeof spec === 'string' ? [[dependency, spec]] : []),
       )]));
+      return { dependencies, manifestPath: manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? file : null };
     } catch (error) {
       // The first present manifest owns this member, even when it cannot be parsed.
-      if (error instanceof SyntaxError || error instanceof YAMLParseError) return {};
+      if (error instanceof SyntaxError || error instanceof YAMLParseError) break;
       // A parser diagnostic can quote manifest contents.
       throw new Error(`Cannot parse ${file}`);
     }
   }
-  return {};
+  return { dependencies: {}, manifestPath: null };
 }
 
 /** Ask the caller to read Yarn metadata with the same project boundary and size limit.

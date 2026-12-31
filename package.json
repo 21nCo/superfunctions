@@ -36,7 +36,6 @@
     "mcpfn/*",
     "probefn",
     "probefn/bare",
-    "runfn/bare",
     "runfn/core",
     "runfn/e2b",
     "runfn/instabox",
