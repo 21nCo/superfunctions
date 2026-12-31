@@ -12,7 +12,5 @@
     { "product": "mdfn", "reason": "npm refused the name mdfn as too similar to an existing package; MdFn ships under @mdfn/* only." },
     { "product": "probefn", "reason": "npm refused the name probefn as too similar to an existing package; ProbeFn ships under @probefn/* only." }
   ],
-  "missing": [
-    { "product": "secfn", "issue": "SEC-29" }
-  ]
+  "missing": []
 }

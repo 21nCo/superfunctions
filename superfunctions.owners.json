@@ -214,6 +214,8 @@
     "searchfn-core-wasm": "public",
     "searchfn-datafn-provider": "public",
     "searchfn-server": "public",
+    "secfn": "public",
+    "secfn-cli": "public",
     "secfn-core": "public",
     "secfn-keychain": "public",
     "secfn-keys": "public",

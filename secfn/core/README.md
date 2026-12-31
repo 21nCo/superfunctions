@@ -18,6 +18,7 @@ Core contracts and utilities for SecFn V1. The scanner's file, directory, and Gi
 
 ## Example
 
+<!-- region:usage -->
 Set `SECFN_MASTER_KEY` in the environment from your application’s secret store.
 
 ```ts
@@ -46,6 +47,7 @@ const schema = getSecFnSchema();
 ```
 
 Production storage, admin routes, runtime routes, RBAC services, rate limiting, and audit persistence live in `@secfn/server`.
+<!-- endregion:usage -->
 
 ## Scanning a folder
 
