@@ -183,6 +183,31 @@ describe("a section address shows its heading below the header", () => {
     }
   }
 
+  for (const width of [390, 1280]) {
+    test(`reload and Back return a reader who had scrolled on to their own place at ${width}px`, () => withPage(width, async (page) => {
+      const [path, id] = sections[0];
+      await page.goto(`${origin}${path}#${id}`, { waitUntil: "networkidle" });
+      await assertHeadingInPlace(page, id, "opened");
+      await page.mouse.move(200, 500);
+      await page.mouse.wheel(0, 900);
+      await page.waitForFunction((heading) => document.getElementById(heading).getBoundingClientRect().top < -300, id);
+      await page.waitForTimeout(500);
+      const place = await headingGap(page, id);
+      const assertReaderPlace = async (label) => {
+        await page.waitForTimeout(500);
+        const gap = await headingGap(page, id);
+        assert.ok(Math.abs(gap - place) <= 40, `${label}: #${id} was ${place}px from the header and is now ${gap}px`);
+      };
+      await page.reload({ waitUntil: "networkidle" });
+      await assertReaderPlace("reloaded");
+      await page.locator(".rails-header nav a", { hasText: "Packages" }).click();
+      await page.waitForURL("**/docs/packages");
+      await page.goBack();
+      await page.locator(`#${id}`).waitFor();
+      await assertReaderPlace("went back");
+    }));
+  }
+
   test("a late diagram does not pull back a reader who has scrolled on", () => withPage(390, async (page) => {
     const [path, id, diagrams] = sections[1];
     await delayDiagrams(page);
