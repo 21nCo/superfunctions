@@ -41,9 +41,11 @@ for (const entry of liveSqlCases) {
 
     beforeAll(async () => {
       // The MySQL migration generator leaves this reserved column unquoted.
-      live = await openLiveSqlDatabase(entry, 'plugfn', schemas, (ddl) =>
-        entry.dialect === 'mysql' ? ddl.replace(/^(\s*)cursor(?= TEXT)/m, '$1`cursor`') : ddl,
-      (orm) => pathToFileURL(requireFromPlugFn.resolve(`@superfunctions/db/adapters/${orm}`)).href);
+      const adapters = pathToFileURL(requireFromPlugFn.resolve('@superfunctions/db/adapters')).href;
+      const prepareDdl = (ddl: string) => entry.dialect === 'mysql'
+        ? ddl.replace(/^(\s*)cursor(?= TEXT)/m, '$1`cursor`')
+        : ddl;
+      live = await openLiveSqlDatabase(entry, 'plugfn', schemas, prepareDdl, adapters);
       storage = createPlugFnDatabaseAdapter({ database: live.adapter as any });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);
