@@ -3,7 +3,7 @@
 ## 0.0.6
 
 - The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`. The server
-  uses `@secfn/core` 0.0.6 and `@superfunctions/middleware` 0.4.1. A rate-limit
+  uses `@secfn/core` 0.0.6 and `@superfunctions/middleware` 0.4.2. A rate-limit
   store must return the documented result types.
 - A request without a customer gets only records that belong to no customer.
   A workspace-scoped audit log shows only that workspace's events. A token for
