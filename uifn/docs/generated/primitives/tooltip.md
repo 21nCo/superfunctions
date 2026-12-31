@@ -151,7 +151,9 @@ CSS variables:
 - `--uifn-styled-controls-padding-block` (shared)
 - `--uifn-styled-controls-padding-inline` (shared)
 - `--uifn-styled-controls-size` (shared)
+- `--uifn-typography-family-mono` (shared)
 - `--uifn-typography-size-sm` (shared)
+- `--uifn-typography-size-xs` (shared)
 
 ## Package install
 

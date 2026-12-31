@@ -14,7 +14,7 @@ description: How @filefn/client stages uploads in OPFS, replays on reconnect, an
 
 ## Enabling
 
-Use the tenant from the authenticated session when your FileFn server resolves one. The token lookup must match both the user and tenant. See [SvelteKit](../frameworks/sveltekit#client-wiring) for account-bound browser wiring.
+Use the tenant from the authenticated session when your FileFn server resolves one. The token lookup must match both the user and tenant. See [SvelteKit](https://filefn.com/docs/frameworks/sveltekit#client-wiring) for account-bound browser wiring.
 
 ```ts
 import { createFileFnClient } from "@filefn/client";
@@ -119,7 +119,7 @@ sync.dispose();
 client.dispose();
 ```
 
-Holds, verification and publication hooks, partitions, limits and crash recovery are specified in [Features › Offline](../features/offline). The 0.4 `OfflineSync({ store, client })` form over a raw `OPFSStore` is refused with `FILEFN_QUEUE_LEGACY_UNSCOPED` and leaves every record in place: those uploads are unscoped, so nothing replays them automatically. Migrate them with `OfflineQueue.migrateLegacyUpload` once you can prove whose they are.
+Holds, verification and publication hooks, partitions, limits and crash recovery are specified in [Features › Offline](https://filefn.com/docs/features/offline). The 0.4 `OfflineSync({ store, client })` form over a raw `OPFSStore` is refused with `FILEFN_QUEUE_LEGACY_UNSCOPED` and leaves every record in place: those uploads are unscoped, so nothing replays them automatically. Migrate them with `OfflineQueue.migrateLegacyUpload` once you can prove whose they are.
 
 ## When offline mode is the wrong choice
 

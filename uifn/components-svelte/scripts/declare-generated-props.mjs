@@ -53,7 +53,10 @@ const sourceProps = (bindable) => `$props<Record<string, unknown> & Pick<${HEADL
     styles?: StyledStyles;
   }>()`;
 
-const SOURCE_RECIPE_IMPORT = "import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';";
+// Badge takes two more variants than the other parts, so its props name another type.
+const variantType = (primitive) => (primitive.toLowerCase() === 'badge' ? 'BadgeRecipeVariant' : 'ComponentRecipeVariant');
+
+const sourceRecipeImport = (primitive) => `import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ${variantType(primitive)} as StyledVariant } from '@uifn/recipes/component';`;
 
 // The props svelte-package infers for a generated part, as it writes them (indented by `depth` levels).
 function inferredProps(depth, bindable) {
@@ -73,13 +76,13 @@ ${pad}} & Record<string, any>, {}, ${union(bindable, '"')}>`;
 
 // The props an svelte-package whose svelte2tsx honours the type argument writes inline (svelte2tsx 0.7.61, the
 // version in the workspace lockfile; 0.7.67, which an isolated install resolves, infers them as above).
-function emittedTypedProps(depth, bindable) {
+function emittedTypedProps(depth, bindable, primitive) {
   const pad = '    '.repeat(depth);
   const recipe = (type) => `import("@uifn/recipes/component").${type}`;
   return `import("svelte").Component<Record<string, unknown> & Pick<${HEADLESS_PROPS}, ${union(bindable, '"')}> & {
 ${pad}    class?: string;
 ${pad}    style?: ${recipe('ComponentRecipeStyle')};
-${pad}    variant?: ${recipe('ComponentRecipeVariant')};
+${pad}    variant?: ${recipe(variantType(primitive))};
 ${pad}    size?: ${recipe('ComponentRecipeSize')};
 ${pad}    density?: ${recipe('ComponentRecipeDensity')};
 ${pad}    unstyled?: boolean;
@@ -111,7 +114,7 @@ export default ${name};
 export function emittedTypedPartDeclaration(name, bindable, primitive) {
   return `import type { ComponentProps } from 'svelte';
 import { ${name} as HeadlessPart } from '@uifn/svelte/${primitive}';
-import { type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
+import { type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ${variantType(primitive)} as StyledVariant } from '@uifn/recipes/component';
 type $$ComponentProps = Record<string, unknown> & Pick<${HEADLESS_PROPS}, ${union(bindable, "'")}> & {
     class?: string;
     style?: StyledInlineStyle;
@@ -134,7 +137,7 @@ export default ${name};
 export function typedPartDeclaration(name, bindable, primitive) {
   return `import type { ComponentProps } from 'svelte';
 import type { ${name} as HeadlessPart } from '@uifn/svelte/${primitive}';
-import type { ComponentRecipeClasses as StyledClasses, ComponentRecipeDensity as StyledDensity, ComponentRecipeStyle as StyledInlineStyle, ComponentRecipeSize as StyledSize, ComponentRecipeStyles as StyledStyles, ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
+import type { ComponentRecipeClasses as StyledClasses, ComponentRecipeDensity as StyledDensity, ComponentRecipeStyle as StyledInlineStyle, ComponentRecipeSize as StyledSize, ComponentRecipeStyles as StyledStyles, ${variantType(primitive)} as StyledVariant } from '@uifn/recipes/component';
 type Props = Record<string, unknown> & Partial<Pick<${HEADLESS_PROPS}, ${union(bindable, "'")}>> & {
     class?: string;
     style?: StyledInlineStyle;
@@ -197,9 +200,9 @@ ${members.map(([key, part]) => `    ${key}: ${inferredProps(1, bindable[part])};
 
 /** The index declaration an svelte2tsx that honours the type argument emits; already typed, so it is kept if it names only declared packages. */
 export function emittedTypedIndexDeclaration({ parts, primitive, members }, bindable) {
-  return `${parts.map((part) => `export declare const ${part}: ${emittedTypedProps(0, bindable[part])};`).join('\n')}
-export declare const ${primitive}: ${emittedTypedProps(0, bindable[parts[0]])} & {
-${members.map(([key, part]) => `    ${key}: ${emittedTypedProps(1, bindable[part])};`).join('\n')}
+  return `${parts.map((part) => `export declare const ${part}: ${emittedTypedProps(0, bindable[part], primitive)};`).join('\n')}
+export declare const ${primitive}: ${emittedTypedProps(0, bindable[parts[0]], primitive)} & {
+${members.map(([key, part]) => `    ${key}: ${emittedTypedProps(1, bindable[part], primitive)};`).join('\n')}
 };
 `;
 }
@@ -276,7 +279,7 @@ export function declareGeneratedProps({ srcDir = path.resolve('src'), distDir = 
       parts += 1;
       const source = readSource(path.join(sourceDir, `${name}.svelte`));
       const names = sourceBindable(source);
-      if (!NAME.test(name) || !names || !source.startsWith(PART_HEADER) || !source.includes(SOURCE_RECIPE_IMPORT) || source.split(sourceProps(names)).length !== 2) {
+      if (!NAME.test(name) || !names || !source.startsWith(PART_HEADER) || !source.includes(sourceRecipeImport(primitive)) || source.split(sourceProps(names)).length !== 2) {
         failures.push(`${shown(path.join(sourceDir, `${name}.svelte`))} is not a generated part with the props type this script expects`);
         continue;
       }

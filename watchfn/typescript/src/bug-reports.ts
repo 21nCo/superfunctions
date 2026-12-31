@@ -62,8 +62,11 @@ function readItems(body: unknown, maxDepth: number): { ok: true; items: Item[] }
     const path = batch ? `events[${index}]` : "event";
     if (!isReport(member)) {
       const event = normalizeEvent(member, path);
-      if (!event.ok) issues.push(...event.issues);
-      items.push({ event: member });
+      if (event.ok) {
+        // The checked copy, so a caller that changes its object while reports are stored changes nothing here.
+        const { type, attributes } = event.value;
+        items.push({ event: { type, timestamp: ownField(event.value, "timestampMs"), attributes, data: ownField(event.value, "data") } });
+      } else issues.push(...event.issues);
       continue;
     }
     const { copy, chargedBytes, issues: problems } = copyData(member, path, LIMITS.maxDataBytes, maxDepth);

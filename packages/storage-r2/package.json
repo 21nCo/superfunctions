@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/storage-r2",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Cloudflare R2 storage adapter for @superfunctions/storage (Workers-native; the adapter does not use or bundle the AWS SDK)",
   "type": "module",
   "main": "./dist/index.js",
@@ -31,7 +31,7 @@
   },
   "publishConfig": { "access": "public" },
   "dependencies": {
-    "@superfunctions/storage": "0.2.1"
+    "@superfunctions/storage": "0.3.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20251120.0",

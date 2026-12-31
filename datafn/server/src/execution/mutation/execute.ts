@@ -24,6 +24,7 @@ import {
   commitEventsWriteMayDelete,
   publicReplayErrors,
   logRelationRefusal,
+  collectDeletePropagationSeeds,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -710,9 +711,7 @@ async function executeMutationCore(
             ...await applyInactivePropagation(
               db,
               schema,
-              relationPolicyResult.changes
-                .filter((change) => change.op === "merge")
-                .map((change) => ({ resource: change.resource, id: change.id })),
+              await collectDeletePropagationSeeds(db, schema, mutation, relationPolicyResult.changes, namespace),
               namespace,
             ),
           ];

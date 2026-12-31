@@ -780,6 +780,94 @@ describe("a mounted live query with dates", () => {
     expect(after.values).toEqual([after.expected]);
   });
 
+  it("reuses only reads from the current timezone within stale time", async () => {
+    vi.useFakeTimers();
+    const server = fakeServer(rows);
+    let zone = "Europe/London";
+    const client = setup(server, { timezone: "user", detectTimezone: () => zone });
+    const lookup = () => client.table("task").signal({ temporal: day }, { cache: { staleTimeMs: 30_000 } });
+    const signal = lookup();
+    const close = signal.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(signal.get()).toEqual(dayOf("Europe/London"));
+    close();
+
+    zone = "Asia/Kolkata";
+    expect(lookup()).toBe(signal);
+    expect(signal.get()).toBeUndefined();
+    const reopened = mount(signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reopened.values).toEqual([dayOf("Asia/Kolkata")]);
+    expect(server.zones()).toEqual(["Europe/London", "Asia/Kolkata"]);
+  });
+
+  it.each([
+    ["table", (client: any, options: object) => client.table("task").signal({ temporal: day }, options), (zone: any) => dayOf(zone)],
+    [
+      "batch",
+      (client: any, options: object) => client.resourceCountsSignal(
+        { resources: ["task"], queriesByResource: { task: { temporal: day } } }, options),
+      (zone: any) => ({ task: dayOf(zone).length }),
+    ],
+  ])("does not reuse the old timezone's result for a reader of a kept %s signal", async (_kind, open, expected) => {
+    vi.useFakeTimers();
+    const server = fakeServer(rows);
+    let zone = "Europe/London";
+    const client = setup(server, { timezone: "user", detectTimezone: () => zone });
+    const signal = open(client, { cache: { staleTimeMs: 30_000 } });
+    const close = signal.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(signal.get()).toEqual(expected("Europe/London"));
+    close();
+
+    zone = "Asia/Kolkata";
+    const reopened = mount(signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reopened.values).toEqual([expected("Asia/Kolkata")]);
+    expect(server.zones()).toEqual(["Europe/London", "Asia/Kolkata"]);
+  });
+
+  it("cuts groups again on return when the app's own function answers with another timezone", async () => {
+    vi.useFakeTimers();
+    let zone = "Europe/London";
+    const storage = await storageWith(rows, "ready");
+    const client = setup(fakeServer(), { timezoneResolver: () => zone }, { storage });
+    const query = {
+      temporal: time.groupByDay("due", { alias: "day", timezone: "user" }),
+      aggregations: { total: { count: "id" } },
+    } as any;
+    const signal = client.table("task").signal(query, { cache: { staleTimeMs: 30_000 } });
+    const days = () => JSON.stringify(signal.get());
+    const close = signal.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(days()).toContain("2026-05-16T23:00:00.000Z");
+    close();
+
+    zone = "Asia/Kolkata";
+    mount(signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(days()).toContain("2026-05-16T18:30:00.000Z");
+    expect(days()).not.toContain("2026-05-16T23:00:00.000Z");
+  });
+
+  it.each([
+    ["re-reads groups in the user's timezone", "user", () => "Europe/London", 2],
+    ["reuses groups in a named timezone", "UTC", () => "Europe/London", 1],
+    ["reuses groups in the user's timezone without an app function", "user", undefined, 1],
+  ])("%s within stale time", async (_name, timezone, timezoneResolver, requests) => {
+    vi.useFakeTimers();
+    const server = fakeServer(rows);
+    const client = setup(server, { ...inZone("Europe/London"), timezoneResolver });
+    const signal = client.table("task").signal(
+      { temporal: time.groupByDay("due", { alias: "day", timezone }) } as any, { cache: { staleTimeMs: 30_000 } });
+    const close = signal.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(20);
+    close();
+    mount(signal);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(server.query).toHaveBeenCalledTimes(requests);
+  });
+
   it("keeps the rows of a day without a date when a second reader opens it later", async () => {
     setNow("2026-05-17T10:00:00.000Z");
     const server = fakeServer(rows);

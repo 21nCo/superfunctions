@@ -1,6 +1,10 @@
 ---
 title: Packages
-description: Reference pages for shared Superfunctions libraries.
+description: Find the shared Superfunctions libraries, their registry status, and available reference pages.
 ---
 
-- [HTTP](/docs/packages/http) defines routes that run across supported web frameworks.
+Each row corresponds to a directory under `packages/` in the public repository. The package name links to its reference when a page is available. The release column reflects the registry at build time. For npm, it shows the `latest` version or a tagged prerelease available while `latest` is missing or reserved.
+
+<!-- package-map -->
+
+If you know the job but need help picking a package, see [Choosing](/docs/choosing).

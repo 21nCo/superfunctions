@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Queries against the local copy include a row without a stored tree path under
+  its readable parent in `children.*` and `children.**`. Deleting a parent
+  refreshes inherited inactivity for rows linked to it (DATA-192).
+
+## 0.3.1
+
 ### Added
 
 - `@datafn/client/testing`, a new entry point for app tests. `expectRequests`
@@ -15,6 +23,16 @@
   the database of a namespace already exists, without opening or creating it. It
   returns `"present"`, `"absent"`, or `"unsupported"` when the host cannot list
   its databases (DATA-66).
+- Table, relation and batch query signals accept `cache.staleTimeMs`, with a
+  client default at `signals.staleTimeMs`. A returning reader can use the last
+  successful result within that time. A local write through this client ends
+  that freshness window from the moment it is called, as do discarding a held
+  offline edit, account changes and timezone changes that affect the query.
+  A KV write with a delay (`debounceMs`) counts when it is sent.
+  With a `temporal.timezoneResolver`, a query that groups by the user's timezone
+  re-reads on every return. Changes made on another device may stay hidden until
+  the time passes, even after sync stores them. A value of 0 keeps the existing
+  return behavior (DATA-219).
 
 ### Changed
 
@@ -59,6 +77,11 @@
   together with `@datafn/client`. An older server replaces stored text, a number,
   or a list with the patch (DATA-212).
 
+### Fixed
+
+- Remote `client.search()` returns `{ results }` directly. Server errors reject
+  with their DataFn code and message (DATA-28).
+
 ## 0.3.0
 
 ### Added
@@ -81,6 +104,15 @@
   two. Nothing the client uses changed between the two versions (0.3.0 only adds
   the commit-event entries to the namespace storage manifest), so clone, pull,
   push and cursor recovery behave as before.
+
+## 0.2.3
+
+Patch release of `@datafn/client` only.
+
+### Fixed
+
+- Key-value calls stay with the client they were made on.
+- `kv.getOrSeed` now rejects when its save is refused; before, it returned the default as if it had been saved.
 
 ## 0.2.1
 

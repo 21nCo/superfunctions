@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTabsController, type TabsProps } from '@uifn/core/primitives/tabs';
 import catalog from '../../catalog/generated/catalog.json';
 import { adapterDomBindingSpecs, adapterDomBindings } from '../../../scripts/uifn-adapter-dom-bindings.mjs';
@@ -16,6 +16,7 @@ const INSTALLER_NAMES = [
   'rovingFocusDomBinding',
   'rangeGestureDomBinding',
   'stickyHeaderDomBinding',
+  'scrollViewportDomBinding',
 ] as const;
 
 const bridges: SveltePrimitiveBridge<any>[] = [];
@@ -112,5 +113,14 @@ describe('@uifn/svelte/dom-bindings public subpath', () => {
     await pressArrowRight(bridge);
     expect(bridge.getController()?.getState().focusedItem).toBe('b');
     expect(document.activeElement).toBe(triggers[0]);
+  });
+
+  it('gives a custom installer access to the modal manager on a fresh platform', async () => {
+    const access = vi.fn();
+    await mountTabs(handBuiltTabs([({ platform }) => {
+      access(platform.modals);
+      return undefined;
+    }]));
+    expect(access).toHaveBeenCalledWith(expect.objectContaining({ acquire: expect.any(Function) }));
   });
 });

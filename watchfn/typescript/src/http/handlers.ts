@@ -4,7 +4,8 @@ import type { WatchFn } from "../core/watch-fn";
 import { copyData, isPlainObject, LIMITS } from "../validation";
 
 const eventsSchema = z.array(z.object({
-  name: z.string().min(1).max(LIMITS.maxTypeLength),
+  // Count UTF-16 units, like every other limit here: Zod's own .max() counts code points.
+  name: z.string().min(1).refine((name) => name.length <= LIMITS.maxTypeLength),
   properties: z.custom<Record<string, unknown>>((value) =>
     isPlainObject(value) && copyData(value, "properties").issues.length === 0,
   ).optional(),

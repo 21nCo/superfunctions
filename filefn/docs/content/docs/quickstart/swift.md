@@ -120,9 +120,9 @@ let observable = FileFnUploadObservable(task: task)
 
 ## WKWebView native-backed mode
 
-When your app is a WebView shell that still needs native-owned uploads, install `FileFnWebViewBridgeHost` on the host side and `@filefn/swift-bridge` on the JS side. The bridge protocol is `filefn-bridge/v1`, uploads are asset-handle based, and previews use `filefn-bridge://asset/{handle}/preview` URLs that never leak filesystem paths to JS. See [SDKs › Swift bridge](../sdk/swift-bridge).
+When your app is a WebView shell that still needs native-owned uploads, install `FileFnWebViewBridgeHost` on the host side and `@filefn/swift-bridge` on the JS side. The bridge protocol is `filefn-bridge/v1`, uploads are asset-handle based, and previews use `filefn-bridge://asset/{handle}/preview` URLs that never leak filesystem paths to JS. See [SDKs › Swift bridge](https://filefn.com/docs/sdk/swift-bridge).
 
 ## Next steps
 
-- [SDKs › Swift](../sdk/swift) — full client API reference.
-- [Recipes › HEIC conversion](../recipes/heic-conversion).
+- [SDKs › Swift](https://filefn.com/docs/sdk/swift) — full client API reference.
+- [Recipes › HEIC conversion](https://filefn.com/docs/recipes/heic-conversion).

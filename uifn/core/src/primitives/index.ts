@@ -130,6 +130,7 @@ export {
   type MenuControllerParts,
   type MenuController,
 } from './menu';
+export { createMenuItemSelectHandlers, type MenuItemSelectHandlers } from '../internal/menu-select';
 export {
   createHoverCardController,
   type HoverCardState,
@@ -320,8 +321,8 @@ export {
   type UIFnOverlayBaseState,
   type UIFnOverlayBaseActions,
 } from './overlay';
+export { createUIFnSelectionPrimitiveController } from './selection-typeahead';
 export {
-  createUIFnSelectionPrimitiveController,
   normalizeUIFnSelectionItems,
   type UIFnSelectionKey,
   type UIFnSelectionValue,

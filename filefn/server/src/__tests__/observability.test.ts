@@ -47,7 +47,7 @@ function createFakeDbAdapter(): Adapter {
     async create(params) {
       const table = getTable(params.model);
       const id = params.data.uploadSessionId || params.data.fileId || params.data.versionId || params.data.permissionId || `id_${idCounter++}`;
-      const record = { ...params.data, _id: id };
+      const record = { ...(params.model === 'uploadSessions' && { admission: null }), ...params.data, _id: id };
       table.set(id, record);
       return record;
     },
