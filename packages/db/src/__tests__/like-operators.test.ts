@@ -4,10 +4,13 @@ import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3';
 import { drizzle as drizzleD1 } from 'drizzle-orm/d1';
 import { mysqlTable, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle as drizzleMysql } from 'drizzle-orm/mysql-proxy';
-import { char, integer as pgInteger, pgTable, text as pgText } from 'drizzle-orm/pg-core';
+import {
+  char, date, inet, integer as pgInteger, interval, numeric, pgTable, text as pgText, time, timestamp, uuid,
+} from 'drizzle-orm/pg-core';
 import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { customType, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
+import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { OperationNotSupportedError, SchemaValidationError } from '../adapter/errors.js';
 import { wrapDeleteManyReturning } from '../adapter/factory.js';
@@ -78,6 +81,18 @@ const fixtures: Array<[name: string, open: () => Promise<Fixture>]> = [
     const adapter = drizzleAdapter({ db: drizzleSqlite(client, { schema: { notes } }), dialect: 'sqlite' });
     return { adapter, close: async () => { client.close(); } };
   }],
+  ['Drizzle D1', async () => {
+    const mf = new Miniflare({
+      cf: false, compatibilityDate: '2025-11-13', modules: true, script: 'export default {}', d1Databases: { DB: 'like-operators' },
+    });
+    const binding = await mf.getD1Database('DB');
+    await binding.prepare(ddl).run();
+    const notes = sqliteTable(model, { id: text('id').primaryKey(), title: text('title'), size: integer('size'), __ns: text('__ns') });
+    const adapter = drizzleAdapter({
+      db: drizzleD1(binding as unknown as Parameters<typeof drizzleD1>[0], { schema: { notes } }), dialect: 'sqlite',
+    });
+    return { adapter, close: () => mf.dispose() };
+  }],
   ['Drizzle PostgreSQL', async () => {
     const client = new PGlite();
     await client.exec(ddl);
@@ -86,6 +101,71 @@ const fixtures: Array<[name: string, open: () => Promise<Fixture>]> = [
     return { adapter, close: () => client.close() };
   }],
 ];
+
+/** What DataFn matches: without the `u` flag, `.` is one UTF-16 code unit. */
+function dataFnMatches(operator: LikeOperator, title: string, pattern: string): boolean {
+  const fold = (value: string) => operator.endsWith('ilike') ? value.toLowerCase() : value;
+  const source = fold(pattern).replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&').replaceAll('_', '.').replaceAll('%', '.*');
+  return new RegExp(`^${source}$`, 's').test(fold(title)) !== operator.startsWith('not_');
+}
+
+/** Compare each operator with DataFn for every title, in reads and then in writes. */
+async function expectDataFnRows({ adapter }: Fixture, stored: string[], patterns: string[]): Promise<void> {
+  const data = stored.map((title, index) => ({ id: `t${String(index).padStart(2, '0')}`, title }));
+  const refill = async () => {
+    await adapter.deleteMany({ model, where: [] });
+    await adapter.createMany({ model, data });
+  };
+  await refill();
+  const ids = async (where: WhereNode[]) =>
+    (await adapter.findMany<{ id: string }>({ model, where })).map(({ id }) => id).sort();
+  for (const operator of operators) {
+    for (const pattern of patterns) {
+      const label = `${operator} ${JSON.stringify(pattern)}`;
+      const matching = data.filter(({ title }) => dataFnMatches(operator, title, pattern)).map(({ id }) => id);
+      const others = data.map(({ id }) => id).filter((id) => !matching.includes(id));
+      const where = [match(operator, pattern)];
+      expect(await ids(where), label).toEqual(matching);
+      expect(await adapter.updateMany({ model, where, data: { size: 1 } }), label).toBe(matching.length);
+      expect(await ids([{ field: 'size', operator: 'eq', value: 1 }]), label).toEqual(matching);
+      expect(await adapter.deleteMany({ model, where }), label).toBe(matching.length);
+      expect(await ids([]), label).toEqual(others);
+      await refill();
+    }
+  }
+}
+
+describe.each(fixtures)('DataFn rows on %s', (name, open) => {
+  let fixture: Fixture;
+  beforeAll(async () => { fixture = await open(); }, 30_000);
+  afterAll(async () => { await fixture?.close(); });
+
+  it('counts a character outside the basic range as two for `_`', async () => {
+    const stored = [
+      '', 'x', 'xy', 'é', '\u{1F600}', 'A\u{1F600}b', '\u{1F600}\u{1F600}', '\u{40000}', '\u{80000}', '\u{C0000}', '\u{10FFFF}',
+      // The adapter writes such characters into the text it searches.
+      '\x01', '\x01\u{1F600}', '\x02\x01', '\uE000', 'a\\b',
+    ];
+    await expectDataFnRows(fixture, stored, [
+      '_', '__', '___', '____', '_%', '%__', '__%_', 'a__B', 'a_B', 'A_%b', '\u{1F600}', '_\u{1F600}', '__\u{1F600}', '\u{1F600}__',
+      '\u{1F600}%_', '\x01_', '_\x01', '\x01\x02_', '\x01\u{1F600}', '\x01__', 'a\\_',
+    ]);
+    // Uses every control character, so others have to stand in.
+    const controls = Array.from({ length: 31 }, (_, index) => String.fromCharCode(index + 1)).join('');
+    await expectDataFnRows(fixture, [controls + '\u{1F600}', controls + 'x'], [`${controls}_`, `${controls}__`]);
+  }, 60_000);
+
+  // PostgreSQL cannot store NUL.
+  it.skipIf(name === 'Drizzle PostgreSQL')('compares a text beyond its first NUL', async () => {
+    const stored = [
+      'abc', 'abc\0', 'abc\0def', 'ABC\0DEF', '\0', '\0abc', 'a\0\0c', 'abc\\u0000def', 'abc\\\0"\n\u{1F600}', 'abc\x01def', 'abc\x02def',
+    ];
+    await expectDataFnRows(fixture, stored, [
+      'abc', 'ABC', 'abc%', 'abc_', 'abc_def', '%DEF', '%def', '_', '%', '', '_abc', 'a__c', 'abc\\%', 'abc\\u0000def', '%\\_"%', '%"\n__',
+      'abc\x01def', 'abc\x02def', '%\x01%', '%\x02_%',
+    ]);
+  }, 60_000);
+});
 
 describe.each(fixtures)('LIKE patterns on %s', (_name, open) => {
   let fixture: Fixture;
@@ -184,16 +264,64 @@ it('sees the padding of a PostgreSQL CHAR(n) value, as a read does', async () =>
   }
 }, 30_000);
 
-it('compiles to character-wise LIKE without a backslash escape on MySQL', async () => {
+it('searches each PostgreSQL value that a read returns as a string', async () => {
+  const client = new PGlite();
+  await client.exec(`
+    CREATE DOMAIN note_key AS uuid;
+    CREATE TABLE notes (
+      key uuid, domain_key note_key, amount numeric(6, 2), day date, at timestamp, clock time, span interval, address inet,
+      whole integer, flag boolean, bytes bytea, doc jsonb, list text[]
+    );
+    INSERT INTO notes VALUES (
+      '00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', 12.50, '2026-01-02', '2026-01-02 03:04:05',
+      '03:04:05', '1 day', '10.0.0.1', 5, true, 'a', '{"a": 1}', '{a}'
+    );
+    INSERT INTO notes (key) VALUES (NULL)
+  `);
+  const strings = {
+    key: uuid('key'), domain_key: uuid('domain_key'), amount: numeric('amount', { precision: 6, scale: 2 }),
+    day: date('day', { mode: 'string' }), at: timestamp('at', { mode: 'string' }), clock: time('clock'), span: interval('span'),
+    address: inet('address'),
+  };
+  // Declared as text, but the driver returns something else.
+  const others = { whole: pgText('whole'), flag: pgText('flag'), bytes: pgText('bytes'), doc: pgText('doc'), list: pgText('list') };
+  const adapter = drizzleAdapter({
+    db: drizzlePglite(client, { schema: { notes: pgTable(model, { ...strings, ...others }) } }), dialect: 'postgres',
+  });
+  const count = (field: string, operator: LikeOperator, value: string) => adapter.count({ model, where: [match(operator, value, field)] });
+  try {
+    const row = await adapter.findOne<Record<string, unknown>>({ model, where: [{ field: 'whole', operator: 'ne', value: null }] });
+    for (const field of Object.keys(strings)) {
+      const read = row![field] as string;
+      expect(read, field).toBeTypeOf('string');
+      for (const pattern of ['%', read, `_${read.slice(1)}`]) {
+        expect(await count(field, 'like', pattern), `${field} like ${pattern}`).toBe(1);
+        expect(await count(field, 'ilike', pattern.toUpperCase()), `${field} ilike ${pattern}`).toBe(1);
+        expect(await count(field, 'not_like', pattern), `${field} not_like ${pattern}`).toBe(0);
+      }
+      expect(await count(field, 'not_ilike', 'x'), field).toBe(1);
+    }
+    for (const field of Object.keys(others)) {
+      expect(row![field], field).not.toBeTypeOf('string');
+      for (const operator of operators) {
+        for (const pattern of ['%', 'x']) expect(await count(field, operator, pattern), `${field} ${operator}`).toBe(0);
+      }
+    }
+    expect(await adapter.deleteMany({ model, where: [match('not_like', '%', 'key')] })).toBe(0);
+    expect(await adapter.deleteMany({ model, where: [match('like', '%', 'key')] })).toBe(1);
+  } finally {
+    await client.close();
+  }
+}, 30_000);
+
+it('compiles to LIKE BINARY and LIKE with a literal backslash on MySQL', async () => {
   const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
   const notes = mysqlTable(model, { title: varchar('title', { length: 255 }) });
   const adapter = drizzleAdapter({ db: drizzleMysql(query, { schema: { notes } }), dialect: 'mysql' });
   for (const operator of operators) await adapter.findMany({ model, where: [match(operator, 'a\\!_%')] });
 
-  const column = 'CONVERT(`notes`.`title` USING utf8mb4) COLLATE utf8mb4_bin';
-  const value = 'CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin';
-  const like = `${column} LIKE ${value} ESCAPE '!'`;
-  const ilike = `lower(${column}) LIKE lower(${value}) ESCAPE '!'`;
+  const like = "`notes`.`title` LIKE BINARY ? ESCAPE '!'";
+  const ilike = "`notes`.`title` LIKE ? ESCAPE '!'";
   expect(query.mock.calls.map(([sql, params]) => [sql, params])).toEqual(
     [like, ilike, `NOT (${like})`, `NOT (${ilike})`].map((condition) => [
       `select \`title\` from \`notes\` where (charset(\`notes\`.\`title\`) <> 'binary' AND ${condition})`, ['a\\!!_%'],
@@ -216,6 +344,27 @@ it('rejects a pattern D1 would refuse, before the query runs', async () => {
   await search('like', '*?[%_');
   expect(bound.mock.calls).toEqual([['*'.repeat(50)], ['[*][?][[]*?']]);
 });
+
+it('stays within the expression depth D1 allows', async () => {
+  const open = fixtures.find(([name]) => name === 'Drizzle D1')![1];
+  const { adapter, close } = await open();
+  try {
+    await adapter.create({ model, data: { id: 'one', title: 'x' } });
+    for (const operator of ['like', 'not_ilike'] as const) {
+      const outcomes: string[] = [];
+      for (let length = 78; length <= 90; length += 1) {
+        const rest = Array.from({ length }, (_, index): WhereClause =>
+          ({ field: 'size', operator: 'eq', value: null, connector: index % 2 ? 'AND' : 'OR' }));
+        const where: WhereNode[] = [match(operator, '_'), { group: 'or', clauses: [{ field: 'size', operator: 'eq', value: null }] }, ...rest];
+        outcomes.push(await adapter.count({ model, where }).then(() => 'runs', (error: Error) => error.name));
+      }
+      // D1's own error would be another name.
+      expect([...new Set(outcomes)]).toEqual(['runs', 'SchemaValidationError']);
+    }
+  } finally {
+    await close();
+  }
+}, 30_000);
 
 it('goes by the Drizzle column type when stored text can differ from the value read', async () => {
   const client = new Database(':memory:');
