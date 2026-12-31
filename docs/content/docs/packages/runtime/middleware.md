@@ -40,10 +40,12 @@ console.log(result.allowed, result.remaining, result.resetAt);
 
 | Algorithm | Use |
 | --- | --- |
-| Fixed window | Apply a quota over a fixed duration. By default each key's window starts at its first hit. Epoch alignment uses common time boundaries and requires an atomic counter store. |
+| Fixed window | Apply a quota over a fixed duration. By default each key's window starts at its first hit. Epoch alignment uses common time boundaries and requires an atomic counter store, unless you use compact counters. |
 | Sliding window | Reduce the effect of a burst straddling a fixed boundary. |
 | Token bucket | Allow short bursts while limiting the sustained rate. |
 
 The default memory store is scoped to one limiter instance. For a quota shared by several processes, use a supported atomic store. A persistence adapter that does separate reads and writes can undercount concurrent checks across processes. Pass `namespace` to keep identical keys in different tenants' buckets. For a charge above one unit, use `check` with a fixed window. A shared atomic store must support `incrIfAtMost` for that check. With the default first-hit alignment, an atomic store also needs `compareAndSet` for the limiter to initialize.
+
+With epoch alignment, `epochCounterFormat: 'compact'` stores each counter as a plain number that expires one window duration after its last hit. Give each key one duration, because the stored key does not include it. Compact counters can also use a `persistence` adapter instead of an atomic store. Then only the checks of one limiter instance are counted exactly, limiters that share the store can miss each other's hits, and a charge above one unit is refused.
 
 The [package README](https://github.com/21nCo/superfunctions/tree/dev/packages/middleware#readme) describes store setup, epoch alignment, and weighted checks. See [HTTP](/docs/packages/http) for request handlers and [Metrics](/docs/packages/runtime/metrics) for tracking throttles.
