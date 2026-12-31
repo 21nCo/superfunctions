@@ -90,10 +90,13 @@ The API-80 cases (`cases/apifn-api80.ts`, alongside the three earlier `apifn/api
 
 `text/plain` free-text credential parity check (SEC-89): before API-80, `redact-families.test.ts` (L4186) noted that the text pass only registered opaque pieces for a `text/plain` body. On `dev` (with API-80's `capture.explicit`), a line-start `X-Api-Key: <value>` body is masked by `redactBody` and registered by both `collectRequest` and `collectResponse` for both `Content-Type: text/plain` and no `Content-Type`, while unconfirmed mid-line prose (such as `note: X-Api-Key: testplainpass`) is masked in output and intentionally left unregistered under both; no ApiFn gap remains.
 
-nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change:
+The `@secfn/redaction-corpus` workspace runs the ApiFn and ReviewFn/ProbeFn/Nucleum suites with the source workspaces installed. `@secfn/core` runs the other TypeScript suites.
+
+nos is a private repository, so CI checks its committed floor alone. To run its driver and re-record its floor, point `NOS_AUTOMATIONS_DIR` at a nos checkout. To re-record every floor after a deliberate change, run these commands from the repository root:
 
 ```sh
-REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=<nos checkout> npx vitest run test/redaction-corpus/manifest.test.ts test/redaction-corpus/logfn-watchfn-catchfn.test.ts test/redaction-corpus/reviewfn-probefn-nucleum.test.ts test/redaction-corpus/apifn.test.ts
+REDACTION_CORPUS_RECORD=1 NOS_AUTOMATIONS_DIR=/path/to/nos npm test -w @secfn/core -- test/redaction-corpus
+REDACTION_CORPUS_RECORD=1 npm test -w @secfn/redaction-corpus
 ```
 
 Intended cases with a time bound are slow on the shipped implementation (seconds per case), so a default run checks their committed floor without running them; set `REDACTION_CORPUS_SLOW=1` to run them too. Recording always runs every case.
