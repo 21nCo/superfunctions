@@ -5518,7 +5518,7 @@ async function readPurchaseMark(deps: ServiceDeps, subscription: BillFnSubscript
   const attestation = await readSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt]);
   if (!attestation) return undefined;
   const priceKind = attestation.payload?.priceKind === 'subscription' ? 'subscription' : 'one_time';
-  const providerChargeId = readString(attestation.payload ?? {}, 'providerChargeId');
+  const providerChargeId = readString(attestation.payload ?? {}, 'providerChargeId') ?? undefined;
   const legacy = attestation.payload?.priceKind === undefined;
   return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId, ...(legacy ? { legacy: true } : {}) };
 }
