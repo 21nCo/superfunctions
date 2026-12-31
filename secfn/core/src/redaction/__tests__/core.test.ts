@@ -564,6 +564,56 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}\n${marker}`);
     hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${marker}`);
   });
+
+  it.each(["status-401", "2026-01-01T00:00:00"])("remembers a credential after a marker before %s", (suffix) => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} testcredential ${suffix}`, "testcredential", `Authorization: ${marker}`);
+  });
+
+  it("remembers the second candidate after an unfamiliar scheme inside and outside quotes", () => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} SharedKey ${credential}`, credential, `Authorization: ${marker}`);
+    const prefix = "{'raw': 'Authorization: ";
+    hidesInPlaceAndOnEcho(`${prefix}${marker} Custom ${credential}', 'status': 401}`, credential, `${prefix}${marker}`);
+  });
+
+  it.each([".strip(), status)", "</code> was rejected", "part failed", "... rejected"])(
+    "remembers a schemeless credential before a closing quote followed by %s",
+    (suffix) => hidesInPlaceAndOnEcho(`log('Authorization: ${credential}'${suffix}`, credential, `log('Authorization: ${marker}`, "request finished"),
+  );
+
+  it("remembers a folded credential that spells a scheme before diagnostic prose", () => {
+    hidesInPlaceAndOnEcho("Authorization: ApiKey\n negotiate rejected", "negotiate", `Authorization: ${marker}\n${marker}`);
+  });
+
+  it("remembers a schemeless credential before prose on an escaped typed fold", () => {
+    const line = JSON.stringify(`Authorization: string\n ${credential} rejected`);
+    hidesInPlaceAndOnEcho(line, credential, `"Authorization: ${marker}`, "request finished");
+  });
+
+  it.each(["SharedKey", "Signature"])("remembers a second folded credential after %s", (scheme) => {
+    for (const value of [credential, `"${credential}"`]) {
+      const line = `Authorization: Bearer\n ${scheme} ${value}`;
+      hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}\n${marker}`);
+      hidesInPlaceAndOnEcho(JSON.stringify(line), credential, `"Authorization: ${marker}`);
+    }
+  });
+
+  it.each(["OAuth/2.0", "testprefix="])("remembers both candidates after a prefix spelled %s", (first) => {
+    const line = `Authorization: ${first} ${credential}`;
+    hidesInPlaceAndOnEcho(line, first, `Authorization: ${marker}`);
+    hidesInPlaceAndOnEcho(line, credential, `Authorization: ${marker}`);
+  });
+
+  it.each(["ApiKey", "Bearer", "Bot"])("remembers an equals sign inside a %s credential after a marker", (scheme) => {
+    hidesInPlaceAndOnEcho(`Authorization: ${marker} ${scheme} test-cred=part`, "test-cred=part", `Authorization: ${marker}`);
+  });
+
+  it("keeps stack frames readable after an indented stack trace", () => {
+    const context = createRedactionContext();
+    context.clean("Authorization: Bearer\n    at Module._compile (node:internal/modules/cjs/loader:123:45)");
+    expect(context.clean("    at Module._compile (node:internal/modules/cjs/loader:123:45)")).toBe(
+      "    at Module._compile (node:internal/modules/cjs/loader:123:45)",
+    );
+  });
 });
 
 describe("browser bundle", () => {
