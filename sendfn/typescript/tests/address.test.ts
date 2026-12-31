@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createSendFn } from '../src/edge';
 import { isBareEmail } from '../src/email/address';
-import { EmailTransactionSchema } from '../src/types';
+import { EmailTransactionSchema } from '../src/server-types';
 
 describe('email address validation', () => {
   it('accepts the address shape supported by SendFn providers', () => {
