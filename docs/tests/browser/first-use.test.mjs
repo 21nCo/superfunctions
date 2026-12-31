@@ -187,12 +187,14 @@ describe("a section address shows its heading below the header", () => {
 
   for (const width of [390, 1280]) {
     test(`reload and Back return a reader who had scrolled on to their own place at ${width}px`, () => withPage(width, async (page) => {
-      const [path, id] = sections[0];
+      // An early section, so there is room to scroll on.
+      const [path, id] = ["/docs/functions/searchfn", "install"];
       await page.goto(`${origin}${path}#${id}`, { waitUntil: "networkidle" });
       await assertHeadingInPlace(page, id, "opened");
-      await page.mouse.move(200, 500);
-      await page.mouse.wheel(0, 900);
-      await page.waitForFunction((heading) => document.getElementById(heading).getBoundingClientRect().top < -300, id);
+      // At the page's edge: WebKit gives the wheel to a code block below the pointer.
+      await page.mouse.move(3, 500);
+      await page.mouse.wheel(0, 500);
+      await page.waitForFunction((heading) => document.getElementById(heading).getBoundingClientRect().top < -100, id);
       await page.waitForTimeout(500);
       const place = await headingGap(page, id);
       const assertReaderPlace = async (label) => {
@@ -200,7 +202,9 @@ describe("a section address shows its heading below the header", () => {
         const gap = await headingGap(page, id);
         assert.ok(Math.abs(gap - place) <= 40, `${label}: #${id} was ${place}px from the header and is now ${gap}px`);
       };
-      await page.reload({ waitUntil: "networkidle" });
+      // Playwright's own reload makes Firefox forget the history entry's state; the page's reload keeps it.
+      await Promise.all([page.waitForEvent("load"), page.evaluate(() => location.reload())]);
+      await page.waitForLoadState("networkidle");
       await assertReaderPlace("reloaded");
       await page.locator(".rails-header nav a", { hasText: "Packages" }).click();
       await page.waitForURL("**/docs/packages");
