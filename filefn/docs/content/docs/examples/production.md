@@ -154,11 +154,11 @@ When you generate PostgreSQL Drizzle table definitions from the `fileApp` declar
 - Retain the composite unique constraint on `uploadParts(uploadSessionId, partNumber)` (defined as `filefn_parts_unique` in `src/schema.ts`) before generating migrations so overlapping part completions cannot write duplicate rows.
 - Keep `src/db.ts` imports aligned with the generated module: the CLI exports each FileFn table individually rather than a named `schema` aggregate or `__superfunctions_schema_versions`, so either merge the generated tables into your host `src/schema.ts` (preserving `schema` and `__superfunctions_schema_versions`) or update `src/db.ts` to namespace-import the generated tables, include `__superfunctions_schema_versions` in the Drizzle schema object, and pass it as `schemaVersionsTable`.
 
-To set up the new database, follow the host-owned schema and migration instructions in [Adapters › DB adapters](../adapters/db#schema-and-migrations). The [schema reference](../reference/schema) lists the tables, columns and indexes.
+To set up the new database, follow the host-owned schema and migration instructions in [Adapters › DB adapters](https://filefn.com/docs/adapters/db#schema-and-migrations). The [schema reference](https://filefn.com/docs/reference/schema) lists the tables, columns and indexes.
 
 ## Auth
 
-`FILEFN_DEMO_MODE=true` returns a static `{ principalId: "demo-user", tenantId: "demo-org" }`. In real deployments, replace it with `authFn.getSession(request)` — see [Frameworks › Hono](../frameworks/hono).
+`FILEFN_DEMO_MODE=true` returns a static `{ principalId: "demo-user", tenantId: "demo-org" }`. In real deployments, replace it with `authFn.getSession(request)` — see [Frameworks › Hono](https://filefn.com/docs/frameworks/hono).
 
 ## Storage
 
@@ -180,6 +180,6 @@ The server listens on `:3001`. Hit `GET /health` to confirm DB connectivity. The
 
 ## See also
 
-- [Adapters › S3](../adapters/storage-s3).
-- [Adapters › Postgres](../adapters/db-postgres).
-- [Recipes › CDN integration](../recipes/cdn-integration) — for production read paths.
+- [Adapters › S3](https://filefn.com/docs/adapters/storage-s3).
+- [Adapters › Postgres](https://filefn.com/docs/adapters/db-postgres).
+- [Recipes › CDN integration](https://filefn.com/docs/recipes/cdn-integration) — for production read paths.

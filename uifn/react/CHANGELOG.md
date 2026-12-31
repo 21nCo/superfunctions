@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.54
+
+- Update the exact Core, DOM, and adapter-kit dependencies.
+
 ## 0.0.53
 
 - Update exact UIfn dependency pins for this release.

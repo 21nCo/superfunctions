@@ -153,15 +153,15 @@ const renderable = await client.resolveRenderable({
 - `pending-local` → render the local OPFS URL.
 - `unsupported` → show a placeholder; never poll.
 
-See [Render intents](../core-concepts/render-intents).
+See [Render intents](https://filefn.com/docs/core-concepts/render-intents).
 
 ## OPFS offline
 
-`offline: { enabled: true, partition, currentPrincipal, getAuthHeaders }` activates the OPFS pipeline (all three are required for offline staging with the built-in transport, else `FILEFN_OFFLINE_PARTITION_REQUIRED`, `FILEFN_OFFLINE_PRINCIPAL_CHECK_REQUIRED` or `FILEFN_OFFLINE_CREDENTIALS_REQUIRED`; a guest partition needs `offline.uploader` instead of `getAuthHeaders`). `currentPrincipal` must answer from local state without a network request. Replays never send cookies, so `getAuthHeaders(principal)` returns a token issued for that principal. Each replay is pinned from its first `upload/init` to the server account `offline.replayAccount(principal)` names (by default the partition principal's `principalId` and `tenantId`); credentials of no account or another one create nothing. See [Features › Offline](../features/offline) for the details.
+`offline: { enabled: true, partition, currentPrincipal, getAuthHeaders }` activates the OPFS pipeline (all three are required for offline staging with the built-in transport, else `FILEFN_OFFLINE_PARTITION_REQUIRED`, `FILEFN_OFFLINE_PRINCIPAL_CHECK_REQUIRED` or `FILEFN_OFFLINE_CREDENTIALS_REQUIRED`; a guest partition needs `offline.uploader` instead of `getAuthHeaders`). `currentPrincipal` must answer from local state without a network request. Replays never send cookies, so `getAuthHeaders(principal)` returns a token issued for that principal. Each replay is pinned from its first `upload/init` to the server account `offline.replayAccount(principal)` names (by default the partition principal's `principalId` and `tenantId`); credentials of no account or another one create nothing. See [Features › Offline](https://filefn.com/docs/features/offline) for the details.
 
 ## HEIC preprocessing
 
-`preprocessing.heic.enabled: true` (default) transcodes HEIC inputs to JPEG. See [Features › HEIC](../features/heic).
+`preprocessing.heic.enabled: true` (default) transcodes HEIC inputs to JPEG. See [Features › HEIC](https://filefn.com/docs/features/heic).
 
 ## Retry policy
 
@@ -243,5 +243,5 @@ try {
 
 ## See also
 
-- [Quickstart › SvelteKit](../quickstart/sveltekit) — typical client wiring.
-- [Recipes › OPFS offline](../recipes/opfs-offline).
+- [Quickstart › SvelteKit](https://filefn.com/docs/quickstart/sveltekit) — typical client wiring.
+- [Recipes › OPFS offline](https://filefn.com/docs/recipes/opfs-offline).

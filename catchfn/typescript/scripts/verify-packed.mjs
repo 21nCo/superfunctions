@@ -110,7 +110,7 @@ globalThis.__catchfn = { collectors, schema: evidenceEventSchema };
 
 try {
   run("npm", ["run", "build"], packageDir);
-  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", workdir], packageDir));
+  const packed = Object.values(JSON.parse(run("npm", ["pack", "--json", "--pack-destination", workdir], packageDir)));
   const tarball = path.join(workdir, packed[0].filename);
   const files = packed[0].files.map((file) => file.path).sort();
   console.log(`packed ${packed[0].filename}: ${files.join(", ")}`);
@@ -138,9 +138,8 @@ try {
     url: "git+https://github.com/21nCo/superfunctions.git",
     directory: "catchfn/typescript",
   });
-  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-    if (manifest[field] && Object.keys(manifest[field]).length > 0) throw new Error(`catchfn declares ${field}`);
-  }
+  const { assertPackedDependencies } = require("./scripts/assert-packed-dependencies.cjs");
+  assertPackedDependencies(manifest);
 
   writeFileSync(path.join(consumer, "main.mjs"), esmConsumer);
   writeFileSync(path.join(consumer, "main.cjs"), cjsConsumer);

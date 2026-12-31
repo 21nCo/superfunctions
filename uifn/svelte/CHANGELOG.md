@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.54
+
+- Update the exact Core, DOM, and adapter-kit dependencies.
+
 ## 0.0.53
 
 - Preserve what the user typed or cleared in an Input or Textarea when the app replaces its element and later changes the reset default.

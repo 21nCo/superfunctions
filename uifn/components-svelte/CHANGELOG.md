@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.53
+
+- Update the exact Svelte adapter dependency to 0.0.54.
+
 ## 0.0.52
 
 - Preserve what the user typed or cleared in a styled Input or Textarea when the app replaces its element and later changes the reset default.

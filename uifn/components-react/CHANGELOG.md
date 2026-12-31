@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Update the exact React adapter dependency to 0.0.54.
+
 ## 0.0.51
 
 - Update exact UIfn dependency pins for this release.
