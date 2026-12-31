@@ -615,6 +615,27 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(driver.prepare(`SELECT * FROM ${trackerName}`).all()).toEqual([]);
       }));
 
+    it('refuses a case-only AuthFn table missing a required column even without indexes', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [authFnTables[1]];
+        driver.exec('CREATE TABLE TENANT_AUTH_SESSIONS (id TEXT PRIMARY KEY)');
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toMatch(/TENANT_AUTH_SESSIONS.*missing required column user_id/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+      }));
+
+    it('refuses a mismatched fresh AuthFn table mapping on default SQLite', () =>
+      withRealSQLite(undefined, async () => {
+        postgresAdapter!.drizzle!.schema = {
+          oauth_provider_tokens: sqliteTable('test_custom_tokens', { id: sqliteText('id') }),
+        };
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toMatch(/oauth_provider_tokens to table test_custom_tokens.*tenant_auth_oauth_provider_tokens/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+      }));
+
     it.each([false, true])('refuses two claims for the same existing SQLite table with a sibling namespace = %s', (mixed) =>
       withRealSQLite(undefined, async (driver) => {
         authFnCliTables = authFnTables;

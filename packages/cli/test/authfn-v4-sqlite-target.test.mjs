@@ -201,6 +201,13 @@ test('PostgreSQL finds the tracker behind an alias with its own name when the tr
   assert.equal((await resolvePostgresVersionTracker({ query: postgresMarkerFixture() }, adapter, false))?.table, tracker);
 });
 
+test('PostgreSQL resolves the underlying tracker rather than a different optional alias name', async () => {
+  const schemaVersionsTable = alias(pgSchema('Tenant.OAuth').table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), 'test_other_tracker');
+  const adapter = { type: 'drizzle', drizzle: { schemaVersionsTable } };
+  const db = { query: postgresMarkerFixture() };
+  assert.equal((await resolvePostgresVersionTracker(db, adapter, false))?.table, tracker);
+});
+
 test('PostgreSQL refuses a registry without the runtime key when another key could hold the model', async () => {
   const target = { name: 'test_sibling_items', model: 'items', namespace: 'test_sibling' };
   for (const [settings, key] of [[{ enabled: true, name: 'tenant' }, 'tenant_items'], [{ enabled: false }, 'items']]) {
