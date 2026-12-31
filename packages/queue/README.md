@@ -94,6 +94,9 @@ try {
 
 For PostgreSQL, set `DATABASE_URL` to your database's connection URL, save this
 as `queue-postgres.mts` next to `run-job.mts`, and run `node queue-postgres.mts`.
+The example calls `migrate()` at startup so it works on a fresh database.
+Calling it again later is safe. In a deployment, run it once at deploy time
+before starting the workers.
 
 ```ts
 import { Pool } from 'pg';
@@ -138,7 +141,7 @@ Lease times come from the adapter's `now` option (default `Date.now`), not the d
 
 The `queue_jobs` table (`id`, `queue`, `payload` JSON, `state`, `attempt`, `available_at`, `lease_until`, `dedupe_key`, `last_error`, `created_at`, `updated_at`, `delivery_id`; times in epoch milliseconds) is created by:
 
-- `await queue.migrate()`, which creates what is missing, upgrades a table created by 0.2, and is safe to run again. Run it once at deploy time, not from many processes at once.
+- `await queue.migrate()`, which creates what is missing, upgrades a table created by 0.2, and is safe to run again. Run it once at deploy time. Avoid running it concurrently from multiple processes.
 - The shipped files `0001_queue_jobs.sql` and `0002_queue_delivery_id.sql`, applied in order, from `@superfunctions/queue/migrations/sqlite/` (SQLite and D1, for example with `wrangler d1 migrations`) or `@superfunctions/queue/migrations/postgres/`.
 - `queueJobsMigrationSql(dialect, tableName)` for a custom table name, which must match the adapter's `tableName` option.
 

@@ -3,9 +3,7 @@ title: Getting started
 description: Run a SecFn server, store a secret and read it back with the runtime client.
 ---
 
-SecFn has three packages. `@secfn/server` stores encrypted secrets and serves the admin and runtime routes. `@secfn/runtime` reads secrets from a trusted process with a service token. `@secfn/core` holds the encryption, scanner and shared types; the server installs it for you.
-
-Use the scoped names: the unscoped `secfn` package on npm is an early release from before the current design.
+`@secfn/server` stores encrypted secrets and serves the admin and runtime routes. `@secfn/runtime` reads secrets from a trusted process with a service token. From version 0.0.6, `secfn` exports the same encryption, scanner and shared types as `@secfn/core`. Run `npx secfn --help` for the CLI.
 
 ## Install
 

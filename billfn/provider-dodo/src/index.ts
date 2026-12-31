@@ -73,6 +73,7 @@ const DODO_PRICE_METADATA_KEY = 'billfn_price_id';
 const DODO_PAYMENT_ID_PREFIX = 'pay_';
 /** The currency of the catalog price the checkout sold, in which BillFn records the payment's refunds. */
 const DODO_CURRENCY_METADATA_KEY = 'billfn_currency';
+const MINUTE_MS = 60_000;
 
 /** Creates a signature-only verifier for a Dodo webhook ingress. */
 export function createDodoWebhookVerifier(config: {
@@ -352,6 +353,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     capabilities: {
       createCheckout: true,
       checkoutTrialOverride: true,
+      checkoutExpiry: { minMs: 15 * MINUTE_MS, maxMs: 1440 * MINUTE_MS, stepMs: MINUTE_MS },
+      checkoutRetriesPayment: true,
       verifyCheckout: true,
       cancelSubscription: true,
       syncSubscription: true,
@@ -889,6 +892,9 @@ function createDodoCheckoutSessionBody(input: BillFnCreateCheckoutInput): Record
     product_cart: [{ product_id: input.price.providerProductId, quantity: 1 }],
     metadata: createDodoMetadata(input)
   };
+  if (input.expiry) {
+    body.session_expires_in_minutes = input.expiry.ttlMs / MINUTE_MS;
+  }
   const email = input.customer?.email;
   if (email) {
     body.customer = input.customer?.name ? { email, name: input.customer.name } : { email };

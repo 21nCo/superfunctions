@@ -10,7 +10,7 @@ import { createInMemoryAdapter } from "../testing.js";
 import type { RunFnAdapter } from "../types.js";
 
 const root = new URL("../../../", import.meta.url);
-const packages = ["bare", "core", "ssh", "e2b", "instabox"];
+const packages = ["core", "ssh", "e2b", "instabox"];
 
 async function readExamples(name: string) {
   const readme = await readFile(new URL(`${name}/README.md`, root), "utf8");
@@ -25,7 +25,7 @@ async function readExamples(name: string) {
   return { readme, examples };
 }
 
-it("type-checks the Node examples in all five READMEs", async () => {
+it("type-checks the Node examples in all four package READMEs", async () => {
   const sources = new Map<string, string>();
   for (const name of packages) {
     const { readme, examples } = await readExamples(name);
@@ -48,7 +48,6 @@ it("type-checks the Node examples in all five READMEs", async () => {
     module: ts.ModuleKind.NodeNext,
     types: ["node"],
     paths: {
-      "runfn": [fileURLToPath(new URL("bare/index.d.ts", root))],
       "@runfn/core": [fileURLToPath(new URL("core/src/index.ts", root))],
       "@runfn/core/archive": [fileURLToPath(new URL("core/src/archive.ts", root))],
       "@runfn/ssh": [fileURLToPath(new URL("ssh/src/folder.mts", root))],
