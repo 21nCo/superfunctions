@@ -10,6 +10,8 @@ import {
   firstEndpoint,
   getJoinStoreKey,
   getRelationJoinTableName,
+  htreeLinkClosesCycle,
+  linkedHtreeChildren,
   normalizeRelationPayload,
   RELATION_CAPABILITY_FIELD_DEFS,
   relationTargetEndpoint,
@@ -197,7 +199,11 @@ export async function resolveAncestorInactive(
         parentId,
         namespace,
       );
-      if (isRecordEffectivelyInactive(parent)) return true;
+      const pathField = htreePathField(relation);
+      const path = record[pathField];
+      if (typeof path === "string" && path !== joinHtreePath(parent?.[pathField], parentId)) continue;
+      if (isRecordEffectivelyInactive(parent) && !await htreeLinkClosesCycle(relation, record, (id) =>
+        findOneRecord(adapter, resource, id, namespace))) return true;
     } else if (relation.type === "many-one") {
       const parentId = record[relationFkFieldForManyOne(relation)];
       if (typeof parentId !== "string" || parentId.length === 0) continue;
@@ -254,6 +260,7 @@ export async function applyInactivePropagation(
   const changes: RelationMutationChange[] = [];
   const queue = [...seeds];
   const processed = new Set<string>();
+  const rowsByResource = new Map<string, Record<string, unknown>[]>();
   while (queue.length > 0) {
     const seed = queue.shift();
     if (!seed) continue;
@@ -271,12 +278,31 @@ export async function applyInactivePropagation(
       if (relation.inheritsInactive !== true) continue;
       if (relation.type === "htree" && endpointIncludes(relation.from, seed.resource)) {
         const targetResource = firstEndpoint(relation.to);
-        const childPath = joinHtreePath(source[htreePathField(relation)], seed.id);
-        const children = (await listRecords(adapter, targetResource, namespace)).filter(
-          (child) => child[htreePathField(relation)] === childPath,
-        );
+        const pathField = htreePathField(relation);
+        const fkField = htreeFkField(relation);
+        const childPath = joinHtreePath(source[pathField], seed.id);
+        const fields = schema.resources.find(({ name }) => name === targetResource)?.fields;
+        const hasPath = fields?.some(({ name }) => name === pathField);
+        const hasFk = fields?.some(({ name }) => name === fkField);
+        let fallbackRows: Record<string, unknown>[] | undefined;
+        if (!hasPath || !hasFk) {
+          // Legacy rows may carry values for fields that are absent from the schema.
+          fallbackRows = rowsByResource.get(targetResource) ?? await listRecords(adapter, targetResource, namespace);
+          rowsByResource.set(targetResource, fallbackRows);
+        }
+        const findChildren = (field: string, value: string) => adapter.findMany<Record<string, unknown>>({
+          model: targetResource, where: [{ field, operator: "eq", value }], namespace,
+        });
+        const placed = hasPath ? await findChildren(pathField, childPath) : fallbackRows ?? [];
+        const linked = hasFk ? await findChildren(fkField, seed.id) : fallbackRows ?? [];
+        const children = [
+          ...placed.filter((child) => child[pathField] === childPath),
+          ...linkedHtreeChildren(relation, linked, seed.id),
+        ];
         for (const child of children) {
-          const changed = await updateAncestorInactive(adapter, schema, targetResource, child, namespace);
+          const current = fallbackRows ? await findOneRecord(adapter, targetResource, child.id as string, namespace) : child;
+          if (!current) continue;
+          const changed = await updateAncestorInactive(adapter, schema, targetResource, current, namespace);
           if (changed) {
             changes.push({ resource: targetResource, id: child.id as string, op: "merge", record: changed });
             queue.push({ resource: targetResource, id: child.id as string });
@@ -318,6 +344,42 @@ export async function applyInactivePropagation(
     }
   }
   return changes;
+}
+
+/**
+ * After a delete: the rows a relation policy changed, and the rows without a
+ * path still linked to a deleted row, which no longer inherit from it.
+ */
+export async function collectDeletePropagationSeeds(
+  adapter: Adapter,
+  schema: DatafnSchema,
+  deleted: { resource: string; id: string },
+  policyChanges: RelationMutationChange[],
+  namespace: string,
+): Promise<Array<{ resource: string; id: string }>> {
+  const seeds = policyChanges.filter((change) => change.op === "merge").map(({ resource, id }) => ({ resource, id }));
+  const rowsByResource = new Map<string, Record<string, unknown>[]>();
+  for (const { resource, id } of [deleted, ...policyChanges.filter((change) => change.op === "delete")]) {
+    const resourceSchema = schema.resources.find(({ name }) => name === resource);
+    for (const relation of schema.relations ?? []) {
+      if (relation.type !== "htree" || relation.inheritsInactive !== true || !endpointIncludes(relation.to, resource)) continue;
+      const fkField = htreeFkField(relation);
+      let rows: Record<string, unknown>[];
+      if (resourceSchema?.fields.some(({ name }) => name === fkField)) {
+        rows = await adapter.findMany({
+          model: resource,
+          where: [{ field: fkField, operator: "eq", value: id }],
+          namespace,
+        });
+      } else {
+        // A table with stored paths may lack the parent column.
+        rows = rowsByResource.get(resource) ?? await listRecords(adapter, resource, namespace);
+        rowsByResource.set(resource, rows);
+      }
+      seeds.push(...linkedHtreeChildren(relation, rows, id).map((row) => ({ resource, id: row.id as string })));
+    }
+  }
+  return seeds;
 }
 
 async function updateHtreeDescendantPaths(

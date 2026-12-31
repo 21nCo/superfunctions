@@ -29,7 +29,10 @@ interface Observation {
   responseHeaders?: Record<string, string>;
 }
 
-type Listener = (observation: Observation) => void;
+interface Listener {
+  receive(observation: Observation): void;
+  blocks(url: string): boolean;
+}
 
 /** The method and URL (as sent, not yet redacted) of an XMLHttpRequest's current open(). */
 interface XhrRecord {
@@ -413,14 +416,16 @@ function duration(since: number): number {
   return Math.max(0, Date.now() - since);
 }
 
-function subscribe(listener: Listener): () => void {
+function subscribe(receive: Listener["receive"], blocks: Listener["blocks"]): () => void {
+  const listener = { receive, blocks };
   if (listeners.size === 0) {
     listeners = new Set();
     const current = listeners;
-    const emit = (observation: Observation) => {
-      for (const receive of current) {
+    const emit = (observation: Observation, excluded?: ReadonlySet<Listener>) => {
+      for (const listener of current) {
+        if (excluded?.has(listener)) continue;
         try {
-          receive(observation);
+          listener.receive(observation);
         } catch {
           /* Capture must not change application requests. */
         }
@@ -428,163 +433,177 @@ function subscribe(listener: Listener): () => void {
     };
     const cleanups: Array<() => void> = [];
 
-    // Every wrapper first checks `current`: once its collectors have all
-    // stopped it reads nothing and only passes the call through, so a wrapper
-    // another library keeps in its chain after stop() is inert.
-    if (typeof globalThis.fetch === "function") {
-      const original = globalThis.fetch;
-      const wrapper = function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
-        if (current.size === 0) return apply(original, this ?? globalThis, args) as Promise<Response>;
-        const timestamp = Date.now();
-        // The page's fetch runs first, with the application's own arguments
-        // and receiver. Before it, observation reads only the URL as sent (see
-        // sentUrl); every other argument is read after it returns.
-        // See readFetchRequest for what that ordering does and does not cover.
-        const url = sentUrl(args[0]);
-        const pending = apply(original, this ?? globalThis, args) as Promise<Response>;
-        let observed: Observation;
-        try {
-          observed = { transport: "fetch", timestamp, ...readFetchRequest(args[0], args[1], url) };
-        } catch {
-          return pending; // Unreadable input: the application's call is already made.
-        }
-        const derived = observeSettlement(pending, (response) => {
-          try {
-            const settled: Observation = { ...observed, duration: duration(timestamp) };
-            // Only a platform Response is read, and only through the captured getters.
-            const status = platformRead(RESPONSE_STATUS, response);
-            if (status !== UNREADABLE) {
-              if (Number.isSafeInteger(status) && (status as number) >= 0) {
-                settled.status = status as number;
-                const statusText = platformRead(RESPONSE_STATUS_TEXT, response);
-                if (typeof statusText === "string") settled.statusText = text(statusText);
-              }
-              settled.responseHeaders = captureHeaders(platformRead(RESPONSE_HEADERS, response), false);
-            }
-            emit(settled);
-          } catch {
-            /* Observation never raises into, or alongside, the application's promise. */
-          }
-        });
-        if (derived) return derived as Promise<Response>;
-        // Any other result is recorded as called, without its settlement, and
-        // returned unchanged.
-        emit(observed);
-        return pending;
-      };
-      globalThis.fetch = wrapper as typeof fetch;
-      cleanups.push(() => {
-        if (globalThis.fetch === wrapper) globalThis.fetch = original;
-      });
-    }
-
-    if (typeof XMLHttpRequest !== "undefined") {
-      const prototype = XMLHttpRequest.prototype;
-      const originalOpen = prototype.open as (...values: unknown[]) => unknown;
-      const originalSend = prototype.send as (...values: unknown[]) => unknown;
-      const records = new WeakMap<object, XhrRecord>();
-      // The getters captured when this module loaded, or, for an
-      // XMLHttpRequest defined later, when the wrappers are installed.
-      const loaded = prototype === XHR_PROTOTYPE;
-      const getters: Record<string, Intrinsic | undefined> = {
-        status: loaded ? XHR_STATUS : intrinsic(prototype, "status"),
-        statusText: loaded ? XHR_STATUS_TEXT : intrinsic(prototype, "statusText"),
-      };
-      // A platform attribute is read through the platform getter; a stand-in
-      // without one is read only from an own data property.
-      const field = (xhr: object, key: "status" | "statusText"): Field => {
-        const get = getters[key];
-        return get ? apply(get, xhr, []) : dataValue(xhr, key);
-      };
-      const open = function (this: XMLHttpRequest, ...args: unknown[]) {
-        if (current.size === 0) return apply(originalOpen, this, args);
-        const [method, url] = args;
-        // Read before the call, which runs no application code: a string, or
-        // a platform URL through the captured, trap-free href getter. The
-        // record is in place before the call, so a send() made from open()'s
-        // own readystatechange belongs to this request (or to a nested open()).
-        const record: XhrRecord = { method: typeof method === "string" ? text(method) : UNREAD_METHOD, url: sentUrl(url) ?? UNREAD_URL };
-        let previous: XhrRecord | undefined;
-        let tracked = false;
-        try {
-          previous = records.get(this);
-          records.set(this, record);
-          tracked = true;
-        } catch {
-          tracked = false; // Not an object: there is nothing to record.
-        }
-        let result: unknown;
-        try {
-          result = apply(originalOpen, this, args);
-        } catch (error) {
-          // A rejected open() leaves the earlier request, and its record, in place.
-          if (tracked && records.get(this) === record) {
-            if (previous) records.set(this, previous);
-            else records.delete(this);
-          }
-          throw error;
-        }
-        return result;
-      } as typeof prototype.open;
-      const send = function (this: XMLHttpRequest, ...args: unknown[]) {
-        if (current.size === 0) return apply(originalSend, this, args);
-        let record: XhrRecord | undefined;
-        try {
-          record = records.get(this);
-        } catch {
-          record = undefined;
-        }
-        if (!record || !ADD_LISTENER) return apply(originalSend, this, args);
-        // send() reads nothing from its arguments. The loadend listener goes
-        // on first because a synchronous request completes inside send().
-        const observed = record;
-        const xhr = this;
-        const timestamp = Date.now();
-        const complete = () => {
-          try {
-            const settled: Observation = { transport: "xhr", method: observed.method, url: captureUrl(observed.url), timestamp, duration: duration(timestamp) };
-            const status = field(xhr, "status");
-            if (Number.isSafeInteger(status) && (status as number) >= 0) settled.status = status as number;
-            const statusText = field(xhr, "statusText");
-            if (typeof statusText === "string") settled.statusText = text(statusText);
-            emit(settled);
-          } catch {
-            /* Observation never raises into the application's event dispatch. */
-          }
-        };
-        let listening = false;
-        try {
-          apply(ADD_LISTENER, xhr, ["loadend", complete, { once: true }]);
-          listening = true;
-        } catch {
-          listening = false; // Not an event target: send without observing.
-        }
-        try {
-          return apply(originalSend, xhr, args);
-        } catch (error) {
-          if (listening && REMOVE_LISTENER) {
-            try {
-              apply(REMOVE_LISTENER, xhr, ["loadend", complete]);
-            } catch {
-              /* Nothing more to undo. */
-            }
-          }
-          throw error;
-        }
-      } as typeof prototype.send;
-      prototype.open = open;
-      prototype.send = send;
-      cleanups.push(() => {
-        if (prototype.open === open) prototype.open = originalOpen as typeof prototype.open;
-        if (prototype.send === send) prototype.send = originalSend as typeof prototype.send;
-      });
-    }
-
     // Restore only what we replaced and still own; a wrapper another library
     // installed over ours keeps ours in its chain, inert once `current` empties.
-    restore = () => {
+    const cleanup = () => {
       for (const cleanup of cleanups) cleanup();
     };
+    try {
+      // Every wrapper first checks `current`: once its collectors have all
+      // stopped it reads nothing and only passes the call through, so a wrapper
+      // another library keeps in its chain after stop() is inert.
+      if (typeof globalThis.fetch === "function") {
+        const original = globalThis.fetch;
+        const wrapper = function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
+          if (current.size === 0) return apply(original, this ?? globalThis, args) as Promise<Response>;
+          const timestamp = Date.now();
+          // The page's fetch runs first, with the application's own arguments
+          // and receiver. Before it, observation reads only the URL as sent (see
+          // sentUrl); every other argument is read after it returns.
+          // See readFetchRequest for what that ordering does and does not cover.
+          const url = sentUrl(args[0]);
+          const pending = apply(original, this ?? globalThis, args) as Promise<Response>;
+          let observed: Observation;
+          try {
+            observed = { transport: "fetch", timestamp, ...readFetchRequest(args[0], args[1], url) };
+          } catch {
+            return pending; // Unreadable input: the application's call is already made.
+          }
+          // A request excluded when sent stays excluded even if the caller stops waiting for it.
+          const excluded = new Set<Listener>();
+          for (const listener of current) {
+            try {
+              if (listener.blocks(observed.url)) excluded.add(listener);
+            } catch {
+              // A collector's filter cannot affect the request or other collectors.
+            }
+          }
+          const derived = observeSettlement(pending, (response) => {
+            try {
+              const settled: Observation = { ...observed, duration: duration(timestamp) };
+              // Only a platform Response is read, and only through the captured getters.
+              const status = platformRead(RESPONSE_STATUS, response);
+              if (status !== UNREADABLE) {
+                if (Number.isSafeInteger(status) && (status as number) >= 0) {
+                  settled.status = status as number;
+                  const statusText = platformRead(RESPONSE_STATUS_TEXT, response);
+                  if (typeof statusText === "string") settled.statusText = text(statusText);
+                }
+                settled.responseHeaders = captureHeaders(platformRead(RESPONSE_HEADERS, response), false);
+              }
+              emit(settled, excluded);
+            } catch {
+              /* Observation never raises into, or alongside, the application's promise. */
+            }
+          });
+          if (derived) return derived as Promise<Response>;
+          // Any other result is recorded as called, without its settlement, and
+          // returned unchanged.
+          emit(observed, excluded);
+          return pending;
+        };
+        cleanups.push(() => {
+          if (globalThis.fetch === wrapper) globalThis.fetch = original;
+        });
+        globalThis.fetch = wrapper as typeof fetch;
+      }
+
+      if (typeof XMLHttpRequest !== "undefined") {
+        const prototype = XMLHttpRequest.prototype;
+        const originalOpen = prototype.open as (...values: unknown[]) => unknown;
+        const originalSend = prototype.send as (...values: unknown[]) => unknown;
+        const records = new WeakMap<object, XhrRecord>();
+        // The getters captured when this module loaded, or, for an
+        // XMLHttpRequest defined later, when the wrappers are installed.
+        const loaded = prototype === XHR_PROTOTYPE;
+        const getters: Record<string, Intrinsic | undefined> = {
+          status: loaded ? XHR_STATUS : intrinsic(prototype, "status"),
+          statusText: loaded ? XHR_STATUS_TEXT : intrinsic(prototype, "statusText"),
+        };
+        // A platform attribute is read through the platform getter; a stand-in
+        // without one is read only from an own data property.
+        const field = (xhr: object, key: "status" | "statusText"): Field => {
+          const get = getters[key];
+          return get ? apply(get, xhr, []) : dataValue(xhr, key);
+        };
+        const open = function (this: XMLHttpRequest, ...args: unknown[]) {
+          if (current.size === 0) return apply(originalOpen, this, args);
+          const [method, url] = args;
+          // Read before the call, which runs no application code: a string, or
+          // a platform URL through the captured, trap-free href getter. The
+          // record is in place before the call, so a send() made from open()'s
+          // own readystatechange belongs to this request (or to a nested open()).
+          const record: XhrRecord = { method: typeof method === "string" ? text(method) : UNREAD_METHOD, url: sentUrl(url) ?? UNREAD_URL };
+          let previous: XhrRecord | undefined;
+          let tracked = false;
+          try {
+            previous = records.get(this);
+            records.set(this, record);
+            tracked = true;
+          } catch {
+            tracked = false; // Not an object: there is nothing to record.
+          }
+          let result: unknown;
+          try {
+            result = apply(originalOpen, this, args);
+          } catch (error) {
+            // A rejected open() leaves the earlier request, and its record, in place.
+            if (tracked && records.get(this) === record) {
+              if (previous) records.set(this, previous);
+              else records.delete(this);
+            }
+            throw error;
+          }
+          return result;
+        } as typeof prototype.open;
+        const send = function (this: XMLHttpRequest, ...args: unknown[]) {
+          if (current.size === 0) return apply(originalSend, this, args);
+          let record: XhrRecord | undefined;
+          try {
+            record = records.get(this);
+          } catch {
+            record = undefined;
+          }
+          if (!record || !ADD_LISTENER) return apply(originalSend, this, args);
+          // send() reads nothing from its arguments. The loadend listener goes
+          // on first because a synchronous request completes inside send().
+          const observed = record;
+          const xhr = this;
+          const timestamp = Date.now();
+          const complete = () => {
+            try {
+              const settled: Observation = { transport: "xhr", method: observed.method, url: captureUrl(observed.url), timestamp, duration: duration(timestamp) };
+              const status = field(xhr, "status");
+              if (Number.isSafeInteger(status) && (status as number) >= 0) settled.status = status as number;
+              const statusText = field(xhr, "statusText");
+              if (typeof statusText === "string") settled.statusText = text(statusText);
+              emit(settled);
+            } catch {
+              /* Observation never raises into the application's event dispatch. */
+            }
+          };
+          let listening = false;
+          try {
+            apply(ADD_LISTENER, xhr, ["loadend", complete, { once: true }]);
+            listening = true;
+          } catch {
+            listening = false; // Not an event target: send without observing.
+          }
+          try {
+            return apply(originalSend, xhr, args);
+          } catch (error) {
+            if (listening && REMOVE_LISTENER) {
+              try {
+                apply(REMOVE_LISTENER, xhr, ["loadend", complete]);
+              } catch {
+                /* Nothing more to undo. */
+              }
+            }
+            throw error;
+          }
+        } as typeof prototype.send;
+        cleanups.push(() => {
+          if (prototype.open === open) prototype.open = originalOpen as typeof prototype.open;
+          if (prototype.send === send) prototype.send = originalSend as typeof prototype.send;
+        });
+        prototype.open = open;
+        prototype.send = send;
+      }
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    restore = cleanup;
   }
   const current = listeners;
   current.add(listener);
@@ -643,7 +662,7 @@ export class NetworkCollector {
       if (requestHeaders) event.requestHeaders = requestHeaders;
       if (responseHeaders) event.responseHeaders = responseHeaders;
       this.events.push(freezeEvent(event));
-    });
+    }, (url) => this.options.blockUrls?.some((pattern) => matches(url, pattern)) ?? false);
   }
 
   stop(): void {

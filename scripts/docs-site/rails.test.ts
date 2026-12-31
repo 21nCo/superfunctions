@@ -267,6 +267,26 @@ describe("Rails site source links", () => {
   });
 });
 
+describe("Rails shell typography", () => {
+  it("wraps long words in article headings", () => {
+    const css = readFileSync(`${repoRoot}/scripts/docs-site/rails/rails.css`, "utf8");
+    expect(css).toMatch(/:is\(\.docsfn-main, \.rails-home-body\) :is\(h1, h2, h3\) \{\s*overflow-wrap: break-word;\s*\}/);
+  });
+});
+
+describe("Rails shell brand", () => {
+  it("draws the tab icon's mark in the text colour, hidden from screen readers", () => {
+    const read = (name: string) => readFileSync(`${repoRoot}/scripts/docs-site/rails/${name}`, "utf8");
+    const outlines = (svg: string) => [...svg.matchAll(/ d="([^"]+)"/g)].map((match) => match[1]);
+    const shell = read("RailsShell.svelte");
+    const mark = /<svg class="rails-brand-mark"[^>]*aria-hidden="true">[\s\S]*?<\/svg>/.exec(shell)?.[0] ?? "";
+    expect(outlines(mark)).toHaveLength(3);
+    expect(outlines(mark)).toEqual(outlines(read("favicon.svg")));
+    expect(new Set([...mark.matchAll(/(?:fill|stroke)="([^"]+)"/g)].map((match) => match[1]))).toEqual(new Set(["none", "currentColor"]));
+    for (const icon of ["ico", "svg"]) expect(shell).toContain(`"./favicon.${icon}?url&no-inline"`);
+  });
+});
+
 describe("Rails sites and the deploy config", () => {
   it("each Rails site's live origin is the host its docs deploy to", () => {
     const checked: string[] = [];

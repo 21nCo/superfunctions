@@ -945,6 +945,17 @@ describe("provider boundary", () => {
     expect(match("example key phrase")).toBe(false);
   });
 
+  it("recognizes a key escaped twice in JSON but not three times", () => {
+    const match = secretMatcher(['test-"käse\\key"']);
+    const once = String.raw`test-\"k\u00e4se\\key\"`;
+    const twice = JSON.stringify(once).slice(1, -1);
+    for (const text of [once, twice, twice.replace("e4", "E4"), encodeURIComponent(twice)]) {
+      expect(match("before " + text + " after")).toBe(true);
+    }
+    expect(match(JSON.stringify(twice).slice(1, -1))).toBe(false);
+    expect(match(String.raw`before test-\\\"k\\u00e4se\\\\other\\\" after`)).toBe(false);
+  });
+
   it.each(forms)("discards unsafe error details in form %s", async (value) => {
     const hiddenGetter = vi.fn(() => value);
     const { machines } = setup(createInMemoryAdapter({
@@ -1236,5 +1247,53 @@ describe("adapter conformance", () => {
     const unfiltered = { ...adapter, list: () => adapter.list() };
     expect(await runAdapterSuite(unfiltered)).toMatchObject({ ok: false, failed: ["list by metadata"] });
     expect(await adapter.list()).toEqual([]);
+  });
+
+  it("waits for the metadata match before checking other metadata", async () => {
+    const list = vi.fn<NonNullable<InMemoryAdapterScripts["list"]>>((_metadata, next) => next());
+    list.mockReturnValueOnce([]);
+    const adapter = createInMemoryAdapter({ scripts: { list } });
+    expect(await runAdapterSuite(adapter)).toMatchObject({ ok: true, failed: [] });
+    expect(list).toHaveBeenCalledTimes(3);
+    const [first, second, other] = list.mock.calls.map(([metadata]) => metadata?.runfnSuite);
+    expect(second).toBe(first);
+    expect(other).toBe(`different-${first}`);
+  });
+
+  it.each([
+    { fault: "missing", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
+    { fault: "slow", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
+    { fault: "slow negative", reason: { total: 0, machineMatches: 0 }, elapsed: 10_000 },
+    { fault: "duplicate", reason: { total: 2, machineMatches: 1 }, elapsed: 0 },
+    { fault: "wrong filter", reason: { otherMetadataMatches: 1 }, elapsed: 0 },
+    { fault: "error", reason: { code: "PROVIDER_BUSY" }, elapsed: 0 },
+  ])("reports a $fault metadata listing safely", async ({ fault, reason, elapsed }) => {
+    vi.useFakeTimers();
+    try {
+      const memory = createInMemoryAdapter();
+      const start = Date.now();
+      const list = vi.fn<RunFnAdapter["list"]>(async metadata => {
+        if (fault === "error") throw new RunFnError("PROVIDER_BUSY", { providerCode: "test-private-provider-code" });
+        if (fault === "slow" || (fault === "slow negative" && metadata?.runfnSuite.startsWith("different-"))) {
+          await new Promise(resolve => setTimeout(resolve, 20_000));
+          return [];
+        }
+        if (fault === "missing") return [];
+        if (fault === "wrong filter") return memory.list();
+        const matches = await memory.list(metadata);
+        if (fault === "slow negative") return matches;
+        return [...matches, { ...matches[0], id: "test-duplicate-machine" }];
+      });
+      const suite = runAdapterSuite({ ...memory, list }).then(result => ({ result, elapsed: Date.now() - start }));
+      await vi.advanceTimersByTimeAsync(20_000);
+      const { result, elapsed: actualElapsed } = await suite;
+      expect(result.failed).toEqual(["list by metadata"]);
+      expect(result.reasons).toEqual([{ step: "list by metadata", ...reason }]);
+      expect(actualElapsed).toBe(elapsed);
+      expect(await memory.list()).toEqual([]);
+      if (fault === "error" || fault === "duplicate" || fault === "slow") expect(list).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

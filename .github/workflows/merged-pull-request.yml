@@ -35,6 +35,7 @@ jobs:
           - reviewfn-release
           - searchfn-client-tests
           - searchfn-postgres
+          - secfn-keychain
           - storage-r2-minio
           - swift
           - uifn-browser

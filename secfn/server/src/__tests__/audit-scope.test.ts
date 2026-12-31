@@ -3,7 +3,7 @@ import { DEFAULT_CAPABILITIES, type Adapter, type TransactionIsolation } from "@
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createStaticKeyProvider } from "@secfn/core";
 import { AccessService, AuditService, createSecFnRouter, createSecFnServer, SecFnRateLimiter, VaultService } from "../index.js";
-import { MemoryAdapter } from "./memory-adapter.js";
+import { MemoryAdapter, NullTenants } from "./memory-adapter.js";
 import type { SecFnServerConfig } from "../types.js";
 
 /** Compares environment names without case, like a database with such a collation. */
@@ -23,13 +23,6 @@ class CaseInsensitiveTenants extends MemoryAdapter {
     if (!tenant) return super.findMany<T>(params);
     const rows = await super.findMany<T & { tenantId?: string }>({ ...params, limit: undefined, where: params.where!.filter((clause) => clause !== tenant) });
     return rows.filter((row) => row.tenantId?.toLowerCase() === String(tenant.value).toLowerCase()).slice(0, params.limit);
-  }
-}
-
-/** Returns null for a row's missing tenant, like a SQL database. */
-class NullTenants extends MemoryAdapter {
-  override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
-    return (await super.findMany<T & { tenantId?: string }>(params)).map((row) => ({ ...row, tenantId: row.tenantId ?? null }));
   }
 }
 

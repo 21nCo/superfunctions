@@ -1,5 +1,12 @@
 import type { Snippet } from 'svelte';
+import type { HTMLAttributes } from 'svelte/elements';
 import type { ComponentRecipeDensity, ComponentRecipeSize, ComponentRecipeVariant } from '@uifn/recipes/component';
+
+/** Spread on the app's own Dialog or Menu button or link. */
+export type ComposedTriggerProps = Pick<
+  HTMLAttributes<HTMLElement>,
+  'aria-controls' | 'aria-expanded' | 'aria-haspopup' | 'aria-label' | 'onclick' | 'oncontextmenu'
+> & { 'data-uifn-trigger-control': string };
 
 /** One entry of a composed Select, Combobox or Menu. `value` is the item's key and must be unique. */
 export interface ComposedItem {
@@ -12,6 +19,12 @@ export interface ComposedItem {
   readonly icon?: Snippet;
   /** Keyboard hint shown at the end of a Menu item, such as `⌘K`. */
   readonly shortcut?: string;
+  /** Menu only. A link item keeps the browser's native navigation. */
+  readonly href?: string;
+  readonly target?: string;
+  readonly rel?: string;
+  /** Menu only. Marks a destructive action. */
+  readonly tone?: 'danger';
 }
 
 /** One tab of a composed Tabs. `content` renders the tab's panel unless Tabs gets a `panel` snippet. */

@@ -31,7 +31,7 @@
   },
   "publishConfig": { "access": "public" },
   "dependencies": {
-    "@superfunctions/storage": "0.2.1"
+    "@superfunctions/storage": "0.3.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20251120.0",

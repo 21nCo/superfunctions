@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`, and the
+  optional `@superfunctions/queue` peer also accepts `^0.3.0`. Every range
+  accepted before still works.
 - A Dodo payment event that names no single subscription no longer turns off the
   renewal of the subscription it belongs to, and the app no longer receives
   `subscription.canceled` for it. A payment whose money went back still does

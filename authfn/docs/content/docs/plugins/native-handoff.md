@@ -106,7 +106,7 @@ The consume URL must be loaded directly by the native app (the browser marks tha
 | --- | --- |
 | `AUTHFN_VALIDATION_ERROR` | Missing fields. |
 | `AUTHFN_NOT_FOUND` | Code is unknown. |
-| `AUTHFN_OTP_EXPIRED` | Code is past `expiresAt`. (We reuse the OTP-expired code class because semantically the same.) |
+| `AUTHFN_VALIDATION_ERROR` | Code is past `expiresAt`. |
 | `AUTHFN_OTP_REPLAYED` | Code already consumed. |
 | `AUTHFN_REGION_MISMATCH` | The code's region doesn't match this authority. |
 

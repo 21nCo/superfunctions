@@ -16,7 +16,7 @@ Every filefn JSON response uses one of two envelopes.
 }
 ```
 
-The shape of `data` varies per route. See [Routes](./routes) for per-endpoint shapes.
+The shape of `data` varies per route. See [Routes](https://filefn.com/docs/reference/routes) for per-endpoint shapes.
 
 Examples:
 
@@ -92,4 +92,4 @@ type Envelope<T> =
 
 ## See also
 
-- [Errors](./errors) — the error code reference.
+- [Errors](https://filefn.com/docs/reference/errors) — the error code reference.
