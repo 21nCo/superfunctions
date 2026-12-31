@@ -101,6 +101,6 @@ The bundled clients do this on `client.resumeUpload(uploadSessionId, file, { upl
 
 ## See also
 
-- [Core Concepts › Upload sessions](../core-concepts/upload-sessions) — full lifecycle.
-- [Core Concepts › Multipart](../core-concepts/multipart) — signed-URL vs. proxy.
-- [Core Concepts › Idempotency](../core-concepts/idempotency).
+- [Core Concepts › Upload sessions](https://filefn.com/docs/core-concepts/upload-sessions) — full lifecycle.
+- [Core Concepts › Multipart](https://filefn.com/docs/core-concepts/multipart) — signed-URL vs. proxy.
+- [Core Concepts › Idempotency](https://filefn.com/docs/core-concepts/idempotency).

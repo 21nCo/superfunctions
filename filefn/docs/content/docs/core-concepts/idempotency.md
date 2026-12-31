@@ -40,7 +40,7 @@ Unauthenticated (anonymous) callers get no idempotency: they all share one scope
 
 Before 0.10.0, `idempotencyKey` held the key: raw in 0.6 and earlier, hashed in 0.7 and 0.8. 0.10.0 stores new keys in `scopedIdempotencyKey` and only reads the old column, always requiring the session's owner and tenant to match the caller's. A raw key is matched whatever its shape, so one that looks like `idem_<sha256>` also replays its original session, unless a 0.7 or 0.8 server already started another session for a retry with it: that later session is then the one replayed. Another caller's old key never blocks or answers yours.
 
-The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.10.0 serves traffic: see [Schema](../reference/schema#upgrade-to-schema-version-3).
+The expiry sweep clears the old key of a completed session once the session expires, up to 900 sessions per sweep; the session itself stays, and a later retry with that key starts a new upload. The new column needs a migration before 0.10.0 serves traffic: see [Schema](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/reference/schema.md#upgrade-to-schema-version-3).
 
 ## What's in the payload hash
 
@@ -87,4 +87,4 @@ Offline, your key becomes the prefix of each staged generation's own key (`<key>
 These are different.
 
 - **Idempotency** prevents accidental duplicate *sessions*. It runs at the protocol layer.
-- **Dedup** is about duplicate *storage objects*. It is switched off in this version: every upload keeps its own stored copy. See [Dedup](./dedup).
+- **Dedup** is about duplicate *storage objects*. It is switched off in this version: every upload keeps its own stored copy. See [Dedup](https://filefn.com/docs/core-concepts/dedup).

@@ -2,17 +2,50 @@
 
 RunFn adapter for Instabox on Node.js 20.19 or later.
 
-```ts
+Install with `npm install @runfn/core @runfn/instabox`. On Linux or macOS, prepare a file for your API key.
+
+```sh
+mkdir -p "$HOME/.config/runfn"
+(umask 077; touch "$HOME/.config/runfn/instabox-api-key")
+chmod 600 "$HOME/.config/runfn/instabox-api-key"
+```
+
+Open that file in a trusted editor and save the key as its only line. Alternatively, have your secret manager inject `INSTABOX_API_KEY` into the Node process environment. The program keeps the key in memory and prints the command output.
+
+Save this as `hello-instabox.mjs` and run `node hello-instabox.mjs`.
+
+<!-- example:hello-instabox.mjs -->
+```js
+import { open } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { runfn } from "@runfn/core";
 import { instabox } from "@runfn/instabox";
 
-const apiKey = process.env.INSTABOX_API_KEY;
-if (!apiKey) throw new Error("Set INSTABOX_API_KEY.");
+const keyPath = join(homedir(), ".config", "runfn", "instabox-api-key");
+
+async function readKeyFile() {
+  const file = await open(keyPath, "r");
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
+      throw new Error(`Use a regular API key file owned by you with permissions 600 at ${keyPath}.`);
+    }
+    return (await file.readFile("utf8")).trim();
+  } finally {
+    await file.close();
+  }
+}
+
+const apiKey = process.env.INSTABOX_API_KEY?.trim() || await readKeyFile();
+if (!apiKey) throw new Error(`The API key file ${keyPath} is empty.`);
 const run = runfn({ providers: [instabox({ apiKey })] });
 await run.machines.use(
   { provider: "instabox", maxLifeMs: 120_000, leaseMs: 120_000 },
   async (machine) => {
-    await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+    const result = await machine.exec(["printf", "%s", "hello"], { timeoutMs: 10_000 });
+    if (result.reason !== "exited" || result.exitCode !== 0) throw new Error("The command did not complete successfully.");
+    console.log(result.stdout);
   },
 );
 ```

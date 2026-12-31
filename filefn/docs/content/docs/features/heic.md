@@ -82,4 +82,4 @@ Preprocessing happens **before** the upload starts — the server only sees the 
 
 ## See also
 
-- [Recipes › HEIC conversion](../recipes/heic-conversion).
+- [Recipes › HEIC conversion](https://filefn.com/docs/recipes/heic-conversion).

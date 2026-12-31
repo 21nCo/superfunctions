@@ -29,7 +29,11 @@ If the storage adapter supports `getSignedUrl`, downloads return:
 
 The client follows `url` with a `GET` and gets bytes from the storage backend. filefn never touches them.
 
-If the adapter doesn't support signed URLs, the response carries an internal `/proxy/files/:fileId/download` URL instead. The client follows that, and filefn streams bytes from storage.
+If the adapter doesn't support signed URLs, `downloadUrl()` returns a path
+such as `/proxy/files/:fileId/download`. Append it to the FileFn mount:
+with a client base URL of `https://app.example.com/filefn`, fetch
+`https://app.example.com/filefn/proxy/files/:fileId/download`. FileFn streams
+the bytes from storage.
 
 `/proxy/...` routes are also useful when:
 
@@ -68,7 +72,7 @@ Serving downloads from a separate origin (a dedicated download domain or the sto
 
 ## Authorization
 
-`auth.resolveSession` is required for `private` and `shared` files. The default `Authorizer` checks ownership and grants. See [Visibility](../core-concepts/visibility) for the matrix.
+`auth.resolveSession` is required for `private` and `shared` files. The default `Authorizer` checks ownership and grants. See [Visibility](https://filefn.com/docs/core-concepts/visibility) for the matrix.
 
 `public` files don't require auth. Their download URLs may include a long-lived signed URL or a CDN URL with no signature at all (depending on adapter config).
 
@@ -100,5 +104,5 @@ URL.revokeObjectURL(objectUrl);
 
 ## See also
 
-- [Versions](./versions) — version-targeted downloads.
-- [Share links](./share-links) — tokenised downloads for unauthenticated recipients.
+- [Versions](https://filefn.com/docs/features/versions) — version-targeted downloads.
+- [Share links](https://filefn.com/docs/features/share-links) — tokenised downloads for unauthenticated recipients.
