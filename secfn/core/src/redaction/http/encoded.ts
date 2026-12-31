@@ -129,7 +129,10 @@ export function userinfoFindings(text: string, work: Work): Finding[] {
     if (colon < 0) continue;
     const start = match.index! + 2;
     const end = start + match[1].length;
-    found.push({ span: [start, end], capture: false }, { span: [start + colon + 1, end], capture: true });
+    const password: Finding = { span: [start + colon + 1, end], capture: true };
+    found.push({ span: [start, end], capture: false });
+    // Decode the password after finding the authority, so its decoded slash cannot end the authority.
+    for (const finding of decodedCaptures(text, [password], work)) found.push(finding);
   }
   return found;
 }

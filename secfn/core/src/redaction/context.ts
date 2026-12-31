@@ -10,7 +10,7 @@
 import { basicFindings, basicPasswords, credentialHeaderFindings, decodedParts, isBearerToken } from "./http/authorization.js";
 import { cookieFindings } from "./http/cookies.js";
 import { decodedCaptures, encodedViews, fromView, userinfoFindings } from "./http/encoded.js";
-import { formFindings, formType, formValues, multipartFindings } from "./http/forms.js";
+import { formFindings, formType, formValues, jsonMultipartFindings, multipartFindings, renderMultipartJson } from "./http/forms.js";
 import { headerLineFindings, readHeaderMap, RedactionSourceError } from "./http/headers.js";
 import { decodedValue, decodedView, toInput, type View } from "./rules/escapes.js";
 import { fieldRules, keyFindings, keyKind, LITERALS, valueStart, wordJudge, type FieldRules, type Finding } from "./rules/keys.js";
@@ -147,13 +147,22 @@ function checkMarker(marker: unknown): string {
 
 // Check for HTTP syntax before running the HTTP rules.
 const HTTP_HINT = /basic[ \t\r\n\0]|["'`][A-Za-z0-9+/\\]{12}|[A-Za-z0-9]-[A-Za-z0-9]+:|form-data/i;
+const ENCODED_BASIC_SPACE = /\bbasic[ \t\0]*%(?:25){0,2}(?:09|0a|0d|20)/i;
 
 /** Basic credentials (escaped ones too), credential header lines and multipart form parts written in text. */
 function httpFindings(view: View, fields: FieldRules, marker: string, work: Work): Finding[] {
   const text = view.source;
-  work.step(text.length);
-  if (!HTTP_HINT.test(text) && !(view.origin && HTTP_HINT.test(view.text))) return [];
-  return registrable([...basicFindings(view, work), ...headerLineFindings(text, fields, marker, work), ...multipartFindings(text, fields, work)]);
+  work.step(text.length + view.text.length);
+  const encodedBasic = ENCODED_BASIC_SPACE.test(view.text);
+  if (!encodedBasic && !HTTP_HINT.test(text) && !(view.origin && HTTP_HINT.test(view.text))) return [];
+  const basic = basicFindings(view, work);
+  if (encodedBasic) {
+    // Read the complete token with its padding, then map through both layers to the original text.
+    const { views } = encodedViews(view.text, 0, view.text.length, false, work);
+    const decoded = views[views.length - 1];
+    for (const finding of fromView(view, basicFindings(decoded, work))) basic.push(finding);
+  }
+  return registrable([...basic, ...headerLineFindings(text, fields, marker, work), ...multipartFindings(text, fields, work)]);
 }
 
 /**
@@ -313,16 +322,19 @@ class Context implements RedactionContext {
   clean(text: string): string {
     const state = stateOf(this);
     if (typeof text !== "string") throw new TypeError("redaction input must be a string");
-    const spans = attempt(state, text.length, (work) => {
+    const cleaned = attempt(state, text.length, (work) => {
       const { hidden: found, learned } = identify(text, state.fields, work, state.marker, true);
+      const multipart = registrable(jsonMultipartFindings(text, state.fields, work));
+      for (const finding of multipart) found.push(finding);
       // Fail closed when the registry cannot store a header credential.
       registrableIn(text, [...found, ...learned].filter(({ header }) => header), work);
       const reading = { text, found, learned };
       remember(state.registry, reading, work);
-      return hiddenSpans(state.registry, reading, work);
+      const spans = hiddenSpans(state.registry, reading, work);
+      return multipart.length > 0 ? renderMultipartJson(text, spans, state.marker, work) : render(text, spans, state.marker);
     });
     // Fail closed: text the engine cannot finish reading is hidden whole, and so is every later text.
-    return render(text, spans ?? [[0, text.length]], state.marker);
+    return cleaned ?? render(text, [[0, text.length]], state.marker);
   }
 
   cleanHeaders(headers: unknown): Record<string, string> {

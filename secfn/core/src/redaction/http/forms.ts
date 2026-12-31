@@ -5,6 +5,7 @@
 
 import { keyKind, learned, LITERALS, type FieldRules, type Finding } from "../rules/keys.js";
 import { registrable } from "../registry.js";
+import { mergeSpans, type Span } from "../render.js";
 import type { View } from "../rules/escapes.js";
 import type { Work } from "../work.js";
 import { encodedViews, fromView } from "./encoded.js";
@@ -60,16 +61,17 @@ export function formFindings(body: string, fields: FieldRules, marker: string, w
     }
     const equals = body.slice(start, end).indexOf("=");
     const from = equals < 0 ? start : start + equals + 1;
-    const names = equals < 0 ? [] : encodedViews(body, start, start + equals, true, work).views.map(({ text }) => text.trim());
+    const name = equals < 0 ? undefined : encodedViews(body, start, start + equals, true, work);
+    const names = name?.views.map(({ text }) => text.trim()) ?? [];
     const { views, deeper } = encodedViews(body, from, end, true, work);
     const kinds = names.map((name) => { work.step(name.length); return keyKind(name, fields); });
-    const strong = kinds.includes("strong");
+    const withhold = name?.deeper === true || kinds.includes("strong");
     const word = names[kinds.indexOf("word")];
     const value = body.slice(from, end);
-    if (value !== "" && value !== marker && (strong || (word !== undefined && value.length >= 4))) {
+    if (value !== "" && value !== marker && (withhold || (word !== undefined && value.length >= 4))) {
       views.forEach((view, layer) => {
         const text = view.text.trim();
-        const capture = !LITERALS.has(text) && (strong || learned(word, text, false));
+        const capture = !LITERALS.has(text) && (withhold || learned(word, text, false));
         found.push(...registrable([{ span: [from, end], capture, ...(capture && (layer > 0 || text !== value) ? { decoded: text } : {}) }]));
       });
     }
@@ -97,7 +99,19 @@ export function* formValues(body: string, work: Work): Generator<readonly View[]
 }
 
 const DISPOSITION = /^content-disposition:[ \t]*form-data[ \t]*;(.*)$/i;
-const PART_NAME = /(?:^|;)[ \t]*name[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))/i;
+const PART_PARAMETER = /((?:[^";]|"(?:[^"\\]|\\.)*")*)(?:;|$)/y;
+const PART_NAME = /^[ \t]*name[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))/i;
+
+/** Reads disposition parameters in order, including quoted semicolons and quoted pairs. */
+function partName(parameters: string): string | undefined {
+  PART_PARAMETER.lastIndex = 0;
+  for (let match = PART_PARAMETER.exec(parameters); match?.[0]; match = PART_PARAMETER.exec(parameters)) {
+    const name = PART_NAME.exec(match[1]);
+    if (name) return name[1] === undefined ? name[2] : name[1].replace(/\\(.)/g, "$1");
+  }
+  return undefined;
+}
+
 /** "--" and a boundary of at most 70 characters (RFC 2046). */
 const MAX_BOUNDARY_LINE = 72;
 
@@ -138,9 +152,9 @@ export function multipartFindings(text: string, fields: FieldRules, work: Work):
       [boundary, kind] = [line, "none"];
     } else {
       const parameters = DISPOSITION.exec(line)?.[1];
-      const name = parameters === undefined ? null : PART_NAME.exec(parameters);
-      if (name) {
-        part = name[1] ?? name[2];
+      const name = parameters === undefined ? undefined : partName(parameters);
+      if (name !== undefined) {
+        part = name;
         kind = keyKind(part, fields);
       }
     }
@@ -148,4 +162,60 @@ export function multipartFindings(text: string, fields: FieldRules, work: Work):
   }
   if (content >= 0) hide(text.length);
   return found;
+}
+
+const JSON_TOKEN = /"((?:[^"\\]|\\.)*)"|[^\s{}[\],:]+/gs;
+const JSON_LINE_BREAK = /\\(?:[nr]|u000[ad])/i;
+
+/** Multipart bodies held in JSON strings, mapped back to their serialized text. */
+export function jsonMultipartFindings(text: string, fields: FieldRules, work: Work): Finding[] {
+  work.step(text.length);
+  if (!/^\s*["{[]/.test(text) || !/form-data/i.test(text) || !JSON_LINE_BREAK.test(text)) return [];
+  try {
+    JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const found: Finding[] = [];
+  work.step(2 * text.length);
+  for (const match of text.matchAll(JSON_TOKEN)) {
+    const written = match[1];
+    if (written === undefined || !/form-data/i.test(written) || !JSON_LINE_BREAK.test(written)) continue;
+    const decoded: string = JSON.parse(match[0]);
+    const parts = multipartFindings(decoded, fields, work);
+    if (parts.length === 0) continue;
+    const origin = new Int32Array(decoded.length + 1);
+    let offset = 0;
+    for (let index = 0; index < decoded.length; index += 1) {
+      origin[index] = match.index! + 1 + offset;
+      offset += written[offset] === "\\" ? (written[offset + 1] === "u" ? 6 : 2) : 1;
+    }
+    origin[decoded.length] = match.index! + 1 + written.length;
+    for (const finding of fromView({ text: decoded, source: text, origin }, parts)) found.push(finding);
+  }
+  return found;
+}
+
+/** Writes markers within JSON strings or in place of whole JSON literals. */
+export function renderMultipartJson(text: string, spans: Span[], marker: string, work: Work): string {
+  const merged = mergeSpans(spans);
+  const quoted = JSON.stringify(marker);
+  const escaped = quoted.slice(1, -1);
+  let at = 0;
+  const overlaps = (start: number, end: number) => {
+    while (at < merged.length && merged[at][1] <= start) at += 1;
+    return at < merged.length && merged[at][0] < end;
+  };
+  work.step(2 * text.length);
+  return text.replace(JSON_TOKEN, (token: string, string: string | undefined, start: number) => {
+    if (!overlaps(start, start + token.length)) return token;
+    if (string === undefined) return quoted;
+    let inside = false;
+    const cleaned = string.replace(/\\(?:u.{4}|.)|./gs, (unit, offset: number) => {
+      const previous = inside;
+      inside = overlaps(start + 1 + offset, start + 1 + offset + unit.length);
+      return inside ? (previous ? "" : escaped) : unit;
+    });
+    return `"${cleaned}"`;
+  });
 }
