@@ -625,6 +625,36 @@ describe('generate-migration AuthFn v4 preflight', () => {
         expect(fs.existsSync(migrationsDir)).toBe(false);
       }));
 
+    it('refuses a case-only AuthFn table missing optional columns', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [{
+          ...authFnTables[0],
+          fields: {
+            ...authFnTables[0].fields,
+            displayName: { type: 'string', required: false, fieldName: 'display_name' },
+          },
+        }];
+        driver.exec(`${createTracker}; CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY)`);
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toContain('Table TENANT_AUTH_USERS is missing columns primary_email, display_name.');
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(driver.prepare(`SELECT * FROM ${trackerName}`).all()).toEqual([]);
+      }));
+
+    it('checks a case-only AuthFn table beside a table named pragma_table_xinfo', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [authFnTables[0]];
+        driver.exec(`
+          CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY, primary_email TEXT);
+          CREATE TABLE pragma_table_xinfo (id TEXT PRIMARY KEY);
+        `);
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(process.exitCode).toBeUndefined();
+        expect(fs.readdirSync(migrationsDir)).toEqual([expect.stringMatching(/_tenant_auth_v4\.sql$/)]);
+      }));
+
     it('refuses a mismatched fresh AuthFn table mapping on default SQLite', () =>
       withRealSQLite(undefined, async () => {
         postgresAdapter!.drizzle!.schema = {
