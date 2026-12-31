@@ -133,4 +133,4 @@ The browser still does the actual byte transfer through `client.uploadFile` / `c
 
 ## See also
 
-- [Quickstart › Next.js](../quickstart/nextjs) — minimal version.
+- [Quickstart › Next.js](https://filefn.com/docs/quickstart/nextjs) — minimal version.

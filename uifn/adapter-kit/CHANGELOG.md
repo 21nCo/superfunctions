@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.52
+
+- Update the exact Core dependency to 0.0.53.
+
 ## 0.0.51
 
 - Update exact UIfn dependency pins for this release.
