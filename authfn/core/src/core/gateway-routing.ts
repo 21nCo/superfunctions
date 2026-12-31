@@ -555,7 +555,6 @@ export function createAuthFnCanonicalGateway<TTarget>(
       || classifyAuthFnRoute(request, basePath).scope === 'global';
   }
 
-  /** The OAuth endpoints whose resolver and placement reads have time and abort bounds. */
   function oauthEndpointOf(request: Request): OAuthCredentialEndpoint | null {
     return matchOAuthCredentialEndpoint(request, basePath);
   }
@@ -621,6 +620,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
       && (cacheMode === 'use' || cached.placement.state === 'active')
     ) {
       assertPlacementIdentity(identityKey, cached.placement);
+      if (rejectUnreadable) validatePlacement(cached.placement, true);
       return cached.placement;
     }
     const placement = await readDirectoryPlacement(options.placementDirectory, identityKey, rejectUnreadable);
@@ -2096,6 +2096,7 @@ async function readDirectoryPlacement(
     throw new AuthFnPlacementDirectoryUnavailableError();
   }
   assertPlacementIdentity(identityKey, placement);
+  if (placement && rejectUnreadable) validatePlacement(placement, true);
   return placement;
 }
 
@@ -2111,15 +2112,16 @@ function requireActivePlacement(placement: AuthFnIdentityPlacement): AuthFnIdent
   return placement;
 }
 
-function validatePlacement(placement: AuthFnIdentityPlacement): void {
+function validatePlacement(placement: AuthFnIdentityPlacement, rejectUnreadable = false): void {
   if (
-    !placement.identityKey.trim()
-    || !placement.regionId.trim()
+    typeof placement.identityKey !== 'string' || !placement.identityKey.trim()
+    || typeof placement.regionId !== 'string' || !placement.regionId.trim()
     || !Number.isSafeInteger(placement.epoch)
     || placement.epoch < 1
     || !isPlacementState(placement.state)
     || (typeof placement.updatedAt !== 'string' && !(placement.updatedAt instanceof Date))
   ) {
+    if (rejectUnreadable) throw new AuthFnPlacementDirectoryUnavailableError();
     throw new AuthFnValidationError('Identity placement is invalid');
   }
 }

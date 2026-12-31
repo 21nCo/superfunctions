@@ -65,8 +65,9 @@ export interface AuthFnCredentialPlacementIndex {
   /**
    * Indexes a credential once. Repeating an identical write is idempotent, even
    * after the entry has expired (it stays unroutable); a first write with an
-   * elapsed expiry is refused unless `locateOnly` requests a retired entry.
-   * A conflicting write throws `AuthFnConflictError` and leaves the entry unchanged.
+   * elapsed expiry is refused on ordinary writes. Any other write for an indexed hash, including
+   * one after retirement, throws `AuthFnConflictError` and leaves the stored
+   * identity unchanged.
    */
   put(input: AuthFnCredentialPlacementWrite): Promise<AuthFnCredentialPlacementWriteResult>;
   /**
@@ -340,10 +341,8 @@ function normalizeWrite(input: AuthFnCredentialPlacementWrite, now: () => Date):
   if (!Number.isFinite(expiresAtMs)) {
     throw new AuthFnValidationError('Credential placement expiry is invalid');
   }
-  return {
-    credentialHash, identityKey, expiresAt: expiresAt.toISOString(),
-    ...(input.locateOnly ? { retiredAt: now().toISOString() } : {})
-  };
+  const entry = { credentialHash, identityKey, expiresAt: expiresAt.toISOString() };
+  return input.locateOnly ? { ...entry, retiredAt: now().toISOString() } : entry;
 }
 
 function isExpired(entry: AuthFnCredentialPlacementEntry, now: () => Date): boolean {

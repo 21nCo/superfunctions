@@ -272,6 +272,17 @@ describe('gateway answers for sign-in requests', () => {
     expect(dispatched).toEqual([]);
   });
 
+  it('treats a malformed custom placement as unavailable before answering a revocation', async () => {
+    const directory = createInMemoryAuthFnPlacementDirectory();
+    const current = placement('eu-west-1', 1);
+    vi.spyOn(directory, 'get').mockResolvedValue({ ...current, state: 'actve' as typeof current.state });
+    const { dispatched, post } = await setup({ oauthCredentialErrors: true, placementDirectory: directory });
+    const response = await post(REVOKE, `token=${REFRESH}`);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(UNAVAILABLE);
+    expect(dispatched).toEqual([]);
+  });
+
   it.each([false, true])('bounds a stalled placement read (retry=%s)', async (retry) => {
     vi.useFakeTimers();
     try {

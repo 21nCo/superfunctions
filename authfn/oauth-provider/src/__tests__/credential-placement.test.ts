@@ -1597,10 +1597,18 @@ describe('OAuth provider credential placements', () => {
     15_000
   );
 
-  it('skips expired tokens without reading their grant, so a failed read cannot abort the scan', async () => {
+  it.each([false, true])('skips expired tokens without reading their grant (rotated, bearer-only=%s)', async (bearerOnly) => {
     const { index, us } = await createCells();
     const expired = await us.obtainTokens();
     const expiredGrantId = (await findToken({ database: us.database }, expired.access_token))!.grantId;
+    if (bearerOnly) {
+      await us.database.updateMany({
+        model: 'oauth_provider_tokens',
+        where: [{ field: 'tokenHash', operator: 'eq', value: hashAuthFnCredential(expired.refresh_token) }],
+        data: { rotatedAt: us.now() },
+        namespace: 'authfn'
+      });
+    }
     us.advance(31 * 24 * 60 * 60);
     const live = await us.obtainTokens();
     const findOne = us.database.findOne.bind(us.database);
@@ -1619,7 +1627,7 @@ describe('OAuth provider credential placements', () => {
         namespace: 'authfn',
         plugins: [authFnOAuthProviderPlugin()]
       } as unknown as AuthFnRuntimeConfig;
-      const placement = { index, identityKeyForUserId: idOf };
+      const placement = { index: bearerOnly ? { ...index, locate: undefined } : index, identityKeyForUserId: idOf };
       expect(await backfillAuthFnCredentialPlacements(config, { placement, now: us.now })).toEqual({
         indexed: 0,
         unchanged: 2,

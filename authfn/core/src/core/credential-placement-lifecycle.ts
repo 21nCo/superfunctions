@@ -72,7 +72,7 @@ export interface AuthFnStoredCredentialState extends AuthFnStoredCredential {
 
 /** Pages through the bearer credentials a plugin stores, for `backfillAuthFnCredentialPlacements`. */
 export interface AuthFnCredentialPlacementSource {
-  scan(options: { now: Date; pageSize: number }): AsyncIterable<AuthFnStoredCredentialState>;
+  scan(options: { now: Date; pageSize: number; includeExpiredRotations?: boolean }): AsyncIterable<AuthFnStoredCredentialState>;
   /**
    * Deletes the stored row of an `orphaned` credential once its hash no
    * longer routes in the cell's configured index (retired there, or
@@ -389,9 +389,7 @@ async function fenceAndRetire(
     clock().getTime() + AUTHFN_RETIRED_CREDENTIAL_FENCE_TTL_MS
   );
   try {
-    const written = await index.put({
-      credentialHash, identityKey, expiresAt: new Date(fenceExpiry), ...(locateOnly ? { locateOnly } : {})
-    });
+    const written = await index.put({ credentialHash, identityKey, expiresAt: new Date(fenceExpiry), ...(locateOnly && { locateOnly }) });
     if (locateOnly && written.entry.retiredAt !== undefined) {
       return written.status === 'inserted' ? 'retired' : 'unchanged';
     }
@@ -881,8 +879,7 @@ export function selectAuthFnCredentialPlacement(
  * account deletion could not retire), and only when the target is the
  * cell's configured index, as for the records `recordRetired` keeps.
  * Expired, unowned and uncommitted credentials are skipped, except that an
- * expired rotation of an OAuth grant still in use is retained for `locate`.
- * Repeating it is safe and
+ * expired rotation of an OAuth grant still in use is retained for `locate`. Repeating it is safe and
  * reads back the same entries. Run it on every cell before routing an
  * existing host's bearer traffic through the gateway's credential index.
  * The cell still verifies each credential on every request.
@@ -935,7 +932,7 @@ export async function backfillAuthFnCredentialPlacements(
     return identityKey;
   };
   for (const source of sources) {
-    for await (const credential of source.scan({ now: clock(), pageSize })) {
+    for await (const credential of source.scan({ now: clock(), pageSize, includeExpiredRotations: !!placement.index.locate })) {
       const outcome = await backfillOne(placement, credential, identityKeyFor, clock); // NOSONAR S9382: one credential at a time bounds index load
       if (outcome === 'skipped' || outcome === 'expired' || outcome === 'unresolved') {
         const key = `${outcome === 'skipped' ? credential.status : outcome}:${credential.kind}`;
@@ -1003,9 +1000,8 @@ async function backfillOne(
   }
   // Classified when its page was read; it may have expired since. Checked
   // before the identity, which a deleted owner may no longer have.
-  const expired = hasExpired(credential, clock);
-  const locateOnly = expired && credential.status === 'rotated' && typeof placement.index.locate === 'function';
-  if (expired && !locateOnly) return 'expired';
+  const locateOnly = credential.status === 'rotated' && typeof placement.index.locate === 'function';
+  if (!locateOnly && hasExpired(credential, clock)) return 'expired';
   const { credentialHash } = credential;
   let identityKey: string;
   try {

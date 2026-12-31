@@ -236,21 +236,25 @@ describe('a sign-in at one gateway in front of two regions', () => {
     expect(await isActive(next.body!.access_token)).toBe(false);
   });
 
-  it.each(['replay', 'revoke', 'revoked grant', 'expired successor'])(
+  it.each(['replay', 'revoke', 'revoked grant', 'expired successor', 'expires during backfill'])(
     'backfills an expired pre-rollout rotation only while its grant can still be used (%s)', async (operation) => {
       const { eu, index, calls, exchange, refresh, revoke, isActive } = await createRegions(true, false);
       const first = await exchange(await eu.code(), true);
       const spent = first.body!.refresh_token;
       eu.advance(OAUTH_REFRESH_TOKEN_TTL_SECONDS - 1);
       const next = await refresh(spent, true);
-      eu.advance(2);
+      if (operation !== 'expires during backfill') eu.advance(2);
       if (operation === 'revoked grant') await revoke(next.body!.refresh_token, true);
       if (operation === 'expired successor') eu.advance(OAUTH_REFRESH_TOKEN_TTL_SECONDS);
       const hash = hashAuthFnCredential(spent);
       expect(await index.locate!(hash)).toBeNull();
       const config = { database: eu.database, plugins: [authFnOAuthProviderPlugin()] } as unknown as AuthFnRuntimeConfig;
+      const identifyUser = (userId: string) => {
+        if (operation === 'expires during backfill') eu.advance(2);
+        return identityKeyForUserId(userId);
+      };
       const backfill = () => backfillAuthFnCredentialPlacements(config, {
-        now: eu.now, placement: { index, identityKeyForUserId }
+        now: eu.now, placement: { index, identityKeyForUserId: identifyUser }
       });
       await backfill();
       expect(await index.resolve(hash)).toBeNull();

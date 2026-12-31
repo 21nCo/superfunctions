@@ -991,7 +991,7 @@ async function isCommittedToken(store: OAuthStore, record: OAuthTokenRecord): Pr
  */
 export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnCredentialPlacementSource {
   return {
-    async *scan({ now, pageSize }) {
+    async *scan({ now, pageSize, includeExpiredRotations }) {
       let after: string | undefined;
       for (;;) {
         const page = await store.database.findMany<OAuthTokenRecord>({
@@ -1008,7 +1008,7 @@ export function createOAuthCredentialPlacementSource(store: OAuthStore): AuthFnC
         const lookups = {
           grant: (grantId: string) => cached(grants, grantId, () => findGrant(store, grantId)),
           ownerExists: (userId: string) => cached(owners, userId, () => userExists(store, userId)),
-          hasLiveToken: (grantId: string) => cached(liveTokens, grantId, () => grantHasLiveToken(store, grantId, now))
+          hasLiveToken: includeExpiredRotations ? (id: string) => cached(liveTokens, id, () => grantHasLiveToken(store, id, now)) : undefined
         };
         for (const record of page) {
           const status = await scannedTokenStatus(store, record, now, lookups); // NOSONAR S9382: paged scan
@@ -1064,12 +1064,12 @@ async function scannedTokenStatus(
   lookups: {
     grant: (grantId: string) => Promise<OAuthGrantRecord | null>;
     ownerExists: (userId: string) => Promise<boolean>;
-    hasLiveToken: (grantId: string) => Promise<boolean>;
+    hasLiveToken?: (grantId: string) => Promise<boolean>;
   }
 ): Promise<AuthFnStoredCredentialStatus> {
   const expired = record.expiresAt.getTime() <= now.getTime();
   const rotated = record.kind === 'refresh' && !!record.rotatedAt;
-  if (expired && !rotated) {
+  if (expired && (!rotated || !lookups.hasLiveToken)) {
     // A deleted user's row that account deletion kept is still removed once it
     // expires; a failed owner read leaves it expired, so the scan goes on.
     return (await lookups.ownerExists(record.userId).catch(() => true)) ? 'expired' : 'orphaned';
@@ -1077,7 +1077,7 @@ async function scannedTokenStatus(
   if (!(await lookups.ownerExists(record.userId))) return 'orphaned';
   const grant = await lookups.grant(record.grantId);
   if (record.revokedAt || !grant || grant.revokedAt) return expired ? 'expired' : 'revoked';
-  if (rotated) return !expired || await lookups.hasLiveToken(record.grantId) ? 'rotated' : 'expired';
+  if (rotated) return !expired || await lookups.hasLiveToken?.(record.grantId) ? 'rotated' : 'expired';
   return (await isCommittedToken(store, record)) ? 'live' : 'uncommitted';
 }
 
