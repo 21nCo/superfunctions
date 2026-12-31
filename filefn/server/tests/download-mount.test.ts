@@ -776,7 +776,7 @@ describe('download mount over FileFn services', () => {
     expect(diagnostics[0]).toMatchObject({ outcome: 'proxy', reason: 'storage-cannot-sign', fileId: file.fileId });
 
     expect((await mount.describe({ fileId: file.fileId, ctx: STRANGER, disposition: 'inline' })).status).toBe(403);
-    expect(diagnostics.at(-1)).toMatchObject({ outcome: 'error', status: 403, fileId: file.fileId });
+    expect(diagnostics.at(-1)).toMatchObject({ outcome: 'error', status: 403, fileId: '[REDACTED]' });
   });
 
   it('returns 404 in unsigned describe when the FileFn version row is gone', async () => {
