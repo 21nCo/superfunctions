@@ -146,7 +146,7 @@ v4 token-table upgrade is tracked in [AUTH-67](https://linear.app/21n/issue/AUTH
 
 On SQLite, AuthFn fresh-install planning refuses conflicting table or index claims before writing SQL. With the
 default Drizzle SQLite setup, it can reuse a single existing table whose name differs only in ASCII letter case
-when the required columns are present and reused indexes match in uniqueness and column order and have no WHERE clause.
+when every planned column is present and reused indexes match in uniqueness and column order and have no WHERE clause.
 
 ### 4. Apply Migrations
 

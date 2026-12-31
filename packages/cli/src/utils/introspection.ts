@@ -1055,7 +1055,7 @@ export async function introspectSQLite(
   schema?: string,
 ): Promise<DatabaseTable[]> {
   const query = sqliteQuery(db);
-  // With a schema, read one attached database through schema-qualified table-valued pragmas.
+  // With a schema, restrict catalog reads to the named database.
   const scoped = schema !== undefined;
   const tablesQuery = `
     SELECT name as table_name
@@ -1075,9 +1075,9 @@ export async function introspectSQLite(
   const result: DatabaseTable[] = [];
 
   for (const { table_name } of tables) {
-    // Query columns using PRAGMA
+    // A table can shadow a table-valued pragma, but cannot intercept this PRAGMA statement.
     const columns = scoped
-      ? await query(pragma('table_xinfo', '*'), params(table_name))
+      ? await query(`PRAGMA ${quotePostgresIdentifier(schema)}.table_xinfo(${quotePostgresIdentifier(table_name)})`)
       : await query(pragma('table_info', '*'), params(table_name));
 
     // Query indexes

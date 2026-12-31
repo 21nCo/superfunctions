@@ -620,7 +620,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         authFnCliTables = [authFnTables[1]];
         driver.exec('CREATE TABLE TENANT_AUTH_SESSIONS (id TEXT PRIMARY KEY)');
         const { stderr } = await runCli({ mixed: false });
-        expect(stderr).toMatch(/TENANT_AUTH_SESSIONS.*missing required column user_id/);
+        expect(stderr).toMatch(/TENANT_AUTH_SESSIONS.*missing column user_id/);
         expect(process.exitCode).toBe(1);
         expect(fs.existsSync(migrationsDir)).toBe(false);
       }));

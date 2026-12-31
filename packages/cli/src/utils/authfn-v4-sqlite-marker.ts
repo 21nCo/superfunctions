@@ -522,10 +522,12 @@ export async function assertSQLiteFreshAuthFnClaims(
           modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
         const actual = (await introspectSQLite(db, liveTable.name, 'main')).find(({ name }) => name === liveTable.name);
         const columns = new Set(actual?.columns.map(({ columnName }) => foldSQLite(columnName)));
-        for (const [field, { fieldName = field, required }] of Object.entries(schema?.fields ?? {})) {
-          if (required && !columns.has(foldSQLite(fieldName))) {
-            throw new Error(`Table ${liveTable.name} is missing required column ${fieldName}. The AuthFn version is not recorded.`);
-          }
+        const missing = Object.entries(schema?.fields ?? {})
+          .map(([field, definition]) => definition.fieldName ?? field)
+          .filter((name) => !columns.has(foldSQLite(name)));
+        if (missing.length) {
+          const label = missing.length === 1 ? 'column' : 'columns';
+          throw new Error(`Table ${liveTable.name} is missing ${label} ${missing.join(', ')}. The AuthFn version is not recorded.`);
         }
         for (const { name, fields, unique = false } of schema?.indexes ?? []) {
           const index = actual?.indexes.find((index) => foldSQLite(index.name) === foldSQLite(name));
