@@ -146,7 +146,7 @@ function checkMarker(marker: unknown): string {
 }
 
 // Check for HTTP syntax before running the HTTP rules.
-const ENCODED_BASIC_SPACE = /\bbasic[ \t\0]*%(?:25){0,2}(?:09|0a|0d|20)/i;
+const ENCODED_BASIC_SPACE = /(?:\b|%(?:25){0,2}[0-9a-f]{2})basic[ \t\0]*%(?:25){0,2}(?:09|0a|0d|20)/i;
 const HTTP_HINT = new RegExp(`${ENCODED_BASIC_SPACE.source}|${/basic[ \t\r\n\0]|["'`][A-Za-z0-9+/\\]{12}|[A-Za-z0-9]-[A-Za-z0-9]+:|form-data/.source}`, "i");
 
 /** Basic credentials (escaped ones too), credential header lines and multipart form parts written in text. */
@@ -157,10 +157,11 @@ function httpFindings(view: View, fields: FieldRules, marker: string, work: Work
   const basic = basicFindings(view, work);
   work.step(view.text.length);
   if (ENCODED_BASIC_SPACE.test(view.text)) {
-    // Read the complete token with its padding, then map through both layers to the original text.
+    // A token can be complete at an intermediate layer. Map each decoded finding to the original text.
     const { views } = encodedViews(view.text, 0, view.text.length, false, work);
-    const decoded = views[views.length - 1];
-    for (const finding of fromView(view, basicFindings(decoded, work))) basic.push(finding);
+    for (const decoded of views.slice(1)) {
+      for (const finding of fromView(view, basicFindings(decoded, work))) basic.push(finding);
+    }
   }
   return registrable([...basic, ...headerLineFindings(text, fields, marker, work), ...multipartFindings(text, fields, work)]);
 }

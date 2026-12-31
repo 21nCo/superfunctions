@@ -99,17 +99,22 @@ export function* formValues(body: string, work: Work): Generator<readonly View[]
 }
 
 const DISPOSITION = /^content-disposition:[ \t]*form-data[ \t]*;(.*)$/i;
+const PART_NAME = /(?:^|;)[ \t]*name[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))/i;
 const PART_PARAMETER = /((?:[^";]|"(?:[^"\\]|\\.)*")*)(?:;|$)/y;
-const PART_NAME = /^[ \t]*name[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|([^\s;"]+))/i;
+const ORDERED_PART_NAME = new RegExp(`^${PART_NAME.source}`, "i");
 
 /** Reads disposition parameters in order, including quoted semicolons and quoted pairs. */
-function partName(parameters: string): string | undefined {
-  PART_PARAMETER.lastIndex = 0;
-  for (let match = PART_PARAMETER.exec(parameters); match?.[0]; match = PART_PARAMETER.exec(parameters)) {
-    const name = PART_NAME.exec(match[1]);
-    if (name) return name[1] === undefined ? name[2] : name[1].replace(/\\(.)/g, "$1");
+function partName(parameters: string): RegExpExecArray | null {
+  let name: RegExpExecArray | null = null;
+  for (let at = 0; at < parameters.length; at = PART_PARAMETER.lastIndex) {
+    PART_PARAMETER.lastIndex = at;
+    const match = PART_PARAMETER.exec(parameters);
+    // An unreadable parameter can coexist with a usable name anywhere on the line.
+    if (!match) return PART_NAME.exec(parameters);
+    name ??= ORDERED_PART_NAME.exec(match[1]);
   }
-  return undefined;
+  if (name?.[1] !== undefined) name[1] = name[1].replace(/\\(.)/g, "$1");
+  return name;
 }
 
 /** "--" and a boundary of at most 70 characters (RFC 2046). */
@@ -152,9 +157,9 @@ export function multipartFindings(text: string, fields: FieldRules, work: Work):
       [boundary, kind] = [line, "none"];
     } else {
       const parameters = DISPOSITION.exec(line)?.[1];
-      const name = parameters === undefined ? undefined : partName(parameters);
-      if (name !== undefined) {
-        part = name;
+      const name = parameters === undefined ? null : partName(parameters);
+      if (name) {
+        part = name[1] ?? name[2];
         kind = keyKind(part, fields);
       }
     }

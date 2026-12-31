@@ -407,6 +407,22 @@ describe("Basic credentials", () => {
     expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
   });
 
+  it("hides and remembers a Basic credential in a fully encoded header line", () => {
+    const context = createRedactionContext();
+    const label = encodeURIComponent("Authorization: Basic ");
+    expect(context.clean(`sent ${label}${encodeURIComponent(U)} upstream`)).toBe(`sent ${label}${M} upstream`);
+    expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
+  });
+
+  it("hides and remembers a Basic credential complete at an intermediate decoding layer", () => {
+    const context = createRedactionContext();
+    const password = "fake";
+    const token = basic(`b:${password}`);
+    const suffix = encodeURIComponent(encodeURIComponent("/"));
+    expect(context.clean(`sent Basic%20${token}${suffix} upstream`)).toBe(`sent Basic%20${M}${suffix} upstream`);
+    expect(context.clean(`echo ${password}`)).toBe(`echo ${M}`);
+  });
+
   it.each<[string, string, string]>([
     ["free text", `sent bAsIc ${U} upstream`, `sent bAsIc ${M} upstream`],
     ["a rejected label before another", `Basic basic ${U}`, `Basic basic ${M}`],
@@ -617,9 +633,12 @@ describe("form bodies", () => {
     expect(context.clean(`Content-Disposition: form-data; name=password\n\n${V}\n--b--`)).toBe(`Content-Disposition: form-data; name=password\n\n${M}\n${M}`);
   });
 
-  it("reads the multipart field name after a quoted filename", () => {
+  it.each([
+    ["a quoted filename", String.raw`filename="report\"; name=photo; end.csv"`],
+    ["a malformed filename", 'filename="5" disk.png"'],
+  ])("reads the multipart field name after %s", (_name, filename) => {
     const context = createRedactionContext();
-    const disposition = String.raw`Content-Disposition: form-data; filename="report\"; name=photo; end.csv"; name="password"`;
+    const disposition = `Content-Disposition: form-data; ${filename}; name="password"`;
     const body = `--example\r\n${disposition}\r\n\r\n${V}\r\n--example--`;
     expect(context.clean(body)).toBe(body.replace(V, M));
     expect(context.clean(`echo ${V}`)).toBe(`echo ${M}`);
