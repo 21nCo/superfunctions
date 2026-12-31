@@ -1294,12 +1294,8 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       const second = (from > content || SCHEME_TOKEN.test(scheme)) && credentialLike(word, to, quotes);
       if (second) learnContinuation(at, quotes, word);
     } else if (wordAlone(content, to)) learnContinuation(isSchemeName(written.slice(content, to).trim()) ? to : at, quotes);
-    else {
-      // The first word of an escaped typed fold may itself be the credential.
-      if (input[at] === ESCAPED_SPACE) learnContinuation(at, quotes, content);
-      if (opensQuote(input, word, work)) learnContinuation(at, quotes, word);
-      else learnCredential(content, from, to, quotes);
-    }
+    else if (opensQuote(input, word, work)) learnContinuation(at, quotes, word);
+    else learnCredential(content, from, to, quotes);
   };
   const learnHeaderValue = (key: string, valueStart: number, from: number, lineTo: number, foldTo: number, quotes: Quotes, singleQuoted: boolean, record: "cookies" | "later" = "cookies") => {
     // The header is hidden in place to the end of its line, but what it holds ends earlier: at an escaped line break
@@ -1348,8 +1344,9 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     if (to < lineTo && isBreak(to) && typeAlone(valueStart, to)) {
       const content = continuation(to);
       if (content >= 0) {
-        if (declares(content)) learnContinuation(to, quotes, content);
-        else learnFold(to, content, quotes, true);
+        if (!declares(content)) learnFold(to, content, quotes, true);
+        // The first word there may itself be the credential, also when it reads as a declaration or spells a scheme.
+        learnContinuation(to, quotes, content);
       }
       return;
     }
