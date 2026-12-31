@@ -699,13 +699,78 @@ describe("Authorization echoes (SEC-75)", () => {
     expect(context.clean(`echo ${value} request finished`)).toBe(`echo ${marker} request finished`);
   });
 
-  it("keeps stack frames readable after an indented stack trace", () => {
-    const context = createRedactionContext();
-    context.clean("Authorization: Bearer\n    at Module._compile (node:internal/modules/cjs/loader:123:45)");
-    expect(context.clean("    at Module._compile (node:internal/modules/cjs/loader:123:45)")).toBe(
-      "    at Module._compile (node:internal/modules/cjs/loader:123:45)",
-    );
+  it.each([
+    "at Module._compile (node:internal/modules/cjs/loader:123:45)",
+    "at Layer.handle [as handle_request] (/app/node_modules/express/lib/router/layer.js:95:5)",
+    "at /srv/app/main.js:23:42",
+    "at file:///srv/app/main.js:23:42",
+    "at https://app.example.com/main.js:23:42",
+    "at UserProvider2",
+    "from app/models/user.rb:12:in 'User#name'",
+    'File "/srv/app/main.py", line 23, in load',
+    "#1  0x0000000100003f50 in main (argc=1) at main.c:12",
+    'return "request finished"',
+    "return user2_name",
+    "import os.path2",
+    "del user2_name",
+    'case "request finished":',
+    "puts 'request finished'",
+    'expected "finished" but got nothing',
+    "user 'first name' not found",
+    "GET /api/v1/users 401",
+    "GET https://api.example.com/v1/users 401 23ms",
+    "INFO 2026-12-31T10:00:00Z request finished",
+    "PASS src/main.test.ts",
+    "node v22.10.0",
+    "request 12345678 failed",
+    "* Connected to api.example.com port 443",
+  ])("keeps the ordinary line %j readable after it follows a header", (line) => {
+    // The line's first word may be hidden: it is where a folded credential stands.
+    const rest = line.slice(line.indexOf(" "));
+    for (const start of ["Authorization: Bearer\n    ", "Authorization: Custom\n    ", `Authorization: ${marker}\n    `, `Authorization: ${marker} `]) {
+      for (const text of [`${start}${line}`, JSON.stringify(`${start}${line}`)]) {
+        const context = createRedactionContext();
+        context.clean(text);
+        expect([line, `${marker}${rest}`], text).toContain(context.clean(line));
+      }
+    }
   });
+
+  it.each([
+    ["[2026-12-31 10:00:00] INFO request finished", "INFO request finished"],
+    ["HTTP/1.1 401 Unauthorized", "HTTP/1.1 401 Unauthorized"],
+  ])("keeps the words of the log line %j readable after it stands in a header", (line, later) => {
+    const context = createRedactionContext();
+    context.clean(`Authorization: ${line}`);
+    expect(context.clean(later)).toBe(later);
+  });
+
+  // Quotes written fewer times after each header, so none has a closing one written as often.
+  const fewerQuotes = (header: string, quote: string) =>
+    Array.from({ length: 190 }, (_, index) => `${header}${quote.repeat(190 - index)}x `).join("");
+  it.each([
+    ["escaped double quotes", fewerQuotes(`Authorization: ${marker} `, '\\"')],
+    ["escaped single quotes", fewerQuotes(`Authorization: ${marker} `, "\\'")],
+    ["escaped double quotes after a placeholder", fewerQuotes("Authorization: [x] ", '\\"')],
+  ])("reads headers with ever fewer %s in linear work", (_name, text) => {
+    const context = createRedactionContext();
+    context.clean(text);
+    expect(context.lastWork).toBeLessThanOrEqual(48 * text.length);
+    expect(context.clean("plain text")).toBe("plain text");
+  });
+
+  it("reads folds written with escapes and no blank in linear time", () => {
+    // The shortest of three runs, so a busy machine does not count.
+    const time = (length: number): number => Math.min(...[1, 2, 3].map(() => {
+      const text = "Authorization:x\\n\\tat\\tb,".repeat(length / 25);
+      const started = performance.now();
+      createRedactionContext().clean(text);
+      return performance.now() - started;
+    }));
+    const short = time(25_000);
+    // Eight times the text takes about eight times as long, and 64 times where the time grows with the square.
+    expect(time(200_000)).toBeLessThan(30 * Math.max(short, 5));
+  }, 30_000);
 });
 
 describe("browser bundle", () => {
