@@ -15,6 +15,10 @@
       ]
     },
     "test": {
+      "dependsOn": [
+        "^build",
+        "@superfunctions/observability#build"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/authfn/core/src/core/api-keys.ts",

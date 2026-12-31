@@ -41,7 +41,7 @@
     "lint": "tsc --noEmit -p tsconfig.check.json",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.check.json",
     "clean": "rm -rf dist",
-    "verify:packed": "npm run build --workspace @watchfn/browser && node scripts/verify-packed.mjs && node scripts/verify-packed-reporter.mjs"
+    "verify:packed": "pnpm --filter @watchfn/browser run build && node scripts/verify-packed.mjs && node scripts/verify-packed-reporter.mjs"
   },
   "keywords": [
     "bug-reporting",

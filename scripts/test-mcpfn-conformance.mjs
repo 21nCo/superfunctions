@@ -2,6 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -10,11 +11,13 @@ import { fileURLToPath } from "node:url";
 import { runOfficialConformance } from "../mcpfn/testing/dist/index.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cliRequire = createRequire(path.join(repoRoot, "mcpfn/cli/package.json"));
+const jiti = path.join(path.dirname(cliRequire.resolve("jiti/package.json")), "lib/jiti-cli.mjs");
 const outputRoot = await mkdtemp(path.join(tmpdir(), "mcpfn-conformance-"));
 const server = spawn(
   process.execPath,
   [
-    path.join(repoRoot, "node_modules/jiti/lib/jiti-cli.mjs"),
+    jiti,
     path.join(repoRoot, "mcpfn/examples/conformance-http-server.ts"),
   ],
   { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] },

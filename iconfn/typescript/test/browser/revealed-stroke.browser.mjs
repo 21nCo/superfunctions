@@ -9,7 +9,7 @@ import { PNG } from "pngjs";
 import { compile } from "svelte/compiler";
 import { fixtureSet } from "../fixtures/icon-set.ts";
 
-const repo = fileURLToPath(new URL("../../../../", import.meta.url));
+const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 const display = 'class="reveal-from-host" display="none"';
 const displayInDefinition = 'class="reveal-in-definition" display="none"';
 const soft = expect.configure({ soft: true });
@@ -130,13 +130,13 @@ async function makeBundle(framework) {
     // Load IconFn with the workspace's TypeScript loader so its JSON schema
     // imports resolve the same way as they do outside Playwright.
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      'import { generate } from "./iconfn/typescript/src/generate/core.ts"; await generate(process.argv[1]);', config,
-    ], { cwd: repo, timeout: 15_000 });
+      'import { generate } from "./src/generate/core.ts"; await generate(process.argv[1]);', config,
+    ], { cwd: packageRoot, timeout: 15_000 });
     const { outputFiles } = await build({
       stdin: { contents: entry(project, framework), loader: "tsx", resolveDir: project },
       bundle: true,
       write: false,
-      nodePaths: [join(repo, "node_modules")],
+      nodePaths: [join(packageRoot, "node_modules")],
       plugins: [{
         name: "compile-svelte",
         setup(bundler) {
