@@ -175,6 +175,11 @@ export interface BillFnCheckoutSession {
   billingAccountId: string;
   planKey: string;
   priceId: string;
+  /**
+   * The provider product the session sold, written by BillFn when it creates the session. The price's catalog product
+   * may change later. Empty on sessions stored before schema version 11. Internal.
+   */
+  providerProductId?: string | null;
   provider: BillingProviderName;
   providerCheckoutId?: string;
   providerSubscriptionId?: string;

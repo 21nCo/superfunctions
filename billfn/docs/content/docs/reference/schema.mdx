@@ -75,6 +75,12 @@ The session field retains its expiry for later payment verification. Existing
 rows need no backfill. Upgrade every process that handles checkout before
 enabling [one open checkout](/docs/server/setup#one-open-checkout-per-account).
 
+### Schema 10 to 11 (the product a checkout sold)
+
+Add the nullable string column `providerProductId` to `checkoutSessions` and update the ORM mappings before deploying this version: every new checkout writes it. It holds the provider product the checkout sold, so a webhook that names the checkout only through metadata still links to it after the catalog price moves to another provider product. It needs no index.
+
+Do not backfill existing rows. BillFn cannot know which product they sold, so an empty column is compared only with the price's current product, as before. Upgrade every process that creates checkouts before you change a price's `providerProductId`: checkouts created by an older version have no recorded product.
+
 ### Schema 9 to 10 (limits that refill)
 
 Add the nullable string column `periodStart` to `usageMeters` and update the ORM mappings before deploying this version, even if no limit refills. It holds the start of the period that `current` belongs to. Existing rows need no backfill. A limit that never refills keeps its total and an empty `periodStart`. Once a limit refills, a meter with an empty `periodStart` counts as zero.

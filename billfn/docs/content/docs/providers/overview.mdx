@@ -40,3 +40,5 @@ Adapters implement some or all of:
 - `fetchNotificationHistory()`
 
 The core package decides what is required for a given route based on provider capabilities and returns `BILLFN_PROVIDER_UNSUPPORTED` when an operation is not available.
+
+Put the provider's product in `billingState.raw` so the checkout reference stays eligible for linking after the checkout price moves to another product, since missing evidence drops the reference, emits `billfn.webhook.checkout_reference.dropped`, and leaves the payment waiting if it cannot link or apply independently.

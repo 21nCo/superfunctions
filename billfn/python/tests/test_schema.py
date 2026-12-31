@@ -98,3 +98,9 @@ def test_schema_includes_lifecycle_and_reconciliation_indexes() -> None:
         "reconciliationCursors",
     ]:
         assert tables[model_name]["fields"]["id"]["unique"] is True
+
+
+def test_schema_stores_the_product_a_checkout_session_sold() -> None:
+    tables = {table["modelName"]: table for table in get_schema()["schemas"]}
+
+    assert tables["checkoutSessions"]["fields"]["providerProductId"] == {"type": "string", "required": False}

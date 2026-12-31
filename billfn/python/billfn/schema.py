@@ -73,6 +73,7 @@ def get_schema() -> Dict[str, Any]:
             "billingAccountId": {"type": "string", "required": True},
             "planKey": {"type": "string", "required": True},
             "priceId": {"type": "string", "required": True},
+            "providerProductId": {"type": "string", "required": False},
             "provider": {"type": "string", "required": True},
             "providerCheckoutId": {"type": "string", "required": False},
             "providerSubscriptionId": {"type": "string", "required": False},
