@@ -76,13 +76,15 @@ export function expectSpansLocated(cases: readonly RedactionCase[]): void {
     }
     // Fragment checks need distinctive parts: each part of a delimited secret is checkable and occurs only inside it.
     if (testCase.product !== "nos") {
-      const text = typeof input === "string" ? input : flatten(input, { stacks: false });
+      let text: string | undefined;
       for (const spec of testCase.hidden) {
         const { text: secret, path, scoped, exact, maskedAs } = resolveSpan(input, spec);
         if (exact || maskedAs !== undefined) continue;
         if (holdsUnknownMarker(secret)) continue;
         const scopeValue = scoped && path !== undefined ? readPath(input, path) : input;
-        const scopeText = scoped ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false })) : text;
+        const scopeText = scoped
+          ? (typeof scopeValue === "string" ? scopeValue : flatten(scopeValue, { stacks: false }))
+          : (text ??= typeof input === "string" ? input : flatten(input, { stacks: false }));
         const parts = secret.split(/[\s,;&#"'=:/@?]+/).filter(Boolean);
         if (parts.length > 1) expect(parts.filter((part) => part.length < 3), `${testCase.id}: short fragments of ${secret}`).toEqual([]);
         for (const part of fragments(secret)) {

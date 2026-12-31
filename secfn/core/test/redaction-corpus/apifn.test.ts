@@ -4,14 +4,18 @@ import { describe, expect, it, vi } from "vitest";
 
 import { READ_CAP } from "../../../../apifn/core/src/header-map.js";
 import * as redactors from "../../../../apifn/core/src/redact.js";
+import { createSecurityScanner } from "../../src/scanner/scanner.js";
 import { allCases } from "./cases/index.js";
+import { apifnApi80Cases } from "./cases/apifn-api80.js";
 import { apifnFamilyPart2Cases } from "./cases/apifn-families-part2.js";
+import { apifnFamilyPart3Cases } from "./cases/apifn-families-part3.js";
 import { ACCESS, apifnFamilyCases, workInputs } from "./cases/apifn-families.js";
 import { apifnReportCases, SPLIT_FAMILIES_SOURCE, SPLIT_LOGFN_SOURCE } from "./cases/apifn-report.js";
 import { apifnCases, fill, VECTORS_PATH } from "./cases/apifn.js";
 import { apifnDriver, runSourceCheck } from "./drivers/apifn.js";
 import { RECORD, describeFloor, expectCoverage, expectSpansLocated, expectedDetails, readFloor } from "./floor-suite.js";
 import { buildInput, fake, validateManifest } from "./schema.js";
+import { credentialAssignments } from "./secret-literals.js";
 
 const { WITHHELD } = redactors;
 
@@ -902,6 +906,171 @@ describe("ApiFn corpus cases", () => {
     } finally {
       urlSpy.mockRestore();
       regSpy.mockRestore();
+    }
+  });
+
+  it("has a case for every redact-families block of lines 3197 to 4621 (all 111 blocks, API-80 todos included)", () => {
+    // Block starts in apifn/core/__tests__/redact-families.test.ts at 93b96d34b, lines 3197 to 4621 (111 blocks).
+    const blocks = [
+      3221, 3235, 3239, 3247, 3257, 3270, 3282, 3298, 3313, 3322, 3330, 3354, 3370, 3397, 3418, 3432,
+      3456, 3465, 3478, 3490, 3502, 3525, 3534, 3544, 3564, 3582, 3590, 3601, 3614, 3621, 3633, 3644, 3653, 3660, 3675,
+      3700, 3717, 3734, 3748, 3762, 3782, 3789, 3799, 3822, 3841, 3863, 3881, 3897, 3910, 3920, 3931, 3968,
+      3998, 4004, 4010, 4016, 4032, 4047, 4052, 4059, 4071, 4087, 4100, 4108, 4119, 4128, 4139, 4157, 4170, 4192, 4202,
+      4227, 4241, 4252, 4271, 4289, 4290, 4306, 4320, 4334, 4335, 4336, 4337,
+      4363, 4371, 4384, 4399, 4414, 4427, 4437, 4444, 4449, 4459, 4468, 4478, 4499, 4500,
+      4519, 4528, 4536, 4542, 4548, 4559, 4565, 4581, 4587, 4591, 4595, 4605, 4609, 4616,
+    ];
+    const covered = new Set(apifnFamilyPart3Cases.map((testCase) => Number(testCase.id.split("/")[2]!.split("-")[0])));
+    expect(blocks).toHaveLength(111);
+    const uncovered = blocks.filter((start, index) => ![...covered].some((line) => line >= start && line < (blocks[index + 1] ?? 4622)));
+    expect(uncovered).toEqual([]);
+  });
+
+  it("covers every API-80 family and collector block including standalone redactJsonValue width recheck and derived-piece registration", () => {
+    const ids = new Set(apifnApi80Cases.map((testCase) => testCase.id));
+    for (const required of [
+      "apifn/api80/0032-walkjson-unreadable-slot-siblings",
+      "apifn/api80/0032-walkjson-unreadable-slot-collect",
+      "apifn/api80/0050-walkjson-shared-throwing-getter",
+      "apifn/api80/0050-walkjson-shared-throwing-getter-walk",
+      "apifn/api80/0069-walkjson-standalone-width-recheck-getter",
+      "apifn/api80/0079-walkjson-standalone-width-recheck-proxy",
+      "apifn/api80/0098-headermap-stops-at-first-new-name",
+      "apifn/api80/0183-walkjson-unreadable-descriptor-collect",
+      "apifn/api80/0224-walkjson-shared-getter-receivers-collect",
+      "apifn/api80/0252-auth-scheme-case-variants",
+      "apifn/api80/0252-auth-scheme-case-variants-collect",
+      "apifn/api80/0261-auth-scheme-adjacent-and-prose",
+      "apifn/api80/0261-auth-scheme-adjacent-and-prose-collect",
+      "apifn/api80/0270-auth-scheme-label-at-token-end-collect",
+      "apifn/api80/0281-auth-scheme-field-before-value-and-tab-collect",
+      "apifn/api80/0300-auth-scheme-prose-not-registered-collect",
+      "apifn/api80/0311-auth-scheme-challenge-param-not-registered-collect",
+      "apifn/api80/0320-auth-scheme-generated-and-short-encoded-collect",
+      "apifn/api80/0353-auth-scheme-confirmed-vs-prose-and-metrics-collect",
+      "apifn/api80/0390-header-join-same-key",
+      "apifn/api80/0390-header-join-same-key-collect",
+      "apifn/api80/0414-basic-decoded-password-both-cases",
+      "apifn/api80/0414-basic-decoded-password-collect",
+      "apifn/api80/0421-basic-short-password-word-boundaries-collect",
+      "apifn/api80/0429-basic-unretainable-password-collect",
+      "apifn/api80/0443-standalone-derived-four-paths",
+      "apifn/api80/0443-standalone-derived-four-paths-collect",
+      "apifn/api80/0455-standalone-derived-text-and-form-collect",
+      "apifn/api80/0492-standalone-derived-dropped-json-and-numeric-collect",
+      "apifn/api80/0529-standalone-derived-markup-echoes-collect",
+      "apifn/api80/0568-standalone-derived-url-userinfo-elements-collect",
+      "apifn/api80/0583-standalone-derived-nested-url-elements-collect",
+      "apifn/api80/0583-standalone-derived-nested-url-elements-backslash-collect",
+    ]) {
+      expect(ids.has(required), required).toBe(true);
+    }
+  });
+
+  it("detects regressions in walkCapture, bodyCapture, headerMapCheck, formClass, jsonFields expect, collector join scrub, public redactJsonValue, and Node 18 Headers.prototype.forEach iterator behavior", async () => {
+    // Block 3564: native Headers still reads real entries even when Headers.prototype.forEach delegates to `this[Symbol.iterator]`.
+    const c3564 = replayCase("families/3564-headers-replaced-iterator");
+    const spy = vi.spyOn(Headers.prototype, "forEach").mockImplementation(function (this: Headers, visit) {
+      for (const [name, value] of this) visit(value, name, this);
+    });
+    try {
+      const run = await apifnDriver.run(c3564, buildInput(c3564));
+      expect(run.details?.headerMapCheck).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    // Wrong formClass expectation must fail details.formClass.
+    const c4252 = replayCase("families/4252-form-classification-table");
+    const badForm = await apifnDriver.run(
+      { ...c4252, context: { options: { provenance: false, contentTypes: ["text/plain"], formClass: [true] } } },
+      ["a=1"],
+    );
+    expect(badForm.details?.formClass).toBe(false);
+    // Wrong walkCapture unparsed expectation must fail details.walkCapture.
+    const c3330 = replayCase("families/3330-dense-within-budget");
+    const badWalk = await apifnDriver.run(
+      { ...c3330, context: { options: { provenance: false, walkCapture: { unparsed: true } } } },
+      { a: 1 },
+    );
+    expect(badWalk.details?.walkCapture).toBe(false);
+    // Wrong bodyCapture unparsed or missing found value must fail details.bodyCapture.
+    const c4170 = replayCase("families/4170-form-quoted-bare-type-both");
+    const badBodyUnparsed = await apifnDriver.run(
+      { ...c4170, context: { options: { provenance: false, internalEmitter: true, contentType: "text/plain", bodyCapture: { unparsed: true } } } },
+      ["safe=1"],
+    );
+    expect(badBodyUnparsed.details?.bodyCapture).toBe(false);
+    const badBodyFound = await apifnDriver.run(
+      { ...c4170, context: { options: { provenance: false, internalEmitter: true, contentType: "text/plain", bodyCapture: { found: ["test-missing-value"] } } } },
+      ["safe=1"],
+    );
+    expect(badBodyFound.details?.bodyCapture).toBe(false);
+    // Case 3675 requires jsonFields in testCase.expect.
+    expect(replayCase("families/3675-json-number-beside-escaped-quotes").expect).toEqual({ parses: true, jsonFields: true });
+    // Case 0390 collector join check verifies scrub(joined) ran during collection itself, failing if headers do not join.
+    const c0390 = replayCase("api80/0390-header-join-same-key-collect");
+    expect((await apifnDriver.run(c0390, buildInput(c0390))).details).toEqual({ complete: true, verified: true });
+    const unjoinedCalls: string[] = [];
+    const unjoined = await apifnDriver.run(c0390, {
+      request: { headers: [["x-test", "only one"]] },
+      prepare: (registry: { scrub: (text: string) => string }) => {
+        const orig = registry.scrub.bind(registry);
+        registry.scrub = (text: string) => (unjoinedCalls.push(text), orig(text));
+        return {};
+      },
+      verify: () => unjoinedCalls.includes("left field, right field"),
+    });
+    expect(unjoined.details?.verified).toBe(false);
+    // Blocks 3465, 3478 and 4059 public redactJsonValue cases invoke public redactJsonValue directly (no capture).
+    const jsonSpy = vi.spyOn(redactors, "redactJsonValue");
+    try {
+      for (const id of [
+        "families/3465-getter-deletes-later-key-public",
+        "families/3478-getter-deletes-array-index-public",
+        "families/4059-w1-shrinking-proxy-pair",
+      ]) {
+        jsonSpy.mockClear();
+        const tc = replayCase(id);
+        await apifnDriver.run(tc, buildInput(tc));
+        expect(jsonSpy, id).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      jsonSpy.mockRestore();
+    }
+  });
+
+  it.skipIf(RECORD)("commits no scanner-flagged or base64 Basic credential literals in floor/apifn.json", () => {
+    const floorPath = new URL("./floor/apifn.json", import.meta.url);
+    const raw = readFileSync(floorPath, "utf8");
+    expect(createSecurityScanner().scanContent(raw, { path: "floor/apifn.json" })).toEqual([]);
+    const parsed = JSON.parse(raw) as { cases: Record<string, { hidden?: string[]; missed?: string[]; kept?: string[]; lost?: string[] }> };
+    const badLabels: string[] = [];
+    for (const [id, entry] of Object.entries(parsed.cases)) {
+      for (const label of [...(entry.hidden ?? []), ...(entry.missed ?? []), ...(entry.kept ?? []), ...(entry.lost ?? [])]) {
+        if (!label.startsWith("exact:")) continue;
+        const text = label.slice("exact:".length);
+        if (credentialAssignments(text).length > 0) badLabels.push(`${id}: ${label}`);
+        if (/^[A-Za-z0-9+/]{12,}={0,2}$/.test(text) && text.length % 4 === 0) {
+          const decoded = Buffer.from(text, "base64").toString("utf8");
+          if (Buffer.from(decoded, "utf8").toString("base64") === text && /^[^:\s]+:[^\s]+$/.test(decoded)) {
+            badLabels.push(`${id}: base64-basic`);
+          }
+        }
+      }
+    }
+    expect(badLabels).toEqual([]);
+  });
+
+  it("registers a line-start free-text X-Api-Key body equally for text/plain and absent Content-Type on dev", () => {
+    const value = fake("test-", "plain-apikey-123");
+    const body = `X-Api-Key: ${value}`;
+    for (const contentType of ["text/plain", undefined] as const) {
+      expect(redactors.redactBody(body, contentType ? { contentType } : {})).toBe("X-Api-Key: [REDACTED]");
+      for (const collect of ["collectRequest", "collectResponse"] as const) {
+        const registry = redactors.createCredentialRegistry();
+        registry[collect](contentType ? { headers: { "content-type": contentType }, body } : { body });
+        expect(registry.scrub(`echo ${value}`), `${String(contentType)} ${collect}`).toBe("echo [REDACTED]");
+      }
     }
   });
 

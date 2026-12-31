@@ -5,14 +5,15 @@ import { runCollection } from "../../../../../apifn/collections/src/runner/runne
 import type { Collection, HttpClientResponse } from "../../../../../apifn/collections/src/types.js";
 import { listLength, READ_CAP } from "../../../../../apifn/core/src/header-map.js";
 import { formDecode, percentDecode } from "../../../../../apifn/core/src/redact-keys.js";
+import { isFormBody } from "../../../../../apifn/core/src/redact-syntax.js";
 import { View } from "../../../../../apifn/core/src/redact-text.js";
 import {
   REDACTED, WITHHELD, contextOf, createCredentialRegistry, danglingPrefix, finalUrl, headerValue, redactBody, redactBodyIn, redactHeaderMap, redactHeaders, redactJsonValue, redactText, redactTextIn, redactUrl, readHeaderMap, urlIn, walkJson,
   type Context, type CredentialRegistry,
 } from "../../../../../apifn/core/src/redact.js";
-import { workInputs, type Work } from "../cases/apifn-families.js";
+import { postChecks, workInputs, type Work } from "../cases/apifn-families.js";
 import { flatten, resolveSpan, type Driver, type DriverRun } from "../evaluate.js";
-import type { RedactionCase } from "../schema.js";
+import { isBuilder, type RedactionCase } from "../schema.js";
 
 /** `context.options` of an ApiFn case. */
 interface ApiFnOptions {
@@ -24,6 +25,8 @@ interface ApiFnOptions {
   bases?: string[];
   /** The body's Content-Type. */
   contentType?: string;
+  /** Per-row Content-Type values for batched body cases. */
+  contentTypes?: Array<string | undefined>;
   /** Report whether a second pass over the output changes nothing (`details.stable`); boolean[] selects per row, `"uncapped"` checks non-structural uncapped rows. */
   stable?: boolean | boolean[] | "uncapped";
   /** Report whether the output equals the input exactly (`details.unchanged`). */
@@ -105,6 +108,23 @@ interface ApiFnOptions {
   withholdListFields?: boolean;
   /** Run a direct entry through its internal emitter (`redactBodyIn`, `urlIn`, etc.) instead of the public wrapper. */
   internalEmitter?: boolean;
+  /** Treat `apifn.redactJsonValue` array input as a batch of separate values instead of one root array. */
+  batchJson?: boolean;
+  /** Run `walkJson` with a recording capture and check `unparsed`, `found`, and optional `throws` (`details.walkCapture`). */
+  walkCapture?: { unparsed?: boolean; found?: string[]; throws?: string };
+  /** Run `redactBodyIn` with a recording capture and check `unparsed` and `found` (`details.bodyCapture`). */
+  bodyCapture?: { unparsed?: boolean; found?: string[] };
+  /** Check `readHeaderMap` (and optionally `redactHeaderMap` capture `unparsed`) per row (`details.headerMapCheck`). */
+  headerMapCheck?: Array<{
+    complete: boolean;
+    headers?: Array<[string, string]>;
+    sortedHeaders?: Array<[string, string]>;
+    containsHeaders?: Array<[string, string]>;
+    absent?: string[];
+    unparsed?: boolean;
+  }>;
+  /** Check `isFormBody(body, contentType)` per row (`details.formClass`). */
+  formClass?: Array<boolean | "both" | undefined>;
 }
 
 interface TargetCheckSpec {
@@ -1629,6 +1649,8 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
       });
     }
     if (options.verified) details.verified = outputs.every((out) => out.verified !== false);
+    const postCheck = postChecks.get(testCase.id);
+    if (postCheck) details.verified = (details.verified !== false) && postCheck(outputs);
     if (options.stable === true) {
       details.stable = outputs.every((out, index) => {
         const res = out.response as { body?: string } | undefined;
@@ -1676,12 +1698,53 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
       ? registryFromBatches(names, options.registerBatches[index])
       : options.registers ? registryOf(names, options.registers[index]) : shared
   );
-  const rowOptions = (index: number) => options.bases ? { ...options, base: options.bases[index] } : options;
-  const rowEmitter = (index: number) => options.bases ? emitter(testCase.entry, rowOptions(index)) : emit;
+  const rowOptions = (index: number) => (options.bases || options.contentTypes
+    ? { ...options, ...(options.bases ? { base: options.bases[index] } : {}), ...(options.contentTypes ? { contentType: options.contentTypes[index] } : {}) }
+    : options);
+  const rowEmitter = (index: number) => (options.bases || options.contentTypes ? emitter(testCase.entry, rowOptions(index)) : emit);
   const redactWith = (one: unknown, index: number, registry: CredentialRegistry | undefined): unknown => useInternal
     ? rowEmitter(index)(one, contextOf({ redactHeaders: names, registry }))
     : redactDirect(testCase.entry, one, rowOptions(index), registry);
-  const redact = (one: unknown, index: number): unknown => redactWith(one, index, rowRegistry(index));
+  let walkCaptureOk = true;
+  let bodyCaptureOk = true;
+  const redact = (one: unknown, index: number): unknown => {
+    if (testCase.entry === "apifn.redactJsonValue" && options.walkCapture) {
+      const state = { found: [] as unknown[], unparsed: 0 };
+      const ctx: Context = {
+        ...contextOf({ redactHeaders: names, registry: rowRegistry(index) }),
+        capture: { found: (_key, values) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) },
+      };
+      let out: unknown;
+      let caught: unknown;
+      try {
+        out = walkJson(one, ctx);
+      } catch (err) {
+        caught = err;
+      }
+      const spec = options.walkCapture;
+      if (spec.throws !== undefined) {
+        if (caught === undefined || !String(caught).includes(spec.throws)) walkCaptureOk = false;
+      } else if (caught !== undefined) {
+        walkCaptureOk = false;
+      }
+      if (spec.unparsed !== undefined && (state.unparsed > 0) !== spec.unparsed) walkCaptureOk = false;
+      if (spec.found && !spec.found.every((needle) => state.found.includes(needle))) walkCaptureOk = false;
+      return out;
+    }
+    if (testCase.entry === "apifn.redactBody" && options.bodyCapture) {
+      const state = { found: [] as unknown[], unparsed: 0 };
+      const ctx: Context = {
+        ...contextOf({ redactHeaders: names, registry: rowRegistry(index) }),
+        capture: { found: (_key, values) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) },
+      };
+      const out = redactBodyIn(one as string, ctx, rowOptions(index).contentType);
+      const spec = options.bodyCapture;
+      if (spec.unparsed !== undefined && (state.unparsed > 0) !== spec.unparsed) bodyCaptureOk = false;
+      if (spec.found && !spec.found.every((needle) => state.found.includes(needle))) bodyCaptureOk = false;
+      return out;
+    }
+    return redactWith(one, index, rowRegistry(index));
+  };
   const isCapped = (one: unknown, index: number, registry: CredentialRegistry | undefined): boolean => {
     let unparsed = false;
     rowEmitter(index)(one, { ...contextOf({ redactHeaders: names, registry }), capture: { found: () => undefined, unparsed: () => void (unparsed = true) } });
@@ -1690,8 +1753,8 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   const isStructural = (one: unknown, index: number): boolean => (
     isCapped(one, index, rowRegistry(index)) || JSON.stringify(redactWith(one, index, createCredentialRegistry(names))) !== JSON.stringify(one)
   );
-  // A parsed value is one input, a root array included.
-  const rows = testCase.entry === "apifn.redactJsonValue" ? [input] : each<unknown>(input);
+  // A parsed value is one input (a root array included), unless `batchJson` explicitly batches separate JSON inputs.
+  const rows = testCase.entry === "apifn.redactJsonValue" && !options.batchJson ? [input] : each<unknown>(input);
   const outputs = rows.map(redact);
   const value = rows === input ? outputs : outputs[0];
   // As the capture test checks a header: each field on its own, in its own context, its value as the input and its own output.
@@ -1699,6 +1762,33 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     ? Object.entries(one as Record<string, string>).map(([name, field]) => [field, (ctx) => redactHeaderMap({ [name]: field }, ctx, options.base)[name]!])
     : [[one as string, (ctx) => emit(one, ctx) as string]];
   const details = facts(rows, outputs, options, hidden);
+  if (options.walkCapture) details.walkCapture = walkCaptureOk;
+  if (options.bodyCapture) details.bodyCapture = bodyCaptureOk;
+  if (options.headerMapCheck) {
+    const freshRows = isBuilder(testCase.input) ? each<unknown>(testCase.input.build()) : rows;
+    details.headerMapCheck = freshRows.length === options.headerMapCheck.length && freshRows.every((one, i) => {
+      const spec = options.headerMapCheck![i]!;
+      const map = readHeaderMap(one);
+      if (map.complete !== spec.complete) return false;
+      if (spec.headers && !isDeepStrictEqual(map.headers, spec.headers)) return false;
+      if (spec.sortedHeaders && !isDeepStrictEqual([...map.headers].sort(), spec.sortedHeaders)) return false;
+      if (spec.containsHeaders && !spec.containsHeaders.every((pair) => map.headers.some((got) => isDeepStrictEqual(got, pair)))) return false;
+      if (spec.absent && spec.absent.some((needle) => JSON.stringify(map.headers).includes(needle))) return false;
+      if (spec.unparsed !== undefined) {
+        const capRow = isBuilder(testCase.input) ? each<unknown>(testCase.input.build())[i] : one;
+        let unparsed = 0;
+        redactHeaderMap(capRow, { ...contextOf({ redactHeaders: names, registry: rowRegistry(i) }), capture: { found: () => undefined, unparsed: () => void (unparsed += 1) } }, rowOptions(i).base);
+        if ((unparsed > 0) !== spec.unparsed) return false;
+      }
+      return true;
+    });
+  }
+  if (options.formClass) {
+    details.formClass = rows.length === options.formClass.length
+      && rows.every((one, i) => isFormBody(one as string, rowOptions(i).contentType) === options.formClass![i]);
+  }
+  const postCheck = postChecks.get(testCase.id);
+  if (postCheck) details.verified = postCheck(outputs);
   // Marker provenance compares text, so it does not apply to a parsed value.
   if (options.provenance !== false && testCase.entry !== "apifn.redactJsonValue") {
     details.provenance = rows.every((one) => fields(one).every(([text, run]) => provenance(text, run, names)));
@@ -1838,14 +1928,104 @@ function fastestThree(testCase: RedactionCase, options: ApiFnOptions, work: Work
   return fastest(big) / fastest(small) < maxRatio;
 }
 
+/** Deterministic scrub-call ratio for masked-key collision naming (L3418). */
+function scrubCalls(work: Work): boolean {
+  const measure = (n: number): number => {
+    const { body, registry, expectedKeys } = work.at(n) as { body: unknown; registry: CredentialRegistry; expectedKeys: number };
+    let calls = 0;
+    const orig = registry.scrub.bind(registry);
+    registry.scrub = (text: string) => ((calls += 1), orig(text));
+    const out = redactJsonValue(body, { registry }) as Record<string, unknown>;
+    if (Object.keys(out).length !== expectedKeys) return Number.POSITIVE_INFINITY;
+    return calls;
+  };
+  const [small, big] = work.sizes;
+  return measure(big) / measure(small) < (work.maxRatio ?? 16);
+}
+
+/** Deterministic scrub-character scaling across walkJson and dropped-member pass (L3968). */
+function scrubChars(work: Work): boolean {
+  const proto = Object.getPrototypeOf(createCredentialRegistry()) as { scrub(text: string): string };
+  const measure = (n: number): number => {
+    const { body, registry, expectedKeys, absent } = work.at(n) as { body: string; registry: CredentialRegistry; expectedKeys: number; absent: string };
+    const original = proto.scrub;
+    let chars = 0;
+    proto.scrub = function (this: unknown, text: string) {
+      chars += text.length;
+      return original.call(this, text);
+    };
+    let out = "";
+    try {
+      out = redactBody(body, { contentType: "application/json", registry }) ?? "";
+    } finally {
+      proto.scrub = original;
+    }
+    const parsed = JSON.parse(out) as Record<string, Record<string, unknown>>;
+    if (!Object.values(parsed).every((obj) => Object.keys(obj).length === expectedKeys) || out.includes(absent)) return Number.POSITIVE_INFINITY;
+    return chars / (body.length + out.length);
+  };
+  const [small, big] = [measure(work.sizes[0]), measure(work.sizes[1])];
+  return big < small * 1.5 && big < 10;
+}
+
+/** Deterministic Proxy read count for isFormBody across sizes (L4306). */
+function formProxyReads(work: Work): boolean {
+  const measure = (text: string): { result: unknown; reads: number } => {
+    let reads = 0;
+    const value = new Proxy(new String(text), {
+      get: (target, key) => {
+        reads += 1;
+        const item = Reflect.get(target, key) as unknown;
+        return typeof item === "function" ? (item as (...args: unknown[]) => unknown).bind(text) : item;
+      },
+    }) as unknown as string;
+    return { result: isFormBody("a=1", value), reads };
+  };
+  return work.sizes.every((n) => {
+    const rows = work.at(n) as Array<{ contentType: string; expected: boolean | "both" | undefined }>;
+    return rows.every(({ contentType, expected }) => {
+      const { result, reads } = measure(contentType);
+      return result === expected && reads <= 6 * contentType.length + 64;
+    });
+  });
+}
+
+/** Deterministic Array method visit count for isFormBody across sizes (L4478). */
+function formArrayVisits(work: Work): boolean {
+  const methods = ["every", "some", "includes", "filter", "map", "forEach", "find", "indexOf"] as const;
+  return work.sizes.every((n) => {
+    const contentType = work.at(n) as string;
+    const originals = methods.map((name) => Array.prototype[name]);
+    let visited = 0;
+    methods.forEach((name, k) => {
+      (Array.prototype as unknown as Record<string, unknown>)[name] = function (this: unknown[], ...args: unknown[]) {
+        visited += this.length;
+        return (originals[k] as (...rest: unknown[]) => unknown).apply(this, args);
+      };
+    });
+    let result: unknown;
+    try {
+      result = isFormBody("a=1", contentType);
+    } finally {
+      methods.forEach((name, k) => void ((Array.prototype as unknown as Record<string, unknown>)[name] = originals[k]));
+    }
+    return result === "both" && visited <= 12 * n + 64;
+  });
+}
+
 /**
- * The source's work checks: timing (8x takes under 24x), URL-parse characters, View characters, or batch ratio.
+ * The source's work checks: timing (8x takes under 24x), URL-parse characters, View characters, batch ratio,
+ * scrub calls/chars, or Content-Type proxy/array visit counts.
  */
 function linear(testCase: RedactionCase, options: ApiFnOptions, work: Work): boolean {
   if (work.mode === "url-chars") return urlChars(testCase, options, work);
   if (work.mode === "view-chars") return viewChars(testCase, options, work);
   if (work.mode === "batch-ratio") return batchRatio(options, work);
   if (work.mode === "fastest-3") return fastestThree(testCase, options, work);
+  if (work.mode === "scrub-calls") return scrubCalls(work);
+  if (work.mode === "scrub-chars") return scrubChars(work);
+  if (work.mode === "form-proxy-reads") return formProxyReads(work);
+  if (work.mode === "form-array-visits") return formArrayVisits(work);
   const { sizes: [small, big], at, minBaseMs = 0.05, maxRatio = 24 } = work;
   const elapsed = (input: unknown): number => {
     const run = operation(testCase, input, options, work);
