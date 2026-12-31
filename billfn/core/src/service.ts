@@ -8284,6 +8284,7 @@ type DodoOwnershipEvidence =
  * Resolves ownership for a state from an authenticated provider read or a verified webhook. The account, when
  * supplied, is the caller's resolved account. A checkout reference is only a lookup hint. This performs no writes
  * and does not select entitlements or approve any price change on an existing binding.
+ * Callers omit `selection` for renewals of a bound purchase. It is an expected first-binding selection.
  */
 export async function resolveDodoOwnershipEvidence(
   deps: OwnershipEvidenceDeps,
@@ -8307,6 +8308,8 @@ export async function resolveDodoOwnershipEvidence(
     findSubscriptionByProviderRef(deps, provider, undefined, providerChargeId)
   ]);
   if (
+    (bySubscription && (bySubscription.provider !== provider || bySubscription.providerSubscriptionId !== providerSubscriptionId)) ||
+    (byCharge && (byCharge.provider !== provider || byCharge.providerChargeId !== providerChargeId)) ||
     isImportPending(bySubscription) || isImportPending(byCharge) ||
     (byCharge && providerSubscriptionId && byCharge.providerSubscriptionId !== providerSubscriptionId) ||
     (bySubscription && byCharge && bySubscription.id !== byCharge.id)
@@ -8336,16 +8339,38 @@ export async function resolveDodoOwnershipEvidence(
   const raw = state.raw ?? {};
   const nativeCheckoutId = readString(raw, 'checkout_session_id');
   const hint = input.checkoutReferenceId ?? readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id');
-  const checkoutSession = nativeCheckoutId
+  const recordedCheckout = nativeCheckoutId
     ? await findCheckoutSessionByProviderCheckoutId(deps, provider, nativeCheckoutId)
-    : (await findCheckoutSessionByProviderRef(deps, provider, providerSubscriptionId, providerChargeId)) ??
-      (hint ? await findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, hint) : null);
+    : await findCheckoutSessionByProviderRef(deps, provider, providerSubscriptionId, providerChargeId);
+  const checkoutSession = recordedCheckout ?? (!nativeCheckoutId && hint
+    ? await findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, hint)
+    : null);
   if (
-    !checkoutSession?.providerCheckoutId || checkoutSession.provider !== provider ||
+    !checkoutSession || checkoutSession.provider !== provider ||
     (billingAccountId !== undefined && billingAccountId !== checkoutSession.billingAccountId) ||
     (checkoutSession.providerSubscriptionId && checkoutSession.providerSubscriptionId !== providerSubscriptionId) ||
     (selection && (selection.planKey !== checkoutSession.planKey || selection.priceId !== checkoutSession.priceId))
   ) {
+    return null;
+  }
+  const exactCheckoutReference = nativeCheckoutId
+    ? checkoutSession.providerCheckoutId === nativeCheckoutId
+    : recordedCheckout
+      ? (providerSubscriptionId && checkoutSession.providerSubscriptionId === providerSubscriptionId) ||
+        (providerChargeId && checkoutSession.providerChargeId === providerChargeId)
+      : hint === checkoutSession.checkoutSessionId || hint === checkoutSession.providerCheckoutId;
+  if (!exactCheckoutReference) {
+    return null;
+  }
+  const { providerCheckoutId, providerSubscriptionId: storedSubscriptionId } = checkoutSession;
+  // The old Dodo payment-link flow could create a checkout with only a subscription ID. Only the
+  // create response writes requires_action; later billing states can also write the subscription ID.
+  const legacySubscriptionId = recordedCheckout && checkoutSession.status === 'requires_action' &&
+    storedSubscriptionId === providerSubscriptionId ? storedSubscriptionId : undefined;
+  const recordedReference = providerCheckoutId ? { providerCheckoutId }
+    : legacySubscriptionId ? { recordedProviderSubscriptionId: legacySubscriptionId }
+    : null;
+  if (!recordedReference) {
     return null;
   }
   const price = checkoutCatalogPrice(deps.catalog, provider, checkoutSession);
@@ -8354,7 +8379,7 @@ export async function resolveDodoOwnershipEvidence(
     return null;
   }
   const verified = await adapter.verifyCheckoutBinding({
-    providerCheckoutId: checkoutSession.providerCheckoutId,
+    ...recordedReference,
     providerProductId: checkoutSession.providerProductId || price.providerProductId,
     kind: price.kind,
     providerSubscriptionId,
@@ -8376,7 +8401,8 @@ async function hasVerifiedImport(deps: OwnershipEvidenceDeps, subscription: Bill
     ],
     namespace: deps.namespace
   });
-  return audits.some(({ payload }) =>
+  return audits.some(({ billingAccountId, type, payload }) =>
+    billingAccountId === subscription.billingAccountId && type === 'billfn.subscription.imported' &&
     payload.subscriptionId === subscription.id && payload.provider === subscription.provider &&
     payload.providerReference === subscription.providerSubscriptionId &&
     payload.planKey === subscription.planKey && payload.priceId === subscription.priceId

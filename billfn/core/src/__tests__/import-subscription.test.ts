@@ -8,6 +8,7 @@ import {
   createBillFnError
 } from '../index.js';
 import { resolveDodoOwnershipEvidence } from '../service.js';
+import { looseStore } from './loose-store.js';
 import type {
   BillFnBillingEvent,
   BillFnCatalog,
@@ -381,6 +382,27 @@ function unwrap<T>(response: { ok: true; data: T } | { ok: false }): T {
 }
 
 describe('billfn.services.subscriptions.import', () => {
+  it.each([
+    ['providerSubscriptionId', 'sub_legacy', 'sub_Legacy'],
+    ['providerChargeId', 'pay_legacy', 'pay_Legacy']
+  ] as const)('requires exact %s ownership even when the database ignores case', async (field, stored, incoming) => {
+    const env = setup();
+    const billingAccountId = await env.account('alice');
+    const { subscription } = unwrap(await env.import({ billingAccountId }));
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.id }],
+      data: { providerChargeId: 'pay_legacy' }
+    });
+    const deps = { db: looseStore(env.db, [field]), namespace: 'billfn', catalog, providers: {} };
+    const state = { subscriptionStatus: 'active', checkoutStatus: 'succeeded' } as const;
+    const input = { provider: 'dodo' as const, billingAccountId };
+
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, state: { ...state, [field]: stored } })).resolves.toMatchObject({
+      kind: field === 'providerSubscriptionId' ? 'verified_import' : 'existing_owner', subscription: { id: subscription.id }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, state: { ...state, [field]: incoming } })).resolves.toBeNull();
+  });
+
   it('uses an accepted audited import as ownership evidence for the exact reference and account', async () => {
     const env = setup();
     const billingAccountId = await env.account('alice');

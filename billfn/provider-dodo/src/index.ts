@@ -524,39 +524,45 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       const state = mapDodoSubscriptionState(response);
       return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
     },
-    async verifyCheckoutBinding({ providerCheckoutId, providerProductId, kind, providerSubscriptionId, providerChargeId }) {
+    async verifyCheckoutBinding({
+      providerCheckoutId, recordedProviderSubscriptionId, providerProductId, kind, providerSubscriptionId, providerChargeId
+    }) {
       const recurring = kind === 'subscription';
-      if (!providerCheckoutId || !providerProductId || (recurring ? !providerSubscriptionId : providerSubscriptionId || !providerChargeId)) {
+      if (!providerProductId || (recurring ? !providerSubscriptionId : providerSubscriptionId || !providerChargeId)) {
+        return false;
+      }
+      if (!providerCheckoutId && (!providerSubscriptionId || recordedProviderSubscriptionId !== providerSubscriptionId)) {
         return false;
       }
 
       try {
         // Before checkout sessions, BillFn recorded the payment it created as the checkout id.
-        const legacy = providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX);
-        const paymentId = legacy ? providerCheckoutId : await getCheckoutPaymentId(providerCheckoutId);
-        if (!paymentId || (providerChargeId && providerChargeId !== paymentId)) {
+        const sessionId = providerCheckoutId && !providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX) ? providerCheckoutId : undefined;
+        const paymentId = sessionId ? await getCheckoutPaymentId(sessionId) : providerCheckoutId || providerChargeId;
+        if ((providerCheckoutId && !paymentId) || (providerChargeId && providerChargeId !== paymentId)) {
           return false;
         }
-        const payment = await getPayment(paymentId);
-        if (
-          payment.status !== 'succeeded' ||
-          (!legacy && payment.checkout_session_id != null && payment.checkout_session_id !== providerCheckoutId)
-        ) {
-          return false;
+        if (paymentId) {
+          const payment = await getPayment(paymentId);
+          if (payment.status !== 'succeeded' || (sessionId && payment.checkout_session_id !== sessionId)) {
+            return false;
+          }
+          if (!providerSubscriptionId) {
+            return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId);
+          }
+          // The payment must unambiguously name this subscription. Its cart describes one-time items.
+          const ids = payment.subscription_ids;
+          if (
+            payment.is_multi_subscription === true ||
+            (payment.subscription_id != null && payment.subscription_id !== providerSubscriptionId) ||
+            (ids != null && (!Array.isArray(ids) || ids.length > 1 || (ids.length === 1 && ids[0] !== providerSubscriptionId))) ||
+            readDodoPaymentSubscriptionId(payment) !== providerSubscriptionId
+          ) {
+            return false;
+          }
         }
-        if (!providerSubscriptionId) {
-          return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId);
-        }
-        // The checkout's own payment must unambiguously name this subscription. Its cart describes one-time items.
-        const ids = payment.subscription_ids;
-        if (
-          payment.is_multi_subscription === true ||
-          (payment.subscription_id != null && payment.subscription_id !== providerSubscriptionId) ||
-          (ids != null && (!Array.isArray(ids) || ids.length > 1 || (ids.length === 1 && ids[0] !== providerSubscriptionId))) ||
-          readDodoPaymentSubscriptionId(payment) !== providerSubscriptionId
-        ) {
-          return false;
-        }
+        // A subscription-only checkout already names the purchase, even when there is no payment to read.
+        if (!providerSubscriptionId) return false;
         const subscription = asPlainRecord(await get('subscriptions', providerSubscriptionId));
         return subscription?.subscription_id === providerSubscriptionId && dodoProductMatches(subscription, true, providerProductId);
       } catch (error) {

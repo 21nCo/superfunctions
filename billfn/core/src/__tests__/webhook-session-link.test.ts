@@ -15,6 +15,7 @@ import type {
   BillFnUnlinkedWebhookEvent,
   BillFnVerifiedBillingState
 } from '../types.js';
+import { looseStore } from './loose-store.js';
 import { setupRefundTest } from './refund-fixture.js';
 
 // A webhook that names a BillFn checkout session only through metadata the payer can set links to that session's
@@ -651,6 +652,52 @@ describe('checkout product record', () => {
     });
     expect(await env.rows('subscriptions')).toEqual([]);
     expect(await env.session()).toEqual(session);
+  });
+
+  it('requires an exact native checkout ID even when the database ignores case', async () => {
+    const env = await openProductCheckout(catalog);
+    const session = (await env.session())!;
+    const nativeCheckoutId = session.providerCheckoutId!;
+    const mismatchedCheckoutId = nativeCheckoutId.toUpperCase();
+    const verifyCheckoutBinding = vi.fn(async () => true);
+    const deps = { db: looseStore(env.db, ['providerCheckoutId']), namespace: 'billfn', catalog, providers: {
+      dodo: { ...env.billfnConfig.providers.dodo!, verifyCheckoutBinding }
+    } };
+    const { billingState } = paidEvent(session.checkoutSessionId, SOLD);
+    const input = { provider: 'dodo' as const, state: {
+      ...billingState, raw: { ...billingState.raw, checkout_session_id: mismatchedCheckoutId }
+    } };
+
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+    expect(verifyCheckoutBinding).not.toHaveBeenCalled();
+  });
+
+  it('verifies a legacy checkout using its exact recorded subscription and sold product', async () => {
+    const env = await openThenMovePrice();
+    await env.patchSession({ providerCheckoutId: null, providerSubscriptionId: 'sub_paid' });
+    const session = (await env.session())!;
+    const verifyCheckoutBinding = vi.fn(async () => true);
+    const deps = { db: env.db, namespace: 'billfn', catalog: env.billfnConfig.catalog, providers: {
+      dodo: { ...env.billfnConfig.providers.dodo!, verifyCheckoutBinding }
+    } };
+    const { billingState } = paidEvent(session.checkoutSessionId, SOLD);
+    const input = { provider: 'dodo' as const, state: { ...billingState, providerChargeId: undefined } };
+
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, billingAccountId: 'ba_user_another' })).resolves.toBeNull();
+    await expect(resolveDodoOwnershipEvidence(deps, {
+      ...input, checkoutReferenceId: session.checkoutSessionId, state: { ...input.state, providerSubscriptionId: 'sub_other' }
+    })).resolves.toBeNull();
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toMatchObject({
+      kind: 'checkout', billingAccount: { id: session.billingAccountId }, checkoutSession: { checkoutSessionId: session.checkoutSessionId }
+    });
+    expect(verifyCheckoutBinding).toHaveBeenCalledExactlyOnceWith({
+      recordedProviderSubscriptionId: 'sub_paid', providerProductId: SOLD, kind: 'subscription',
+      providerSubscriptionId: 'sub_paid', providerChargeId: undefined
+    });
+
+    await env.patchSession({ status: 'succeeded' });
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+    expect(verifyCheckoutBinding).toHaveBeenCalledTimes(1);
   });
 
   it('requires provider proof for a metadata reference and keeps existing-owner renewals separate', async () => {

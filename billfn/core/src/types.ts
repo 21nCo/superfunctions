@@ -737,14 +737,16 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
-/** A verified purchase to match against a checkout identifier and product recorded by BillFn. */
-export interface BillFnVerifyCheckoutBindingInput {
-  providerCheckoutId: string;
+/** A verified purchase to match against the reference and product BillFn recorded at checkout creation. */
+export type BillFnVerifyCheckoutBindingInput = {
   providerProductId: string;
   kind: BillingPriceKind;
   providerSubscriptionId?: string;
   providerChargeId?: string;
-}
+} & (
+  | { providerCheckoutId: string; recordedProviderSubscriptionId?: never }
+  | { providerCheckoutId?: never; recordedProviderSubscriptionId: string }
+);
 
 /**
  * The signed notice that triggered a read, when it takes access away (a refund or revocation) and names a charge. A

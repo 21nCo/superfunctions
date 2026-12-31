@@ -1407,6 +1407,42 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     ]);
   });
 
+  it('requires a modern checkout payment to name its checkout session', async () => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getOneTimePayment.response, checkout_session_id: null }
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: lifetimePrice.providerProductId,
+      kind: 'one_time',
+      providerChargeId: PAYMENT_ID
+    })).resolves.toBe(false);
+  });
+
+  it.each([
+    { name: 'the recorded subscription', subscriptionPatch: {}, matches: true },
+    { name: 'a different subscription', subscriptionPatch: { subscription_id: 'sub_other' }, matches: false },
+    { name: 'a different product', subscriptionPatch: { product_id: 'pdt_other' }, matches: false },
+    { name: 'an unrelated charge', subscriptionPatch: {}, chargeId: PAYMENT_ID, matches: false }
+  ])('authenticates $name for a subscription-only checkout', async ({ subscriptionPatch, chargeId, matches }) => {
+    const event = await parse(recorded.webhooks.subscriptionPastDue);
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getOneTimePayment.response,
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: { ...recorded.getSubscription.response, ...subscriptionPatch }
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      recordedProviderSubscriptionId: SUBSCRIPTION_ID,
+      providerProductId: monthPrice.providerProductId,
+      kind: 'subscription',
+      providerSubscriptionId: event.billingState?.providerSubscriptionId,
+      providerChargeId: chargeId
+    })).resolves.toBe(matches);
+    expect(paths(api.calls)).toEqual([chargeId ? `GET /payments/${chargeId}` : `GET /subscriptions/${SUBSCRIPTION_ID}`]);
+  });
+
   it.each([SESSION_ID, PAYMENT_ID])('checks a one-time purchase against the checkout’s product and charge (%s)', async (checkoutId) => {
     const api = dodoApi({
       [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
