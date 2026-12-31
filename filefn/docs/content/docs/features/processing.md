@@ -164,7 +164,7 @@ The operation changes no file, version or original object, and is safe to stop a
 | `GET /proxy/files/:fileId/artifacts/:artifactId/download` | Proxy-mode download. |
 | `POST /:fileId/process` | Manually trigger processors (re-process / lazy mode). |
 
-With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor that supports the version's type again, and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](../recipes/cloudflare-workers#queued-processing).
+With a queue configured, `POST /:fileId/process` enqueues a job with the same idempotency key as the upload's job: the file version and its processor names. If every processor already finished for that key and the job's completion was recorded, the consumer acknowledges the job as a duplicate and emits no `processing.completed` or `processing.failed` after its `processing.started`. If recording the completion failed (FileFn only logs a warning), the re-triggered job emits `processing.completed` again and then records it. To re-run processors that already finished for a version, send `{ "force": true }`: it needs write access to the file, runs every processor that supports the version's type again, and replaces client-supplied artifacts of the kinds they emit. For the Cloudflare Queues consumer, see [Cloudflare Workers › Queued processing](https://filefn.com/docs/recipes/cloudflare-workers#queued-processing).
 
 A trigger that a service wrapped around FileFn's passes on during the process route runs for the file FileFn handed out while the service's getters authorized that request (`files.getFile`, `files.canReadFile`, `files.canWriteFile` or the processing getters). A wrapper that rebuilds the trigger and sends it later on its own is not bound to the request: use `deferProcessing(service, input, ctx)` with FileFn's own processing service, called before the wrapper's own `triggerProcessing` returns. It returns a function that starts exactly that run once. The function starts nothing when its file has been replaced, and rejects with `FILEFN_PROCESSING_NOT_AUTHORIZED`. The function works only inside the same process and cannot be serialized or stored; for work that leaves the process, configure FileFn's own queue (`flowFn`).
 
@@ -193,6 +193,6 @@ A failure in one processor doesn't block others. Each processor's success/error 
 
 ## See also
 
-- [Recipes › Custom processor](../recipes/custom-processor) — an end-to-end walkthrough.
-- [Recipes › Virus scanning](../recipes/virus-scanning) — pair processing with ClamAV.
-- [Render intents](../core-concepts/render-intents) — how artifacts feed render-intent resolution.
+- [Recipes › Custom processor](https://filefn.com/docs/recipes/custom-processor) — an end-to-end walkthrough.
+- [Recipes › Virus scanning](https://filefn.com/docs/recipes/virus-scanning) — pair processing with ClamAV.
+- [Render intents](https://filefn.com/docs/core-concepts/render-intents) — how artifacts feed render-intent resolution.

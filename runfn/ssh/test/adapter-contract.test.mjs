@@ -5,12 +5,14 @@ import { runAdapterSuite } from "@runfn/core/testing";
 import { ssh } from "../dist/folder.mjs";
 
 const {
-  RUNFN_PROOF_SSH_HOST: host, RUNFN_PROOF_SSH_USER: user,
+  RUNFN_PROOF_SSH_HOST: host, RUNFN_PROOF_SSH_PORT: port, RUNFN_PROOF_SSH_USER: user,
   RUNFN_PROOF_KNOWN_HOST: hostKey, RUNFN_PROOF_SSH_IDENTITY: identity,
 } = process.env;
 
 test("SSH passes the core adapter suite", { skip: !host || !user || !hostKey || !identity, timeout: 120_000 }, async () => {
-  const adapter = await ssh({ host, user, hostKey, identity: { file: identity }, mode: "folder", isolation: "none" });
+  const adapter = await ssh({
+    host, port: port ? Number(port) : 22, user, hostKey, identity: { file: identity }, mode: "folder", isolation: "none",
+  });
   const output = {
     stdout: "test-split\n" + "x".repeat(1_048_576) + "-discarded\nfinal",
     stderr: "test stderr\n",

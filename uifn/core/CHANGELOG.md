@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.53
+
+- Align Core with the UIfn front door and Registry for the Solid packaging fix.
+
 ## 0.0.52
 
 - Align the Core version with the Registry and the UIfn front door.

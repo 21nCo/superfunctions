@@ -1,6 +1,6 @@
 {
   "name": "@superfunctions/storage-local",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local filesystem storage adapter for @superfunctions/storage",
   "type": "module",
   "main": "./dist/index.js",

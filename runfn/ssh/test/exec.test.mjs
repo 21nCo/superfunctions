@@ -10,6 +10,60 @@ import { runfn } from "@runfn/core";
 import { packFolder } from "@runfn/core/archive";
 import { ssh } from "../dist/folder.mjs";
 
+test("diagnoses SSH setup failures without exposing the remote reply", {
+  skip: process.platform === "win32" && "The made-up SSH executable is a script",
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "runfn-prerequisite-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sshPath = join(directory, "ssh");
+  const target = {
+    mode: "folder", isolation: "none", host: "localhost", port: 4337, user: "test-user",
+    hostKey: "test-known-hosts", identity: { file: "/test-identity" }, sshPath,
+  };
+  const probeFailures = [
+    ["HOST_CGROUP_V2", "The SSH host requires cgroup v2."],
+    ["HOST_LINGER", "The SSH login requires lingering to be enabled."],
+    ["HOST_USER_MANAGER", "The SSH host's systemd user manager is not running or is unavailable."],
+    ["HOST_FLOCK", "The SSH host requires flock on the SSH login's PATH."],
+    ["test-unknown-remote-text", "The RunFn operation is not supported."],
+  ].map(([diagnostic, message]) => ({ diagnostic, message, code: "UNSUPPORTED" }));
+  const nodeMessage = "The SSH host requires Node.js 20.19 or later on the SSH login's PATH.";
+  const uploadFailures = [
+    { exit: 33, code: "UNSUPPORTED", message: nodeMessage },
+    { exit: 127, code: "UNSUPPORTED", message: nodeMessage },
+    { exit: 34, code: "UNSUPPORTED", message: "The SSH host requires a dedicated non-root Linux login with systemd-safe paths." },
+    { exit: 1, code: "PROVIDER_UNAVAILABLE", message: "The SSH host could not prepare the RunFn helper." },
+    { exit: 255, stderr: "ssh: connect to host localhost port 4337: Connection refused\n",
+      code: "PROVIDER_UNAVAILABLE", message: "SSH at localhost:4337 refused the connection." },
+    { exit: 255, stderr: "ssh: connect to host localhost port 4337: Connection timed out\n",
+      code: "PROVIDER_UNAVAILABLE", message: "SSH at localhost:4337 did not answer in time." },
+  ];
+  for (const { code, message, diagnostic, exit, stderr = "" } of [...probeFailures, ...uploadFailures]) {
+    await writeFile(sshPath, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const command = args.at(-1);
+if (args[0] === "-V") process.stderr.write("OpenSSH_9.0");
+else if (!args.includes("-O")) {
+  fs.readFileSync(0);
+  if (command.startsWith("'node' '-e' ")) {
+    if (${JSON.stringify(exit)} !== undefined) {
+      process.stderr.write(${JSON.stringify(stderr)} + "test raw remote output");
+      process.exit(${JSON.stringify(exit)});
+    }
+    process.stdout.write("/test-home/.runfn-tools/" + command.match(/'([a-f0-9]{64})'$/)[1] + ".mjs");
+  } else {
+    process.stdout.write(JSON.stringify({
+      ok: false, code: "UNSUPPORTED", mayHaveRun: false, providerCode: ${JSON.stringify(diagnostic)},
+      message: "test raw remote output",
+    }));
+  }
+}
+`, { mode: 0o700 });
+    await assert.rejects(ssh(target), { code, message });
+  }
+});
+
 test("SSH reports a lost start as unknown and cancels only a confirmed command", { timeout: 10_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "runfn-command-test-"));
   const trace = join(directory, "command.json");

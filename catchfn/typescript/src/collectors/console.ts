@@ -17,33 +17,7 @@ function subscribe(listener: Listener): () => void {
     const current = listeners;
     const originals = new Map<ConsoleLevel, ConsoleFunction>();
     const wrappers = new Map<ConsoleLevel, ConsoleFunction>();
-    let capturing = false;
-    for (const level of CONSOLE_LEVELS) {
-      const original = console[level] as ConsoleFunction;
-      if (typeof original !== "function") continue;
-      const wrapper: ConsoleFunction = function (this: unknown, ...args: unknown[]) {
-        const result = original.apply(this ?? console, args);
-        if (!capturing && current.size > 0) {
-          capturing = true;
-          try {
-            for (const receive of current) {
-              try {
-                receive(level, args.length);
-              } catch {
-                /* Capture must never break the application's logging. */
-              }
-            }
-          } finally {
-            capturing = false;
-          }
-        }
-        return result;
-      };
-      originals.set(level, original);
-      wrappers.set(level, wrapper);
-      console[level] = wrapper;
-    }
-    restore = () => {
+    const cleanup = () => {
       // Put back only the functions we replaced and still own. If another
       // library wrapped ours after start(), ours stays in its chain, inert
       // because `current` is now empty.
@@ -51,6 +25,38 @@ function subscribe(listener: Listener): () => void {
         if (console[level] === wrappers.get(level)) console[level] = original;
       }
     };
+    try {
+      let capturing = false;
+      for (const level of CONSOLE_LEVELS) {
+        const original = console[level] as ConsoleFunction;
+        if (typeof original !== "function") continue;
+        const wrapper: ConsoleFunction = function (this: unknown, ...args: unknown[]) {
+          const result = original.apply(this ?? console, args);
+          if (!capturing && current.size > 0) {
+            capturing = true;
+            try {
+              for (const receive of current) {
+                try {
+                  receive(level, args.length);
+                } catch {
+                  /* Capture must never break the application's logging. */
+                }
+              }
+            } finally {
+              capturing = false;
+            }
+          }
+          return result;
+        };
+        originals.set(level, original);
+        wrappers.set(level, wrapper);
+        console[level] = wrapper;
+      }
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    restore = cleanup;
   }
   const current = listeners;
   current.add(listener);
