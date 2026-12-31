@@ -245,17 +245,15 @@ accepts only the bare template's exact shape (`TEMPLATE` in
 
 The shim imports only Node.js built-ins and runs the CLI's bin named after the
 bare package at exactly the bare package's version, as a child process that keeps
-the terminal and passes its exit code back: a copy at that version that Node.js
-finds from the bare package runs with Node.js; otherwise
-`npm exec --yes --package=<cli>@<version> -- <bin>` fetches and runs it, as npx
-would.
+the terminal and passes its exit code back. It runs the CLI at the pinned
+version if Node.js can find it from the bare package. Otherwise npm installs the
+pinned package into a temporary directory, using its cache when possible. The
+shim checks the installed version and starts the bin directly with the original
+arguments. Ctrl+C from the terminal reaches the CLI once.
 
-The shim sets `BARE_EXPECTED_CLI=<cli>@<version>` for the CLI it starts. Like
-`npx <cli>@<version>`, `npm exec` may reuse a copy of the CLI nested under another
-dependency without putting its bin on the PATH, and then run a different version
-the project links under the same bin name. So a CLI behind a bare package checks
-the variable at startup and refuses to run as another version, and its
-`package.json` declares that it does with
+The shim sets `BARE_EXPECTED_CLI=<cli>@<version>` for the CLI it starts. The CLI
+checks the variable at startup and refuses to run as another version. Its
+`package.json` declares the check with
 `"frontDoorCli": { "checksExpectedVersion": true }`:
 
 ```js
@@ -269,15 +267,8 @@ if (expected?.startsWith(`${pkg.name}@`)) {
 }
 ```
 
-The shim also refuses to start again under its own expectation, in case npm
-resolves the bin name back to the bare package. A copy of the CLI released before
-it had this check (for example `@superfunctions/cli` 0.2.2 or earlier) ignores
-the variable: in the setup above it runs, exactly as it would under
-`npx <cli>@<version>`. The gate requires the released CLI, at source and on npm,
-to declare the check, so every CLI version a bare package pins has it. Signals
-follow the same split: with an installed CLI, a Ctrl+C from the terminal reaches
-it once (the shim does not pass it on again); through `npm exec`, npm also
-relays it to the CLI, exactly as under `npx`.
+The shim refuses to start again under its own expectation. The release gate
+requires the pinned CLI to declare the startup check in source and on npm.
 
 Before installing anything, the build job runs
 `scripts/assert-bare-release.mjs <tag>`, which refuses a bare release unless the
@@ -331,7 +322,7 @@ renders (`<pre>` and the like), and on an HTML comment left open. Each region
 marker appears once in its README, at column 0 and outside code blocks, and a
 README that breaks a rule is reported, not written. The Packages section
 must name the scoped core and CLI. Edit the template or the source READMEs, then run
-`npm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
+`pnpm run readmes:bare`; CI runs `node --test scripts/bare-readme.test.mjs`, which
 fails on an out-of-date README or one that breaks these rules. A README change
 reaches npm only with a release of the bare package together with whichever of its
 core and CLI it has: with the feature it documents, or as a patch for a README-only

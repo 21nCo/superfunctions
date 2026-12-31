@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A one-time price can give access for a fixed term: set
+  `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
+  start and end with the purchase and ends the access without a provider event.
+  The catalog rejects terms longer than 100 years (1,200 months) at startup.
+  The term starts at the provider's payment time, or when BillFn first sees the
+  payment confirmed if the provider gives none. Dodo gives it only in its
+  `payment.succeeded` event.
+  Terms of the same plan follow each other in the order they were paid, and a
+  full refund or lost dispute moves the next one forward to that moment. When a
+  payment is refunded in parts, that moment is when BillFn first sees the whole
+  charge returned. While a term gives access, a lifetime purchase of the same
+  plan goes before it, and the latest one-time purchase goes before the order of
+  `catalog.plans`. A price without `accessTerm` works as before. Run the
+  `lifecycle-events` job to record `entitlement.changed` when a term ends; an
+  entitlement read also ends it. An adapter whose checkout can complete with no
+  amount due reports `accessTermConfirmed: true`.
 - The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`, and the
   optional `@superfunctions/queue` peer also accepts `^0.3.0`. Every range
   accepted before still works.
@@ -38,9 +54,14 @@
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
 - Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
-  their indexes, and the `checkoutSessions.providerProductId` column, and update
-  your ORM mappings, even if you use only the legacy quota provider. Existing
-  rows need no backfill.
+  their indexes, and the nullable `billingAccounts.checkoutReservation`,
+  `checkoutSessions.expiresAt` and `checkoutSessions.providerProductId` columns.
+  Update your ORM mappings, even if you use only the legacy quota provider.
+  Existing rows need no backfill.
+- `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
+  part, and a config with any other provider is refused at start-up. While the reservation holds,
+  a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
+  link once available.
 - A checkout session records the product it sold. A webhook naming it through metadata must confirm
   that product, and any plan the notice resolves in the current catalog must agree with the checkout.
   Older sessions compare against the current product. Adapters include the provider's product in

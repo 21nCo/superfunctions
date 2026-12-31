@@ -207,6 +207,8 @@
   { "slug": "memoryfn", "path": "memoryfn/bare", "name": "memoryfn", "kind": "bare", "core": "memoryfn-core" },
   { "slug": "plugfn-providers", "path": "plugfn/providers", "name": "@plugfn/providers" },
   { "slug": "searchfn-admin", "path": "searchfn/admin", "name": "@searchfn/admin" },
+  { "slug": "secfn", "path": "secfn/bare", "name": "secfn", "kind": "bare", "core": "secfn-core", "cli": "secfn-cli" },
+  { "slug": "secfn-cli", "path": "secfn/cli", "name": "@secfn/cli" },
   { "slug": "secfn-core", "path": "secfn/core", "name": "@secfn/core" },
   { "slug": "secfn-keychain", "path": "secfn/keychain", "name": "@secfn/keychain" },
   { "slug": "secfn-keys", "path": "secfn/keys", "name": "@secfn/keys" },

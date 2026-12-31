@@ -9,7 +9,7 @@ package-local build can install it from npm.
 
 `@secfn/server` hosts the control plane and runtime API for secrets, service tokens, RBAC, rate limiting, scanning, and durable security audit events. It uses `@superfunctions/db` for persistence and `@superfunctions/http` for routing.
 
-Release gates (`npm run typecheck`, `npm run build`, and `npm test`) resolve
+Release gates (`pnpm run typecheck`, `pnpm run build`, and `pnpm test`) resolve
 installed package exports, without sibling source aliases or root lockfile
 assertions. Set `SECFN_TEST_DATABASE_URL` to a disposable PostgreSQL 15+ database
 to exercise the actual migration, isolation, concurrent mutation, and rollback
@@ -19,10 +19,11 @@ of database integration readiness.
 ## Example on PostgreSQL
 
 Start with an empty PostgreSQL 15+ database and export its connection URL as
-`DATABASE_URL`. Use Node.js 22.18+ for the TypeScript example and have `psql`
+`DATABASE_URL`. Use Node.js 22.18+ for the TypeScript example and have `psql` and `openssl`
 available. The schema generation below was tested with Superfunctions CLI
 0.2.4, TypeScript 5.9.3, and Drizzle Kit 0.31.11. This walkthrough and the key
 policy examples below target SecFn 0.0.6.
+With the pinned Drizzle ORM version, use `skipLibCheck: true` when type-checking with `strict: true`.
 
 ```sh
 npm init -y
@@ -59,14 +60,13 @@ export default defineConfig({
 });
 ```
 
-Save the program as `server.mts`. It calls the router in process and uses a
-temporary master key and session for this run. In an application, load a
-persistent master key from protected configuration and verify the session
-before returning the actor, tenant, and grants.
+Save the program as `server.mts`. It calls the router in process with a demo
+session. In an application, verify the session before returning the actor,
+tenant, and grants.
 
 ```ts
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
@@ -79,8 +79,17 @@ interface Context extends SecFnRequestContext {
   allowedActions: SecFnAdminAction[];
 }
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const db = drizzleAdapter({ db: drizzle(pool, { schema }), dialect: "postgres" });
+const [command, secretId] = process.argv.slice(2);
+assert(command === "seed" || (command === "read" && secretId),
+  "Use node server.mts seed or node server.mts read <secret-id>");
+const connectionString = process.env.DATABASE_URL;
+const masterKey = process.env.SECFN_MASTER_KEY;
+assert(connectionString, "Set DATABASE_URL to your SecFn PostgreSQL database");
+assert(masterKey, "Set SECFN_MASTER_KEY to the same master key on every run");
+
+const pool = new Pool({ connectionString, connectionTimeoutMillis: 5_000 });
+const database = drizzle(pool, { schema });
+const db = drizzleAdapter({ db: database, dialect: "postgres" });
 const demoSession = randomUUID();
 const allowedActions: SecFnAdminAction[] = [
   "namespaces:create",
@@ -91,10 +100,21 @@ const allowedActions: SecFnAdminAction[] = [
 ];
 
 try {
+  try {
+    for (const table of [
+      schema.secfn_namespaces, schema.secfn_environments, schema.secfn_secrets,
+      schema.secfn_secret_versions, schema.secfn_audit_events,
+    ]) {
+      await database.select().from(table).limit(0);
+    }
+  } catch {
+    throw new Error("Cannot read the SecFn tables. Check the host, port, database name and credentials in DATABASE_URL, then verify that the migrations ran on that database.");
+  }
+
   const app = createSecFnServer<Context>({
     db,
     basePath: "/secfn",
-    encryption: { masterKey: randomBytes(32).toString("base64"), keyId: "example" },
+    encryption: { masterKey, keyId: "example" },
     context: async (request) => {
       if (request.headers.get("cookie") === `session=${demoSession}`) {
         return { actorId: "example-operator", tenantId: "example-tenant", allowedActions };
@@ -121,33 +141,62 @@ try {
     return result.data;
   }
 
-  await call("/namespaces", 201, { slug: "web" }); // namespaces:create
-  await call("/environments", 201, { namespace: "web", name: "production" }); // environments:create
-
   const value = "test-vault-value";
-  const { id } = await call<{ id: string }>("/secrets?namespace=web&environment=production", 201, {
-    key: "EXAMPLE_SECRET", value,
-  }); // secrets:create
-  const revealed = await call<{ value: string }>(`/secrets/${id}/reveal`, 200, { confirm: true }); // secrets:reveal
-  assert.equal(revealed.value, value);
-
-  const events = await call<unknown[]>("/audit-events", 200); // audit-events:list
-  assert(events.length > 0);
-  console.log(`Created and read back a secret. Audit events: ${events.length}.`);
+  if (command === "seed") {
+    await call("/namespaces", 201, { slug: "web" });
+    await call("/environments", 201, { namespace: "web", name: "production" });
+    const { id } = await call<{ id: string }>("/secrets?namespace=web&environment=production", 201, {
+      key: "EXAMPLE_SECRET", value,
+    });
+    console.log(id);
+  } else {
+    assert(secretId);
+    const events = await call<unknown[]>("/audit-events", 200);
+    assert(events.length > 0);
+    const revealed = await call<{ value: string }>(`/secrets/${encodeURIComponent(secretId)}/reveal`, 200, {
+      confirm: true,
+    });
+    assert(revealed.value === value, "The revealed value does not match the demo secret");
+    console.log(`Read the saved secret. Existing audit events: ${events.length}.`);
+  }
 } finally {
   await pool.end();
 }
 ```
 
-Generate the Drizzle schema, create the tables with Drizzle Kit, and apply the
-shipped SQL for the secret-set constraint before running the program.
+### First run only
+
+Check that `psql` connects to the intended database and user before applying
+migrations. If it fails, check that PostgreSQL is listening and that the host,
+port, database name, and credentials in `DATABASE_URL` are correct.
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'SELECT current_database(), current_user;'
+```
+
+Generate the schema, create the tables, and apply the shipped SQL for the
+secret-set constraint. Create the master key once, keep the file private and
+out of version control, and save the secret ID that `seed` prints.
 
 ```sh
 npx superfunctions generate-schema
 npx drizzle-kit generate
 npx drizzle-kit migrate
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f node_modules/@secfn/server/migrations/0004_secret_set_environment.sql
-node server.mts
+(umask 077; set -C; openssl rand -base64 32 > .secfn-example-key)
+export SECFN_MASTER_KEY="$(cat .secfn-example-key)"
+node server.mts seed
+```
+
+### Later runs
+
+Use the same `DATABASE_URL` and master key. Replace `YOUR_SECRET_ID` with the ID
+printed by `seed`. The example reads the existing audit list and reveals the
+saved secret. Each reveal adds an audit event.
+
+```sh
+export SECFN_MASTER_KEY="$(cat .secfn-example-key)"
+node server.mts read YOUR_SECRET_ID
 ```
 
 The host supplies a durable database and verifies sessions in the `context` callback to return server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself. A rate-limit or admin denial gets a namespace ID only when `context` is a fixed object that names the tenant, with the namespace from that object or from `namespaceProvider`; in that setup the provider must not return a namespace the caller selected. With a `context` function, as in this example, the router cannot tell a verified scope from a selected one, also when an `actorId` is set, so these denials are still recorded, without the ID.
@@ -231,6 +280,16 @@ HAVING count(*) > 1;
 ```
 
 Choose one name per set before rerunning the migration. A deterministic candidate is each conflicting set's unique `id`: verify that no other set in that identity scope already uses the candidate as its name, then rename only the selected conflicting rows by ID in a transaction. Keep the original IDs and member references. If a candidate collides with an existing name, choose a distinct explicit name instead. The migration verifies uniqueness again; abort and review any remaining conflicts rather than dropping data. Migration connections must roll back a failed `BEGIN…COMMIT` script before issuing cleanup or retry statements.
+
+### Upgrading SecFn Server and Queue
+
+Upgrading SecFn Server from 0.0.5 to 0.0.6 and Queue from 0.3.0 to 0.3.1
+requires no new schema migration on a database already migrated to SecFn
+schema 4 (including `0004_secret_set_environment.sql`) and the Queue 0.3
+table with `delivery_id`. After upgrading all SecFn servers, PostgreSQL hosts
+can optionally run `migrations/0005_audit_event_environment.sql` to let
+environment-scoped audit lists include older events for secret sets that
+still exist.
 
 ### Upgrading hosts that use `@secfn/admin`
 
@@ -382,7 +441,7 @@ The first refusal ends the evaluation. The table covers the evaluator's supporte
 
 ### Reporting decisions to LogFn
 
-Set `events` to get one event for each decision, allowed or denied. It has the shape of LogFn's [key-decision event](../../logfn/typescript/README.md#key-decision-events), so `@secfn/server` needs no dependency on LogFn. Install `@logfn/core@0.2.0` and save this as `orders-logging.mts` next to the handler above. The example logs to the local console and assigns an ID on arrival at the handler.
+Set `events` to get one event for each decision, allowed or denied. It has the shape of LogFn's [key-decision event](https://github.com/21nCo/superfunctions/blob/dev/logfn/typescript/README.md#key-decision-events), so `@secfn/server` needs no dependency on LogFn. Install `@logfn/core@0.2.0` and save this as `orders-logging.mts` next to the handler above. The example logs to the local console and assigns an ID on arrival at the handler.
 
 ```ts
 import { randomUUID } from "node:crypto";

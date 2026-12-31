@@ -8358,13 +8358,23 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
 
+  secfn/bare:
+    dependencies:
+      '@secfn/core':
+        specifier: 0.0.6
+        version: link:../core
+    devDependencies:
+      '@secfn/cli':
+        specifier: 0.0.6
+        version: link:../cli
+
   secfn/cli:
     dependencies:
       '@secfn/core':
         specifier: 0.0.6
         version: link:../core
       '@secfn/runtime':
-        specifier: 0.0.2
+        specifier: 0.0.3
         version: link:../runtime
     devDependencies:
       '@types/node':
@@ -8515,11 +8525,41 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.5)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
 
+  secfn/redaction-corpus:
+    devDependencies:
+      '@apifn/collections':
+        specifier: '*'
+        version: link:../../apifn/collections
+      '@apifn/core':
+        specifier: '*'
+        version: link:../../apifn/core
+      '@probefn/contracts':
+        specifier: '*'
+        version: link:../../probefn/packages/contracts
+      '@probefn/core':
+        specifier: '*'
+        version: link:../../probefn/packages/core
+      '@probefn/storage':
+        specifier: '*'
+        version: link:../../probefn/packages/storage
+      '@probefn/visual-baselines':
+        specifier: '*'
+        version: link:../../probefn/packages/visual-baselines
+      '@superfunctions/reviewfn-core':
+        specifier: '*'
+        version: link:../../reviewfn/core
+      '@superfunctions/reviewfn-harness-cli':
+        specifier: '*'
+        version: link:../../reviewfn/harness-cli
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
   secfn/runtime:
     dependencies:
       '@secfn/core':
-        specifier: 0.0.4
-        version: 0.0.4(@superfunctions/db@packages+db)
+        specifier: 0.0.6
+        version: link:../core
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -14900,11 +14940,6 @@ packages:
   '@sapphire/snowflake@3.5.3':
     resolution: {integrity: sha512-jjmJywLAFoWeBi1W7994zZyiNWPIiqRRNAmSERxyg93xRGzNYvGjlZ0gR6x0F4gPRi2+0O6S71kOZYyr3cxaIQ==}
     engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
-
-  '@secfn/core@0.0.4':
-    resolution: {integrity: sha512-5Dz9IsBuECUUZmGlBl0jnfepCw+OF7dNh2h+NvJNlsu56HAHF30x31oYc1IbqchFicXrz3yNMja5yMZ8mLhCxw==}
-    peerDependencies:
-      '@superfunctions/db': 0.3.2
 
   '@shikijs/core@3.23.0':
     resolution: {integrity: sha512-NSWQz0riNb67xthdm5br6lAkvpDJRTgB36fxlo37ZzM2yq0PQFFzbd8psqC2XMPgCzo1fW6cVi18+ArJ44wqgA==}
@@ -28085,11 +28120,6 @@ snapshots:
       lodash: 4.18.1
 
   '@sapphire/snowflake@3.5.3': {}
-
-  '@secfn/core@0.0.4(@superfunctions/db@packages+db)':
-    dependencies:
-      '@superfunctions/db': link:packages/db
-      fast-glob: 3.3.3
 
   '@shikijs/core@3.23.0':
     dependencies:

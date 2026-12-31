@@ -3,7 +3,7 @@ import { memoryAdapter } from '../../../../packages/db/src/testing/index.js';
 import { hookDatabase, once, workspaceInstalled, type DatabaseCall, type DatabaseHooks, type TestDatabase } from './helpers.js';
 import {
   createVerifiedAccount, expectFailedResetChangesNothing, expectResetDone, expectSignInRefused, loadEmailOtpPlugin,
-  refuseTransactions, RESET_STEPS
+  expectUnconfirmedResetDone, refuseTransactions, RESET_STEPS
 } from './password-reset-cases.js';
 
 // Password hashing takes longer than the default 5 seconds on a busy machine.
@@ -16,6 +16,17 @@ describe.runIf(workspaceInstalled)('password reset of a verified email', { timeo
 
   it.each(RESET_STEPS)('changes nothing for an account without a password when the reset fails as it $step', async ({ matches }) => {
     await expectFailedResetChangesNothing(memory(), matches, { storedPassword: false });
+  });
+
+  it.each(RESET_STEPS)('password reset of an unconfirmed email rolls back when it fails as it $step', async ({ matches }) => {
+    await expectFailedResetChangesNothing(memory(), matches, { emailConfirmed: false });
+  });
+
+  it.each([
+    { supported: false, name: 'reports no transactions' },
+    { supported: true, name: 'refuses to start a transaction' }
+  ])('password reset of an unconfirmed email ends earlier sign-ins when the database $name', async ({ supported }) => {
+    await expectUnconfirmedResetDone(hookDatabase(memory(), { before: refuseTransactions }, supported));
   });
 
   it('writes everything in one transaction', async () => {

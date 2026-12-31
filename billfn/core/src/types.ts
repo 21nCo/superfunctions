@@ -97,6 +97,8 @@ export interface BillFnPriceDefinition {
   kind: BillingPriceKind;
   interval: BillingInterval;
   trialDays?: number;
+  /** Calendar time granted by a confirmed one-time purchase. Adapters report completion with `paymentConfirmed` or `accessTermConfirmed`. */
+  accessTerm?: BillFnAccessTerm;
   /**
    * Restricts who may buy this price, for example `first-purchase` for an
    * introductory discount. Checkout and plan changes sell a tagged price only
@@ -106,6 +108,11 @@ export interface BillFnPriceDefinition {
    */
   eligibility?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface BillFnAccessTerm {
+  unit: 'month' | 'year';
+  count: number;
 }
 
 export interface BillFnCatalog {
@@ -119,6 +126,8 @@ export interface BillFnBillingAccount {
   currency?: string;
   region?: string;
   metadata?: Record<string, unknown>;
+  /** Internal reservation value used for atomic checkout admission. */
+  checkoutReservation?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -184,6 +193,7 @@ export interface BillFnCheckoutSession {
   providerChargeId?: string;
   status: CheckoutSessionStatus;
   checkoutUrl?: string;
+  expiresAt?: string | null;
   clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
   /** As on `BillFnSubscription`. Internal. */
@@ -533,6 +543,10 @@ export interface BillFnProviderCapabilities {
   createCheckout: boolean;
   /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
   checkoutTrialOverride?: boolean;
+  /** Accepted checkout lifetimes, in milliseconds, counted from when the provider creates the session. */
+  checkoutExpiry?: { minMs: number; maxMs: number; stepMs: number };
+  /** A declined payment leaves its checkout link usable for another attempt. */
+  checkoutRetriesPayment?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -574,6 +588,12 @@ export interface BillFnVerifiedBillingState {
    * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
    */
   paymentConfirmed?: boolean;
+  /** A verified one-time checkout for this purchase completed, including a checkout with no amount due. */
+  accessTermConfirmed?: boolean;
+  /** When the adapter knows the confirmed payment was made, independently of when its state was observed. */
+  paymentOccurredAt?: string;
+  /** The effective time a full refund or lost dispute revoked this charge, if known. */
+  accessRevokedAt?: string;
   /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.
@@ -696,6 +716,8 @@ export interface BillFnCreateCheckoutInput {
   price: BillFnPriceDefinition;
   /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
   applyTrial?: boolean;
+  /** Supplied when the host has enabled single-open checkout and this adapter supports expiry. */
+  expiry?: { ttlMs: number };
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -1013,6 +1035,11 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
+    /**
+     * Allow one open Dodo checkout per billing account across all prices for this duration, in milliseconds. Apple
+     * takes no part, and any other configured provider is refused at start-up.
+     */
+    singleOpenCheckout?: { ttlMs: number };
     /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
     allowedReturnOrigins?: string[];
     /** Permits any valid checkout return origin when `allowedReturnOrigins` is omitted. */
