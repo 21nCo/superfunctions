@@ -144,6 +144,11 @@ COPY --from=build /app/packages/storage-r2/dist /app/packages/storage-r2/dist
 COPY --from=build /app/filefn/server/dist /app/filefn/server/dist
 COPY --from=build /app/filefn/processing/dist /app/filefn/processing/dist
 COPY --from=build /app/filefn/processing/container/dist /app/filefn/processing/container/dist
+# The production install drops Middleware's dev dependency on its optional DB
+# peer. FileFn supplies that peer for the rate-limit entry point in this image.
+RUN mkdir -p /app/packages/middleware/node_modules/@superfunctions \
+  && ln -sT /app/filefn/server/node_modules/@superfunctions/db /app/packages/middleware/node_modules/@superfunctions/db \
+  && node --input-type=module -e 'await import("/app/packages/middleware/dist/rate-limit.js")'
 WORKDIR /app/filefn/processing/container
 USER node
 EXPOSE 8080

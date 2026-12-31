@@ -40,13 +40,10 @@ jobs:
       - name: Install the locked workspace
         run: pnpm install --frozen-lockfile
 
-      - name: Install the real Chromium engine used by framework hydration cells
-        run: pnpm exec playwright install --with-deps chromium
-
       - name: Build, pack, and exercise actual public trees
         env:
           UIFN_NPM_PATH: npm
-        run: node scripts/run-uifn-phase-14-traces.mjs --output-dir "$RUNNER_TEMP/phase14-frozen"
+        run: node scripts/run-uifn-phase-14-traces.mjs --install-browsers --output-dir "$RUNNER_TEMP/phase14-frozen"
 
       - name: Reject a dirty or incomplete frozen bundle
         run: |

@@ -46,6 +46,6 @@ jobs:
           npm run typecheck --workspace @iconfn/core --workspace @iconfn/cli
           npm run test --workspace @iconfn/core --workspace @iconfn/cli
       - name: Install IconFn test browsers
-        run: pnpm --filter @iconfn/core exec playwright install --with-deps chromium webkit
+        run: ./iconfn/typescript/node_modules/.bin/playwright install --with-deps chromium webkit
       - name: Test generated icons in Chromium and WebKit
-        run: npm run test:browser --workspace @iconfn/core
+        run: pnpm --filter @iconfn/core run test:browser

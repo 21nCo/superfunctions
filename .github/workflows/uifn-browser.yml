@@ -249,14 +249,21 @@ jobs:
       - name: Build @uifn/dom and the adapters
         run: ./node_modules/.bin/turbo run build --filter=@uifn/dom... --filter=@uifn/react... --filter=@uifn/svelte... --filter=@uifn/solid...
 
-      # Workspace exec resolves the Playwright version @uifn/dom pins, so browser revisions match.
+      # Use the Playwright binary from the workspace that runs the suite.
       - name: Install Playwright ${{ matrix.engine }}
-        run: npm --workspace @uifn/dom exec -- playwright install --with-deps ${{ matrix.engine }}
+        run: ./uifn/dom/node_modules/.bin/playwright install --with-deps ${{ matrix.engine }}
+
+      - name: Verify the suite's Playwright browser is installed
+        working-directory: uifn/dom
+        env:
+          PLAYWRIGHT_ENGINE: ${{ matrix.engine }}
+        run: |
+          node -e 'const browser = require("@playwright/test")[process.env.PLAYWRIGHT_ENGINE]; require("node:fs").accessSync(browser.executablePath())'
 
       - name: Run @uifn/dom browser suite in ${{ matrix.engine }}
         env:
           UIFN_PHASE05_BROWSER_OUTPUT: ${{ runner.temp }}/uifn-browser-${{ matrix.engine }}
-        run: npm --workspace @uifn/dom run test:browser -- --project=${{ matrix.engine }}
+        run: pnpm --filter @uifn/dom run test:browser --project=${{ matrix.engine }}
 
       - name: Summarize ${{ matrix.engine }} results
         if: always()

@@ -14,7 +14,7 @@ git clone --branch dev https://github.com/21nCo/superfunctions.git
 cd superfunctions
 corepack enable
 pnpm install --frozen-lockfile
-pnpm exec turbo run build --filter=superconsole --filter=authfn --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
+pnpm run build --filter=superconsole --filter=authfn --filter=@authfn/admin --filter=@authfn/password --filter=@superfunctions/db --concurrency=1 --force
 ```
 
 This builds the console server entry, the standalone Node application, and the AuthFn packages for the local example below. Use `--force` to produce the standalone `superconsole/build` directory, which Turbo does not restore from its cache.
