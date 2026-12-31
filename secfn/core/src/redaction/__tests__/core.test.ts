@@ -9,11 +9,18 @@ import { allCases } from "../../../test/redaction-corpus/cases/index.js";
 import { evaluate, flatten, resolveCase } from "../../../test/redaction-corpus/evaluate.js";
 import { readFloor } from "../../../test/redaction-corpus/floor-suite.js";
 import { buildInput, fake, PRODUCTS, type RedactionCase } from "../../../test/redaction-corpus/schema.js";
+import * as publicCore from "../../index.js";
 import { createRedactionContext, DEFAULT_MARKER, redactText, type RedactionContext } from "../index.js";
 import { Work, WorkLimitError } from "../work.js";
 import { BEGIN_KEY, END_KEY } from "./pem-fixtures.js";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+// Remove this test when @secfn/core exports the redaction API.
+it("keeps redaction functions out of the @secfn/core entry point", () => {
+  expect(publicCore).not.toHaveProperty("createRedactionContext");
+  expect(publicCore).not.toHaveProperty("redactText");
+});
 
 /** Text corpus cases grouped by tracking issue. */
 const DEFERRED: Record<string, readonly string[]> = {
