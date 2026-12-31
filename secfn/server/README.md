@@ -2,7 +2,7 @@
 
 Adapter-backed SecFn server package.
 
-The server supports DB `^0.3.4` and `0.4.x`. Audit metrics require an adapter
+The server supports `@superfunctions/db` `^0.3.4 || ^0.4.0 || ^0.5.0 || ^0.6.0`. Audit metrics require an adapter
 with per-call `repeatable_read` transaction support. Release the matching
 `@secfn/core` version before releasing `@secfn/server` so the server's
 package-local build can install it from npm.
@@ -16,54 +16,143 @@ to exercise the actual migration, isolation, concurrent mutation, and rollback
 contracts; without it, those PostgreSQL tests are explicitly skipped, not evidence
 of database integration readiness.
 
-## Example
+## Example on PostgreSQL
+
+Start with an empty PostgreSQL 15+ database and export its connection URL as
+`DATABASE_URL`. Use Node.js 22.18+ for the TypeScript example and have `psql`
+available. The schema generation below was tested with Superfunctions CLI
+0.2.4, TypeScript 5.9.3, and Drizzle Kit 0.31.11. This walkthrough and the key
+policy examples below target SecFn 0.0.6. Before that version reaches npm,
+install the `secfn-core-0.0.6.tgz` and `secfn-server-0.0.6.tgz` release
+tarballs together in place of the two registry packages in the install command.
+
+```sh
+npm init -y
+npm pkg set type=module
+npm install @secfn/server@0.0.6 @secfn/core@0.0.6 @superfunctions/db@0.4.4 drizzle-orm@0.44.7 pg
+npm install --save-dev @superfunctions/cli@0.2.4 typescript@5.9.3 drizzle-kit@0.31.11 @types/node@22 @types/pg
+```
+
+Save this as `superfunctions.config.js`. The CLI reads the SecFn declaration
+from the example below and generates its Drizzle table definitions.
+
+```js
+import { defineConfig } from "@superfunctions/cli";
+
+export default defineConfig({
+  adapter: {
+    type: "drizzle",
+    drizzle: { dialect: "postgres", connectionString: process.env.DATABASE_URL },
+  },
+  libraries: ["./server.mts"],
+});
+```
+
+Save the Drizzle Kit configuration as `drizzle.config.ts`.
 
 ```ts
-import type { Adapter } from "@superfunctions/db";
-import { createSecFnServer, type SecFnAdminAction, type SecFnRequestContext } from "@secfn/server";
+import { defineConfig } from "drizzle-kit";
 
-interface Principal extends SecFnRequestContext {
-  actorId: string;
-  tenantId: string;
-  allowedActions: SecFnAdminAction[];
-}
+export default defineConfig({
+  dialect: "postgresql",
+  schema: "./superfunctions/secfn-schema.ts",
+  out: "./drizzle-migrations",
+  dbCredentials: { url: process.env.DATABASE_URL! },
+});
+```
+
+Save the program as `server.mts`. It calls the router in process and uses a
+temporary master key and session for this run. In an application, load a
+persistent master key from protected configuration and verify the session
+before returning the actor, tenant, and grants.
+
+```ts
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
+import {
+  createSecFnServer, type SecFnAdminAction, type SecFnRequestContext,
+} from "@secfn/server";
+import * as schema from "./superfunctions/secfn-schema.ts";
+
 interface Context extends SecFnRequestContext {
   allowedActions: SecFnAdminAction[];
 }
 
-export function createSecretsServer(
-  db: Adapter,
-  authenticate: (request: Request) => Promise<Principal | null>,
-) {
-  return createSecFnServer<Context>({
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const db = drizzleAdapter({ db: drizzle(pool, { schema }), dialect: "postgres" });
+const demoSession = randomUUID();
+const allowedActions: SecFnAdminAction[] = [
+  "namespaces:create",
+  "environments:create",
+  "secrets:create",
+  "secrets:reveal",
+  "audit-events:list",
+];
+
+try {
+  const app = createSecFnServer<Context>({
     db,
     basePath: "/secfn",
-    encryption: { masterKey: process.env.SECFN_MASTER_KEY!, keyId: "env:main" },
+    encryption: { masterKey: randomBytes(32).toString("base64"), keyId: "example" },
     context: async (request) => {
-      const principal = await authenticate(request);
-      if (principal) {
-        return { actorId: principal.actorId, tenantId: principal.tenantId,
-          namespace: principal.namespace, allowedActions: principal.allowedActions };
+      if (request.headers.get("cookie") === `session=${demoSession}`) {
+        return { actorId: "example-operator", tenantId: "example-tenant", allowedActions };
       }
-      // Runtime callers have no session. These headers are client-controlled: runtime
-      // routes check them against the bearer token's tenant and namespace bindings.
       const tenantId = request.headers.get("x-secfn-tenant") ?? undefined;
-      return {
-        tenantId,
-        // Namespace-scoped access requires a tenant.
-        namespace: tenantId ? request.headers.get("x-secfn-namespace") ?? undefined : undefined,
-        allowedActions: [],
-      };
+      const namespace = tenantId ? request.headers.get("x-secfn-namespace") ?? undefined : undefined;
+      return { tenantId, namespace, allowedActions: [] };
     },
     authorize: (ctx, action) => Boolean(
       ctx.actorId && ctx.tenantId && ctx.allowedActions.includes(action),
     ),
     namespaceProvider: (ctx) => ctx.namespace,
   });
+
+  async function call<T>(path: string, expectedStatus: number, body?: object): Promise<T> {
+    const response = await app.router.handle(new Request(`http://localhost/secfn/admin${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { cookie: `session=${demoSession}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    }));
+    assert.equal(response.status, expectedStatus, path);
+    const result = await response.json() as { ok: boolean; data: T };
+    assert.equal(result.ok, true);
+    return result.data;
+  }
+
+  await call("/namespaces", 201, { slug: "web" }); // namespaces:create
+  await call("/environments", 201, { namespace: "web", name: "production" }); // environments:create
+
+  const value = "test-vault-value";
+  const { id } = await call<{ id: string }>("/secrets?namespace=web&environment=production", 201, {
+    key: "EXAMPLE_SECRET", value,
+  }); // secrets:create
+  const revealed = await call<{ value: string }>(`/secrets/${id}/reveal`, 200, { confirm: true }); // secrets:reveal
+  assert.equal(revealed.value, value);
+
+  const events = await call<unknown[]>("/audit-events", 200); // audit-events:list
+  assert(events.length > 0);
+  console.log(`Created and read back a secret. Audit events: ${events.length}.`);
+} finally {
+  await pool.end();
 }
 ```
 
-The host supplies a durable database and an `authenticate` callback that verifies the request’s session and returns server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself. A rate-limit or admin denial gets a namespace ID only when `context` is a fixed object that names the tenant, with the namespace from that object or from `namespaceProvider`; in that setup the provider must not return a namespace the caller selected. With a `context` function, as in this example, the router cannot tell a verified scope from a selected one, also when an `actorId` is set, so these denials are still recorded, without the ID.
+Generate the Drizzle schema, create the tables with Drizzle Kit, and apply the
+shipped SQL for the secret-set constraint before running the program.
+
+```sh
+npx superfunctions generate-schema
+npx drizzle-kit generate
+npx drizzle-kit migrate
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f node_modules/@secfn/server/migrations/0004_secret_set_environment.sql
+node server.mts
+```
+
+The host supplies a durable database and verifies sessions in the `context` callback to return server-owned action grants. Unauthenticated callers get no admin grants; listing audits requires the explicit `audit-events:list` grant. This tenant-scoped example never enables global operator access. Runtime requests from `@secfn/runtime` carry only a bearer token plus `x-secfn-tenant` and `x-secfn-namespace` headers. The router reads runtime scope from the context and query, not from those headers, so the context factory must map them as shown; the token's tenant and namespace bindings are still verified against that scope, and the resulting context has no actor or admin grants. These headers are client-controlled and untrusted, so issue service tokens bound to both a tenant and a namespace; a token without those bindings accepts whatever tenant or namespace the headers name. Namespace-only runtime calls are unsupported: the server rejects a namespace without a tenant, so the example maps the namespace header only when a tenant is present. Also return trusted `ip`, `userAgent`, and `requestId` values from the host's proxy layer in the context; the server uses them for per-IP rate limits and audit events and does not read them from the request itself. A rate-limit or admin denial gets a namespace ID only when `context` is a fixed object that names the tenant, with the namespace from that object or from `namespaceProvider`; in that setup the provider must not return a namespace the caller selected. With a `context` function, as in this example, the router cannot tell a verified scope from a selected one, also when an `actorId` is set, so these denials are still recorded, without the ID.
 
 The return value contains:
 
@@ -154,32 +243,34 @@ A bound `@secfn/admin` caller reads audit events and environments by ID. This ne
 
 ## IP policies for keys and APIs
 
-`KeyIpPolicyService` holds an allow and a deny list for a key, for an API, or for both, and checks a request against them.
+`KeyIpPolicyService` holds an allow and a deny list for a key, for an API, or for both, and checks a request against them. Save this example as `ip-policy.mts` for use with the key handler below. It uses an in-memory store for a single process. Use a shared, durable store for a deployed service.
 
 ```ts
 import { createClientAddressResolver } from "@secfn/core";
 import { KeyIpPolicyService } from "@secfn/server";
-import type { KVStoreAdapter } from "@superfunctions/db";
+import { createMemoryAtomicKVStore } from "@superfunctions/db/adapters";
 
-declare const store: KVStoreAdapter; // durable and shared by every instance
+const store = createMemoryAtomicKVStore();
+export const installation = "installation_main";
+export const ipPolicies = new KeyIpPolicyService(store);
+export const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.5"] });
 
-const ipPolicies = new KeyIpPolicyService(store);
-const clientAddress = createClientAddressResolver({ trustedProxies: ["10.0.0.5"] }); // your proxies, nothing else
-
-// An admin action, not a startup step: it replaces the stored policies.
-export async function restrictOrders(): Promise<void> {
-  await ipPolicies.set({ owner: "acme", scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
-  await ipPolicies.set({ owner: "acme", scope: "key", id: "key_ci" }, { deny: ["203.0.113.9"] });
+export async function restrictOrders(keyId: string): Promise<void> {
+  await ipPolicies.set({ owner: installation, scope: "api", id: "api_orders" }, { allow: ["203.0.113.0/24"] });
+  await ipPolicies.set({ owner: installation, scope: "key", id: keyId }, { deny: ["203.0.113.9"] });
 }
 
 export async function mayCall(
-  caller: { owner: string; keyId: string }, // from the verified key
+  caller: { owner: string; keyId: string },
   request: { peerAddress: string | undefined; headers: Headers },
 ): Promise<boolean> {
   const decision = await ipPolicies.check({ ...caller, apiId: "api_orders", client: clientAddress(request) });
   return decision.allowed;
 }
 ```
+
+Call `restrictOrders` when an authorized administrator saves a policy. Pass
+the owner and key ID from a verified caller to `mayCall`.
 
 The policy of the key and the policy of the API apply together, in this order:
 
@@ -198,41 +289,76 @@ The policy of the key and the policy of the API apply together, in this order:
 
 ## Deciding whether a key may call
 
-`createKeyPolicyEvaluator` puts AuthFn's key verification, the key's scopes and the IP policies above together into one decision. Connect its sources once, when the service starts:
+This example uses AuthFn **0.13.1** from npm (`npm install authfn@0.13.1`).
+The handler maps AuthFn's authenticated session, `null`, and revoked-key
+error to evaluator results. Other verification errors propagate to the
+evaluator.
+
+Save the handler as `orders-handler.mts` next to `ip-policy.mts`. The example
+uses an in-memory AuthFn database. Issue keys through this AuthFn configuration
+and pass the peer address from the host connection when calling `handleOrders`.
+Use the application's AuthFn database for a deployed handler.
 
 ```ts
-import type { IncomingMessage } from "node:http";
-import { hasScopes } from "authfn";
-import { authenticateRootApiKey, verifyApiKey } from "authfn/core/api-keys";
-import { createClientAddressResolver } from "@secfn/core";
-import { createKeyPolicyEvaluator, describeKeyPolicyDenial, KeyIpPolicyService } from "@secfn/server";
+import { AuthFnApiKeyRevokedError, hasScopes } from "authfn";
+import { authenticateApiKey } from "authfn/core/api-keys";
+import { memoryAdapter } from "@superfunctions/db/adapters";
+import {
+  createKeyPolicyEvaluator, describeKeyPolicyDenial,
+  type KeyPolicyDecision, type KeyPolicyEvaluatorConfig,
+} from "@secfn/server";
+import { clientAddress, installation, ipPolicies } from "./ip-policy.mts";
 
-// authConfig, rootSecret, store and readKey (the request's key, or "") are yours.
-const installation = "installation_main"; // the owner every policy is stored under
-const ipPolicies = new KeyIpPolicyService(store);
-const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
+export type Connection = { request: Request; peerAddress: string | undefined };
+
+export const authConfig = {
+  database: memoryAdapter(),
+  namespace: "authfn",
+  scopes: { orders: ["read"] },
+};
+
+function readKey(request: Request): string {
+  const header = request.headers.get("authorization") ?? "";
+  return /^Bearer (\S+)$/i.exec(header)?.[1] ?? "";
+}
+
+export const sources: KeyPolicyEvaluatorConfig<Connection> = {
   installation,
-  verify: async (request) => {
-    // On every call, so that a revoked or expired root key stops counting.
-    const root = await authenticateRootApiKey(authConfig, rootSecret);
-    if (!root) throw new Error("The root key may not act");
-    return verifyApiKey(authConfig, root, readKey(request));
+  verify: async ({ request }) => {
+    const key = readKey(request);
+    if (!key) return { code: "invalid" };
+    try {
+      const session = await authenticateApiKey(authConfig, key);
+      return session
+        ? { code: "allowed", key: { keyId: session.credential.id }, scopes: session.scopes }
+        : { code: "invalid" };
+    } catch (error) {
+      if (!(error instanceof AuthFnApiKeyRevokedError)) throw error;
+      const keyId = error.details?.keyId;
+      return typeof keyId === "string" ? { code: "revoked", key: { keyId } } : { code: "invalid" };
+    }
   },
   hasScopes,
-  // Only your own proxies: anyone who connects from a listed address can name any client. Leave it out without a proxy.
-  clientAddress: createClientAddressResolver({ trustedProxies: ["10.0.0.5"] }),
-  connection: (request) => ({ peerAddress: request.socket.remoteAddress, headers: request.headers }),
+  clientAddress,
+  connection: ({ request, peerAddress }) => ({ peerAddress, headers: request.headers }),
   ipPolicies,
-});
+};
 
-const decision = await evaluate(request, { permission: "orders:read", apiId: "api_orders" });
-if (!decision.allowed) {
-  telemetry(decision); // stage, category, keyId and scope; or see "Reporting decisions to LogFn"
-  return respond(403, describeKeyPolicyDenial(decision)); // { allowed: false, code: "denied" }
+const evaluate = createKeyPolicyEvaluator(sources);
+
+export function answerOrders(decision: KeyPolicyDecision): Response {
+  if (!decision.allowed) {
+    return Response.json(describeKeyPolicyDenial(decision), { status: 403 });
+  }
+  return Response.json({ orders: [] });
+}
+
+export async function handleOrders(connection: Connection): Promise<Response> {
+  return answerOrders(await evaluate(connection, { permission: "orders:read", apiId: "api_orders" }));
 }
 ```
 
-The first refusal ends the evaluation:
+The first refusal ends the evaluation. The table covers the evaluator's supported results. The AuthFn 0.13.1 example reports an unauthenticated key as `invalid_key`, a revocation with a key ID as `revoked_key`, and other verification errors as `verification_unavailable`.
 
 | Stage | Category | Meaning |
 | --- | --- | --- |
@@ -248,37 +374,46 @@ The first refusal ends the evaluation:
 | `ip` | `policy_unavailable` | An IP policy could not be read. |
 
 - **Permissions are the key's AuthFn scopes** and mean what they mean in AuthFn: `*` covers everything and `orders:*` every action of `orders`. SecFn stores no permissions for a key. To change them, change the scopes in AuthFn; the next verification sees it. Register every permission you ask for in the `scopes` of your AuthFn config: AuthFn drops a scope that is not registered from what a key grants, while `*` still covers it.
-- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so connect AuthFn's own, and return what `verifyApiKey` returned unchanged.
+- **Only the connected sources count.** A call takes the request and the service's own names for the permission and the API. It has no input for a key ID, scopes, an owner or an address. SecFn cannot tell whether a function you connect verifies anything, so derive the key ID and scopes from AuthFn's authenticated session.
 - **One owner for all policies.** Store the policies with `installation` as their `owner`. One stored under another owner, such as a tenant, is not read and denies nobody. Write them where an administrator changes them, as in `ipPolicies.set({ owner: installation, scope: "api", id: "api_orders" }, { deny: ["203.0.113.9"] })`, not when the service starts: `set` replaces the whole stored policy. An API's deny list then applies to the keys of every tenant. The owner therefore does not keep tenants apart: code that lets a tenant read or write the policy of a key must first check that the key is that tenant's.
 - **Answer every denial alike**, with the same status and the result of `describeKeyPolicyDenial`. Which stage refused, and why, describes a protected policy. The time an answer takes can still differ, because an earlier refusal reads less. Pass `{ mayReadPolicy: true }` only when your own admin check allows this reader to see it; the view then adds `category` and `scope`, never a list entry or an address.
-- **Changes count from the next call on, on every instance**, because the evaluator remembers nothing between calls. Do the same in the functions you connect: authenticate the root key in `verify`, as above, because `verifyApiKey` does not check again whether the root key it is given may still act. It also needs a policy store and an AuthFn database that answer with the latest write: a lagging replica, or a query cache in front of the database, can still give the old answer.
+- **Changes count from the next call on, on every instance**, because the evaluator remembers nothing between calls. Call AuthFn in `verify` for each request. Use a policy store and an AuthFn database that answer with the latest write so policy and key changes take effect on the next request.
 - **A source that fails denies.** Its error is left out of the decision, so log it in the source. Only a mistake in `apiId`, or a `permission` that is not a string, rejects.
 - **A trusted proxy must set the header itself.** Each address in `trustedProxies` must belong to a proxy that writes the address it sees into the header the resolver reads (`x-forwarded-for` unless configured), by appending it. Only the first proxy, which clients connect to, may replace the header instead: a later one that does erases the client, and every request is denied as `client_address_unknown`. A proxy that passes the header on unchanged lets a client choose its own address, and so get past an IP policy. List every proxy between the client and the service: the nearest address in the header that is not listed counts as the client, so with one left out the policies are checked against that proxy. The one exception is the AuthFn gateway behind such a proxy, described next.
 - **Behind the AuthFn gateway**, a backend sees the gateway as its client. The gateway does not sign the client's address and passes on forwarding headers as the client sent them. Do not use IP policies in such a backend unless all of this holds: the ingress in front of the gateway sets the header `createClientAddressResolver` is configured to read, every request that reaches the gateway passes that ingress, and `trustedProxies` names the addresses the gateway connects from and those of every proxy in front of it. Without the last, the policies are checked against the address of the gateway or of one of those proxies. The gateway itself, which the client or a trusted proxy connects to, can use IP policies.
 
 ### Reporting decisions to LogFn
 
-Set `events` to get one event for each decision, allowed or denied. It has the shape of LogFn's [key-decision event](../../logfn/typescript/README.md#key-decision-events), so `@secfn/server` needs no dependency on LogFn. Send it through a LogFn logger:
+Set `events` to get one event for each decision, allowed or denied. It has the shape of LogFn's [key-decision event](../../logfn/typescript/README.md#key-decision-events), so `@secfn/server` needs no dependency on LogFn. Install `@logfn/core@0.2.0` and save this as `orders-logging.mts` next to the handler above. The example logs to the local console and assigns an ID on arrival at the handler.
 
 ```ts
+import { randomUUID } from "node:crypto";
 import { createKeyDecisionEvent, createLogger } from "@logfn/core";
+import { createKeyPolicyEvaluator } from "@secfn/server";
+import { answerOrders, sources, type Connection } from "./orders-handler.mts";
 
-// sinks, requestIds (your own ID for each request) and countRefusedEvent are yours.
-const logger = createLogger({ name: "orders-api", level: "info", sinks });
-const evaluate = createKeyPolicyEvaluator<IncomingMessage>({
-  ...sources, // the options above
+const logger = createLogger({ name: "orders-api", level: "info" });
+const evaluate = createKeyPolicyEvaluator<Connection & { requestId: string }>({
+  ...sources,
   events: {
-    requestId: (request) => requestIds.get(request) ?? "",
+    requestId: ({ requestId }) => requestId,
     emit: (event) => {
       try {
-        const checked = createKeyDecisionEvent(event); // throws on an ID that LogFn does not accept
+        const checked = createKeyDecisionEvent(event);
         logger[checked.decision === "deny" ? "warn" : "info"](checked.eventType, { keyDecision: checked });
       } catch {
-        countRefusedEvent();
+        logger.warn("Key decision event refused");
       }
     },
   },
 });
+
+export async function handleOrdersWithLogging(connection: Connection): Promise<Response> {
+  return answerOrders(await evaluate(
+    { ...connection, requestId: randomUUID() },
+    { permission: "orders:read", apiId: "api_orders" },
+  ));
+}
 ```
 
 - **One event for each evaluation**, for its final decision and not for every stage on the way. A denial has the `stage` and `category` of the table above. An allowed request has the stage `ip`, which is the last one, and the category `allowed`: its permission was granted as well. A call that rejects because of a wrong `apiId` or `permission` made no decision and gives no event.

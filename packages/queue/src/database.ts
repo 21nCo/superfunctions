@@ -229,7 +229,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     for (let round = 0; round < MAX_DEDUPE_ATTEMPTS; round += 1) {
       const now = readClock(this.now);
       const deliveryId = globalThis.crypto.randomUUID();
-      const inserted = await this.client.query(this.statements.insert, [
+      const inserted = await this.query(this.statements.insert, [
         queue,
         serialized,
         now + delayMs,
@@ -244,9 +244,9 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       if (dedupeKey === null) {
         break;
       }
-      let existing = await this.client.query(this.statements.findDeduped, [queue, dedupeKey]);
+      let existing = await this.query(this.statements.findDeduped, [queue, dedupeKey]);
       if (existing.length > 0 && existing[0].delivery === null) {
-        existing = await this.client.query(this.statements.identifyDeduped, [
+        existing = await this.query(this.statements.identifyDeduped, [
           globalThis.crypto.randomUUID(),
           queue,
           dedupeKey,
@@ -263,7 +263,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     const queue = normalizeQueueName(queueName);
     const leaseMs = normalizeLeaseMs(options?.leaseMs);
     const now = readClock(this.now);
-    const rows = await this.client.query(this.statements.claim, [
+    const rows = await this.query(this.statements.claim, [
       now + leaseMs,
       now,
       globalThis.crypto.randomUUID(),
@@ -335,14 +335,14 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
       return [];
     }
     const rows: Record<string, unknown>[] = [];
-    for (const row of await this.client.query(this.statements.peek, [queue, normalizedLimit])) {
+    for (const row of await this.query(this.statements.peek, [queue, normalizedLimit])) {
       if (row.delivery !== null) {
         rows.push(row);
         continue;
       }
       // Nothing comes back when the job was acked or dead-lettered since the read.
       rows.push(
-        ...(await this.client.query(this.statements.identifyJob, [
+        ...(await this.query(this.statements.identifyJob, [
           globalThis.crypto.randomUUID(),
           toNumber(row.id),
           queue,
@@ -372,12 +372,34 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
 
   async size(queueName: string): Promise<number> {
     const queue = normalizeQueueName(queueName);
-    const rows = await this.client.query(this.statements.size, [queue]);
+    const rows = await this.query(this.statements.size, [queue]);
     return toNumber(rows[0]?.count ?? 0);
   }
 
+  private async query(sql: string, params: readonly QueueSqlValue[]): Promise<Record<string, unknown>[]> {
+    try {
+      return await this.client.query(sql, params);
+    } catch (error) {
+      if (error instanceof QueueError) throw error;
+      const seen = new Set<Error>();
+      for (let failure = error; failure instanceof Error && !seen.has(failure); failure = failure.cause) {
+        seen.add(failure);
+        const missingTable = this.client.dialect === 'postgres'
+          ? 'code' in failure && failure.code === '42P01' && failure.message.includes(`"${this.tableName}"`)
+          : /^(?:D1_ERROR: )?no such table: (?:\w+\.)?(.+?)(?:: SQLITE_ERROR)?$/.exec(failure.message)?.[1] === this.tableName;
+        if (missingTable) {
+          throw new QueueError(
+            'FLOWFN_QUEUE_TABLE_MISSING',
+            `Queue table "${this.tableName}" is missing. Run queue.migrate() or apply the shipped SQL.`,
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
   private async hasDeliveryIdColumn(): Promise<boolean> {
-    const rows = await this.client.query("SELECT name FROM pragma_table_info(?) WHERE name = 'delivery_id'", [
+    const rows = await this.query("SELECT name FROM pragma_table_info(?) WHERE name = 'delivery_id'", [
       this.tableName,
     ]);
     return rows.length > 0;
@@ -390,7 +412,7 @@ export class DatabaseQueueAdapter<TPayload> implements QueueAdapter<TPayload> {
     attempt: number | null
   ): Promise<void> {
     const params = attempt === null ? [...values, jobId] : [...values, jobId, attempt];
-    const rows = await this.client.query(sql, params);
+    const rows = await this.query(sql, params);
     if (rows.length === 0) {
       throw new QueueError('FLOWFN_QUEUE_JOB_NOT_LEASED');
     }
