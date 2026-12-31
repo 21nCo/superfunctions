@@ -17,6 +17,7 @@ import type {
   BillFnLinkedSubscriptionInput,
   BillFnSyncSubscriptionInput,
   BillFnVerifiedBillingState,
+  BillFnVerifyCheckoutBindingInput,
   BillFnVerifyCheckoutInput
 } from '@billfn/core';
 import { createBillFnError } from '@billfn/core';
@@ -60,6 +61,7 @@ type DodoRefundResult = BillFnProviderOperationResult | (
   Omit<BillFnProviderOperationResult, 'operationStatus'> & { operationStatus: 'unknown' }
 );
 interface DodoProviderAdapter extends Omit<BillFnProviderAdapter, 'refundCharge'> {
+  verifyCheckoutBinding(input: BillFnVerifyCheckoutBindingInput): Promise<boolean>;
   refundCharge(input: LegacyDodoRefundInput): Promise<BillFnProviderOperationResult>;
   refundCharge(input: DodoRefundInput): Promise<DodoRefundResult>;
 }
@@ -108,6 +110,16 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       throw unusableDodoRead(`payment ${paymentId}`);
     }
     return payment;
+  };
+  const getCheckoutPaymentId = async (providerCheckoutId: string) => {
+    const session = await get('checkouts', providerCheckoutId);
+    if (readString(session, ['id']) !== providerCheckoutId) {
+      throw createBillFnError({
+        code: 'BILLFN_CONFLICT',
+        message: 'Dodo returned a different checkout session than the one BillFn created'
+      });
+    }
+    return readString(session, ['payment_id']);
   };
   /**
    * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
@@ -425,14 +437,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             message: 'Dodo verification requires a checkout session, subscription or payment identifier'
           });
         }
-        const session = await get('checkouts', providerCheckoutId);
-        if (readString(session, ['id']) !== providerCheckoutId) {
-          throw createBillFnError({
-            code: 'BILLFN_CONFLICT',
-            message: 'Dodo returned a different checkout session than the one BillFn created'
-          });
-        }
-        const sessionPaymentId = readString(session, ['payment_id']);
+        const sessionPaymentId = await getCheckoutPaymentId(providerCheckoutId);
         if (!sessionPaymentId) {
           throw createBillFnError({
             code: 'BILLFN_CONFLICT',
@@ -518,6 +523,49 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       // A Dodo subscription does not name its payment; the payment that started it is BillFn's refundable charge.
       const state = mapDodoSubscriptionState(response);
       return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
+    },
+    async verifyCheckoutBinding({ providerCheckoutId, providerProductId, kind, providerSubscriptionId, providerChargeId }) {
+      const recurring = kind === 'subscription';
+      if (!providerCheckoutId || !providerProductId || (recurring ? !providerSubscriptionId : providerSubscriptionId || !providerChargeId)) {
+        return false;
+      }
+
+      try {
+        // Before checkout sessions, BillFn recorded the payment it created as the checkout id.
+        const legacy = providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX);
+        const paymentId = legacy ? providerCheckoutId : await getCheckoutPaymentId(providerCheckoutId);
+        if (!paymentId || (providerChargeId && providerChargeId !== paymentId)) {
+          return false;
+        }
+        const payment = await getPayment(paymentId);
+        if (
+          payment.status !== 'succeeded' ||
+          (!legacy && payment.checkout_session_id != null && payment.checkout_session_id !== providerCheckoutId)
+        ) {
+          return false;
+        }
+        if (!providerSubscriptionId) {
+          return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId);
+        }
+        // The checkout's own payment must unambiguously name this subscription. Its cart describes one-time items.
+        const ids = payment.subscription_ids;
+        if (
+          payment.is_multi_subscription === true ||
+          (payment.subscription_id != null && payment.subscription_id !== providerSubscriptionId) ||
+          (ids != null && (!Array.isArray(ids) || ids.length > 1 || (ids.length === 1 && ids[0] !== providerSubscriptionId))) ||
+          readDodoPaymentSubscriptionId(payment) !== providerSubscriptionId
+        ) {
+          return false;
+        }
+        const subscription = asPlainRecord(await get('subscriptions', providerSubscriptionId));
+        return subscription?.subscription_id === providerSubscriptionId && dodoProductMatches(subscription, true, providerProductId);
+      } catch (error) {
+        // A missing record leaves ownership unproved. Other read failures remain retryable upstream.
+        if ((error as { details?: { status?: number } } | null)?.details?.status === 404) {
+          return false;
+        }
+        throw error;
+      }
     },
     fetchLinkedSubscription: readSubscription,
     fetchSubscription: readSubscription,

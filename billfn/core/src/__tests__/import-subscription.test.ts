@@ -7,6 +7,7 @@ import {
   createBillFn,
   createBillFnError
 } from '../index.js';
+import { resolveDodoOwnershipEvidence } from '../service.js';
 import type {
   BillFnBillingEvent,
   BillFnCatalog,
@@ -380,6 +381,30 @@ function unwrap<T>(response: { ok: true; data: T } | { ok: false }): T {
 }
 
 describe('billfn.services.subscriptions.import', () => {
+  it('uses an accepted audited import as ownership evidence for the exact reference and account', async () => {
+    const env = setup();
+    const billingAccountId = await env.account('alice');
+    const otherAccountId = await env.account('bob');
+    const state = legacyEvent('evt_import_evidence', 'sub_legacy', 'active', '2026-11-10T00:00:00Z').billingState!;
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: {} };
+    const input = { provider: 'dodo' as const, state, billingAccountId };
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+
+    const { subscription } = unwrap(await env.import({ billingAccountId }));
+
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toMatchObject({
+      kind: 'verified_import', billingAccount: { id: billingAccountId }, subscription: { id: subscription.id }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, billingAccountId: otherAccountId })).resolves.toBeNull();
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, selection: { planKey: 'nucleus', priceId: 'price_nucleus_dodo_month' } })).resolves.toBeNull();
+
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.id }],
+      data: { metadata: { ...subscription.metadata, [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+  });
+
   it('binds a legacy provider subscription without BillFn metadata, syncs it and records the operator', async () => {
     const env = setup();
     const billingAccountId = await env.account('alice');

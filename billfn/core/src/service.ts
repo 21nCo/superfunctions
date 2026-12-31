@@ -291,6 +291,7 @@ type ServiceDeps = {
   /** Records the missing events of grant changes flagged pending (`repairPendingGrantEvents`), for the `lifecycle-events` job. */
   repairPendingGrantEvents?: (beforeWrite?: () => Promise<void>) => Promise<void>;
 };
+type OwnershipEvidenceDeps = Pick<ServiceDeps, 'db' | 'namespace' | 'catalog' | 'providers'>;
 type CatalogSelection = { plan: ReturnType<typeof requirePlan>; price: BillFnPriceDefinition };
 type ProviderStateReference = 'providerSubscriptionId' | 'providerChargeId';
 /** The event's lifecycle key, catalog selection and reference required for revocation. */
@@ -4345,7 +4346,7 @@ async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) 
   });
 }
 
-async function getBillingAccountById(deps: ServiceDeps, id: string) {
+async function getBillingAccountById(deps: Pick<ServiceDeps, 'db' | 'namespace'>, id: string) {
   const account = await deps.db.findOne<BillFnBillingAccount>({
     model: TABLES.billingAccounts,
     where: [{ field: 'id', operator: 'eq', value: id }],
@@ -4515,7 +4516,7 @@ async function findChargeSubscription(deps: ServiceDeps, billingAccountId: strin
 }
 
 async function findSubscriptionByProviderRef(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   providerSubscriptionId?: string,
   providerChargeId?: string,
@@ -4608,7 +4609,7 @@ async function ownsProviderReference(deps: ServiceDeps, provider: BillingProvide
 }
 
 async function findCheckoutSessionByProviderRef(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   providerSubscriptionId?: string,
   providerChargeId?: string,
@@ -4650,6 +4651,21 @@ async function findCheckoutSessionByProviderRef(
   }
 
   return null;
+}
+
+function findCheckoutSessionByProviderCheckoutId(
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
+  provider: BillingProviderName,
+  providerCheckoutId: string
+) {
+  return deps.db.findOne<BillFnCheckoutSession>({
+    model: TABLES.checkoutSessions,
+    where: [
+      { field: 'provider', operator: 'eq', value: provider },
+      { field: 'providerCheckoutId', operator: 'eq', value: providerCheckoutId }
+    ],
+    namespace: deps.namespace
+  });
 }
 
 async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
@@ -8260,6 +8276,113 @@ async function resolveProjectionContextForProviderState(
   };
 }
 
+type DodoOwnershipEvidence =
+  | { kind: 'checkout'; billingAccount: BillFnBillingAccount; checkoutSession: BillFnCheckoutSession }
+  | { kind: 'verified_import' | 'existing_owner'; billingAccount: BillFnBillingAccount; subscription: BillFnSubscription };
+
+/**
+ * Resolves ownership for a state from an authenticated provider read or a verified webhook. The account, when
+ * supplied, is the caller's resolved account. A checkout reference is only a lookup hint. This performs no writes
+ * and does not select entitlements or approve any price change on an existing binding.
+ */
+export async function resolveDodoOwnershipEvidence(
+  deps: OwnershipEvidenceDeps,
+  input: {
+    provider: BillingProviderName;
+    state: VerifiedBillingState;
+    billingAccountId?: string;
+    checkoutReferenceId?: string;
+    selection?: { planKey: string; priceId: string };
+  }
+): Promise<DodoOwnershipEvidence | null> {
+  const { provider, state, billingAccountId, selection } = input;
+  const { providerSubscriptionId, providerChargeId } = state;
+  if (provider !== 'dodo' || (!providerSubscriptionId && !providerChargeId)) {
+    return null;
+  }
+
+  // Read both typed references independently so a conflicting charge cannot be hidden by the subscription lookup.
+  const [bySubscription, byCharge] = await Promise.all([
+    findSubscriptionByProviderRef(deps, provider, providerSubscriptionId),
+    findSubscriptionByProviderRef(deps, provider, undefined, providerChargeId)
+  ]);
+  if (
+    isImportPending(bySubscription) || isImportPending(byCharge) ||
+    (byCharge && providerSubscriptionId && byCharge.providerSubscriptionId !== providerSubscriptionId) ||
+    (bySubscription && byCharge && bySubscription.id !== byCharge.id)
+  ) {
+    return null;
+  }
+  const subscription = bySubscription ?? byCharge;
+  if (subscription) {
+    if (billingAccountId !== undefined && billingAccountId !== subscription.billingAccountId) {
+      return null;
+    }
+    const billingAccount = await getBillingAccountById(deps, subscription.billingAccountId);
+    if (!billingAccount) {
+      return null;
+    }
+    const imported = bySubscription && await hasVerifiedImport(deps, bySubscription);
+    if (imported && selection && (selection.planKey !== subscription.planKey || selection.priceId !== subscription.priceId)) {
+      return null;
+    }
+    return { kind: imported ? 'verified_import' : 'existing_owner', billingAccount, subscription };
+  }
+
+  const adapter = deps.providers.dodo;
+  if (adapter?.provider !== provider || !adapter.verifyCheckoutBinding) {
+    return null;
+  }
+  const raw = state.raw ?? {};
+  const nativeCheckoutId = readString(raw, 'checkout_session_id');
+  const hint = input.checkoutReferenceId ?? readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id');
+  const checkoutSession = nativeCheckoutId
+    ? await findCheckoutSessionByProviderCheckoutId(deps, provider, nativeCheckoutId)
+    : (await findCheckoutSessionByProviderRef(deps, provider, providerSubscriptionId, providerChargeId)) ??
+      (hint ? await findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, hint) : null);
+  if (
+    !checkoutSession?.providerCheckoutId || checkoutSession.provider !== provider ||
+    (billingAccountId !== undefined && billingAccountId !== checkoutSession.billingAccountId) ||
+    (checkoutSession.providerSubscriptionId && checkoutSession.providerSubscriptionId !== providerSubscriptionId) ||
+    (selection && (selection.planKey !== checkoutSession.planKey || selection.priceId !== checkoutSession.priceId))
+  ) {
+    return null;
+  }
+  const price = checkoutCatalogPrice(deps.catalog, provider, checkoutSession);
+  const billingAccount = price && await getBillingAccountById(deps, checkoutSession.billingAccountId);
+  if (!price || !billingAccount) {
+    return null;
+  }
+  const verified = await adapter.verifyCheckoutBinding({
+    providerCheckoutId: checkoutSession.providerCheckoutId,
+    providerProductId: checkoutSession.providerProductId || price.providerProductId,
+    kind: price.kind,
+    providerSubscriptionId,
+    providerChargeId
+  });
+  return verified ? { kind: 'checkout', billingAccount, checkoutSession } : null;
+}
+
+async function hasVerifiedImport(deps: OwnershipEvidenceDeps, subscription: BillFnSubscription) {
+  // The operator import records its audit before making the binding usable. Subscription metadata alone is no proof.
+  if (!subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY]) {
+    return false;
+  }
+  const audits = await deps.db.findMany<BillFnBillingEvent>({
+    model: TABLES.billingEvents,
+    where: [
+      { field: 'billingAccountId', operator: 'eq', value: subscription.billingAccountId },
+      { field: 'type', operator: 'eq', value: 'billfn.subscription.imported' }
+    ],
+    namespace: deps.namespace
+  });
+  return audits.some(({ payload }) =>
+    payload.subscriptionId === subscription.id && payload.provider === subscription.provider &&
+    payload.providerReference === subscription.providerSubscriptionId &&
+    payload.planKey === subscription.planKey && payload.priceId === subscription.priceId
+  );
+}
+
 async function processParsedWebhookEvent(
   deps: ServiceDeps,
   providerName: BillingProviderName,
@@ -9513,14 +9636,7 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
   const source =
     event.checkoutReferenceSource ??
     (readString(rawData ?? event.raw, 'checkout_session_id') === reference ? 'provider' : undefined);
-  const byProviderId = await deps.db.findOne<BillFnCheckoutSession>({
-    model: TABLES.checkoutSessions,
-    where: [
-      { field: 'provider', operator: 'eq', value: provider },
-      { field: 'providerCheckoutId', operator: 'eq', value: reference }
-    ],
-    namespace: deps.namespace
-  });
+  const byProviderId = await findCheckoutSessionByProviderCheckoutId(deps, provider, reference);
   // Only a reference the adapter says it read from the provider's own record is trusted as the provider's; one
   // without a source (an adapter that does not say, or an event stored before sources were recorded) is checked.
   if (byProviderId && source === 'provider') {
@@ -9563,10 +9679,7 @@ async function checkoutReferenceMatchesSession(
   if (metadataBillingAccountId && metadataBillingAccountId !== session.billingAccountId) {
     return false;
   }
-  // The session's own price, looked up in its plan (a price id may repeat across plans).
-  const sessionPrice = resolvePlan(deps.catalog, session.planKey)?.prices.find(
-    (price) => price.priceId === session.priceId && price.provider === provider
-  );
+  const sessionPrice = checkoutCatalogPrice(deps.catalog, provider, session);
   if (!sessionPrice) {
     return false;
   }
@@ -9583,6 +9696,11 @@ async function checkoutReferenceMatchesSession(
   // The checkout records what was sold. If the notice also resolves a catalog plan, it must agree.
   const eventPrice = matchesProduct ? await resolveProviderEventPriceReference(deps, provider, event, null) : null;
   return matchesProduct && (!eventPrice || eventPrice.plan.planKey === session.planKey);
+}
+
+/** The session's own price, looked up in its plan because a price id may repeat across plans. */
+function checkoutCatalogPrice(catalog: BillFnCatalog, provider: BillingProviderName, session: BillFnCheckoutSession) {
+  return resolvePlan(catalog, session.planKey)?.prices.find((price) => price.priceId === session.priceId && price.provider === provider);
 }
 
 /**

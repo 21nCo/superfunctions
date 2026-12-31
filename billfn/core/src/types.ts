@@ -737,6 +737,15 @@ export interface BillFnVerifyCheckoutInput {
   payload?: Record<string, unknown>;
 }
 
+/** A verified purchase to match against a checkout identifier and product recorded by BillFn. */
+export interface BillFnVerifyCheckoutBindingInput {
+  providerCheckoutId: string;
+  providerProductId: string;
+  kind: BillingPriceKind;
+  providerSubscriptionId?: string;
+  providerChargeId?: string;
+}
+
 /**
  * The signed notice that triggered a read, when it takes access away (a refund or revocation) and names a charge. A
  * provider whose reads can lag behind its signed notices may refuse a read older than the recorded state with a
@@ -875,6 +884,8 @@ export interface BillFnProviderAdapter {
   readonly capabilities: BillFnProviderCapabilities;
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
+  /** Confirms ownership through provider records for a server-recorded checkout. Does not determine access. */
+  verifyCheckoutBinding?(input: BillFnVerifyCheckoutBindingInput): Promise<boolean>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
   fetchLinkedSubscription?(input: BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
