@@ -1,4 +1,5 @@
 import { Adapter, WhereClause } from "@superfunctions/db";
+import { assertStorageKeyLength } from "../schema.js";
 import {
   createChatCacheKey,
   createCompletionCacheKey,
@@ -103,6 +104,10 @@ export class ResponseCache {
 
   async set(prompt: string, model: string, provider: string, value: any, metadata?: Record<string, any>): Promise<void> {
     const key = await this.buildCompletionKey(prompt, model, provider, metadata);
+    assertStorageKeyLength(key, "Cache key");
+    if (this.namespace !== undefined) {
+      assertStorageKeyLength(this.namespace, "Cache namespace");
+    }
     const timestamp = this.now();
     const expiresAt = timestamp + this.ttl;
     const data = {

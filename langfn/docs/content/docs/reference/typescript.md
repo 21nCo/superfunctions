@@ -56,10 +56,13 @@ export const langStorageSchema = getSchema({ include: ["traces", "prompts"] });
 
 | Part | Storage class | Tables |
 | --- | --- | --- |
-| `traces` | `TraceStorage` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` |
+| `traces` | `TraceStorage` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` (including fractional feedback ratings) |
 | `prompts` | `PromptRegistry` | `langfn_prompts` |
 | `cache` | `ResponseCache` | `langfn_cache` |
 | `documents` | `DbVectorStore` | `langfn_documents` |
 
 Omit `include` for all six tables. Pass your adapter as the first argument to each storage class.
 Times use milliseconds, except `ResponseCache`, which uses seconds.
+For ORM mappings, map trace `usage` to `token_usage` and cache `key` to `cache_key`.
+Writes reject values longer than 255 characters for trace storage IDs, trace and span IDs,
+the combined prompt name and version ID including its separator, and cache keys and namespaces.

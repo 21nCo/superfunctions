@@ -1,11 +1,17 @@
 import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { drizzle as sqliteDrizzle } from "drizzle-orm/better-sqlite3";
+import { drizzle as mysqlDrizzle } from "drizzle-orm/mysql2";
+import { drizzle as postgresDrizzle } from "drizzle-orm/node-postgres";
+import { bigint as mysqlBigint, json as mysqlJson, mysqlTable, text as mysqlText } from "drizzle-orm/mysql-core";
+import { bigint as postgresBigint, jsonb, pgTable, text as postgresText } from "drizzle-orm/pg-core";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import mysql from "mysql2/promise";
+import pg from "pg";
 import type { Adapter, FieldSchema } from "@superfunctions/db";
 import { drizzleAdapter } from "@superfunctions/db/adapters/drizzle";
 import { memoryAdapter } from "@superfunctions/db/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateMigrationStatements } from "../../../packages/cli/src/utils/generators.js";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateMigrationStatements, type Dialect } from "../../../packages/cli/src/utils/generators.js";
 import { createMigrationPlan, diffTables } from "../../../packages/cli/src/utils/schema-diff.js";
 import { getSchema, observability, prompts, rag, storage } from "../src/index.js";
 
@@ -14,15 +20,63 @@ const { PromptRegistry, PromptTemplate } = prompts;
 const { DbVectorStore } = rag;
 const { ResponseCache } = storage;
 const future = Date.UTC(2050, 0, 1);
+const { version, schemas } = getSchema();
+const plan = createMigrationPlan("langfn", 0, version, diffTables(schemas, [], "langfn"));
 
-function sqliteColumn(name: string, field: FieldSchema) {
-  switch (field.type) {
-    case "string": return text(name);
-    case "json": return text(name, { mode: "json" });
-    case "number":
-    case "datetime": return integer(name);
-    default: throw new Error(`No SQLite mapping for ${field.type}`);
+const columns = {
+  sqlite: { string: text, json: (name: string) => text(name, { mode: "json" }), datetime: integer },
+  mysql: { string: mysqlText, json: mysqlJson, datetime: (name: string) => mysqlBigint(name, { mode: "number" }) },
+  postgres: { string: postgresText, json: jsonb, datetime: (name: string) => postgresBigint(name, { mode: "number" }) }
+};
+
+function drizzleSchema(dialect: Dialect) {
+  const table = { sqlite: sqliteTable, mysql: mysqlTable, postgres: pgTable }[dialect];
+  const builders = columns[dialect];
+  return Object.fromEntries(schemas.map(({ modelName, fields }) => [
+    modelName,
+    table(modelName, Object.fromEntries(Object.entries(fields).map(([name, field]: [string, FieldSchema]) => {
+      if (field.type !== "string" && field.type !== "json" && field.type !== "datetime") {
+        throw new Error(`No ${dialect} mapping for ${field.type}`);
+      }
+      return [name, builders[field.type](field.fieldName ?? name)];
+    })))
+  ]));
+}
+
+// The URL variables must point to empty, disposable databases. The test leaves the tables for inspection.
+async function connect(dialect: Dialect, url?: string) {
+  const schema = drizzleSchema(dialect);
+  if (dialect === "sqlite") {
+    const connection = new Database(":memory:");
+    return {
+      db: sqliteDrizzle(connection, { schema }),
+      execute: async (sql: string) => connection.exec(sql),
+      close: () => connection.close()
+    };
   }
+  if (!url) throw new Error(`Missing test database URL for ${dialect}`);
+  if (dialect === "mysql") {
+    const connection = await mysql.createConnection(url);
+    return {
+      db: mysqlDrizzle(connection, { schema, mode: "default" }),
+      execute: (sql: string) => connection.query(sql),
+      checkEmpty: async () => {
+        const [tables] = await connection.query("SHOW TABLES");
+        expect(tables).toHaveLength(0);
+      },
+      close: () => connection.end()
+    };
+  }
+  const connection = new pg.Pool({ connectionString: url, max: 1 });
+  return {
+    db: postgresDrizzle(connection, { schema }),
+    execute: (sql: string) => connection.query(sql),
+    checkEmpty: async () => {
+      const { rows } = await connection.query("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()");
+      expect(rows).toHaveLength(0);
+    },
+    close: () => connection.end()
+  };
 }
 
 it("describes all six tables by default and only the selected groups when requested", () => {
@@ -39,128 +93,173 @@ it("describes all six tables by default and only the selected groups when reques
 });
 
 it("generates BIGINT columns for all stored times in PostgreSQL", () => {
-  const { version, schemas } = getSchema();
-  const plan = createMigrationPlan("langfn", 0, version, diffTables(schemas, [], "langfn"));
   const sql = generateMigrationStatements(plan, schemas, "postgres").join("\n");
   expect(sql.match(/"(?:createdAt|updatedAt|startedAt|endedAt|expiresAt)" BIGINT/g)).toHaveLength(9);
 });
 
-describe("LangFn storage on the published SQLite schema", () => {
-  let sqlite: Database.Database;
-  let db: Adapter;
+const dialects: { dialect: Dialect; url?: string }[] = [
+  { dialect: "sqlite" },
+  { dialect: "mysql", url: process.env.LANGFN_TEST_MYSQL_URL },
+  { dialect: "postgres", url: process.env.LANGFN_TEST_POSTGRES_URL }
+];
 
-  beforeEach(() => {
-    const { version, schemas } = getSchema();
-    const changes = diffTables(schemas, [], "langfn");
-    const plan = createMigrationPlan("langfn", 0, version, changes);
-    sqlite = new Database(":memory:");
-    sqlite.exec(generateMigrationStatements(plan, schemas, "sqlite").join("\n"));
-    const schema = Object.fromEntries(schemas.map(({ modelName, fields }) => [
-      modelName,
-      sqliteTable(modelName, Object.fromEntries(Object.entries(fields).map(([name, field]) => [
-        name, sqliteColumn(field.fieldName ?? name, field)
-      ])))
-    ]));
-    db = drizzleAdapter({ db: drizzle(sqlite, { schema }), dialect: "sqlite", adapterSchema: schemas });
-  });
+for (const { dialect, url } of dialects) {
+  describe.runIf(dialect === "sqlite" || !!url)(`LangFn storage on the generated ${dialect} schema`, () => {
+    let connection: Awaited<ReturnType<typeof connect>>;
+    let db: Adapter;
 
-  afterEach(() => sqlite?.close());
-
-  it("preserves scoped traces and span times and enforces their identities", async () => {
-    const traces = new TraceStorage(db);
-    const trace = {
-      id: "test-storage-id", traceId: "test-trace", tenantId: "test-tenant", userId: "test-user",
-      kind: "completion", model: "test-model", provider: "test-provider", input: "hello",
-      output: "world", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
-      cost: { input: 1, output: 2, total: 3 }, metadata: { source: "test" },
-      status: "error", error: { message: "test error" }, createdAt: future
-    } as const;
-    await traces.saveTrace(trace);
-    expect(await traces.findOne(trace.traceId, { tenantId: trace.tenantId })).toEqual(trace);
-    await expect(traces.saveTrace({ ...trace, id: "other-id", tenantId: "other-tenant" }))
-      .rejects.toThrow(/unique constraint.*traceId/i);
-
-    const span = {
-      traceId: trace.traceId, spanId: "test-span", parentSpanId: "test-parent", name: "test-step",
-      metadata: { source: "test" }, status: "error", startedAt: future, endedAt: future + 1,
-      error: { message: "test error" }
-    } as const;
-    await traces.saveSpan(span);
-    expect(await db.findMany({ model: "langfn_trace_spans" })).toEqual([span]);
-    await expect(traces.saveSpan(span)).rejects.toThrow(/unique constraint.*spanId/i);
-    await traces.saveSpan({ ...span, traceId: "other-trace" });
-  });
-
-  it("stores unique unkeyed feedback IDs and deduplicates keyed retries", async () => {
-    const traces = new TraceStorage(db, { feedbackIds: true });
-    const scope = { tenantId: "test-tenant", userId: "test-user" };
-    await traces.saveTrace({ traceId: "test-trace", ...scope });
-    const feedback = {
-      traceId: "test-trace", scope, rating: 4, comment: "test feedback",
-      metadata: { source: "test" }, createdAt: future
-    };
-    await traces.saveFeedback(feedback);
-    await traces.saveFeedback(feedback);
-    const keyed = { ...feedback, clientKey: "test-client" };
-    const saved = await traces.saveFeedback(keyed);
-    expect(await traces.saveFeedback({ ...keyed, rating: 1 })).toEqual(saved);
-
-    const rows = await traces.listFeedback(feedback.traceId);
-    expect(rows).toHaveLength(3);
-    expect(rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ ...feedback, ...scope, clientKey: null }),
-      expect.objectContaining({ ...keyed, ...scope })
-    ]));
-    const ids = sqlite.prepare("SELECT id FROM langfn_trace_feedback").pluck().all();
-    expect(ids.every((id) => typeof id === "string" && id.startsWith("feedback_"))).toBe(true);
-    expect(new Set(ids).size).toBe(3);
-  });
-
-  it("round-trips prompts through the registry", async () => {
-    const registry = new PromptRegistry(db);
-    const prompt = new PromptTemplate({
-      template: "Hello {name}", variables: ["name"], description: "Test prompt",
-      tags: ["test"], metadata: { source: "test" }
+    beforeAll(async () => {
+      connection = await connect(dialect, url);
+      await connection.checkEmpty?.();
+      for (const statement of generateMigrationStatements(plan, schemas, dialect).filter(Boolean)) {
+        await connection.execute(statement);
+      }
+      db = drizzleAdapter({ db: connection.db, dialect, adapterSchema: schemas });
     });
-    const saved = await registry.save("test-prompt", prompt, { version: "1.0.0" });
-    const loaded = await registry.load("test-prompt");
-    expect(loaded).toEqual(saved);
-    expect(loaded.format({ name: "Ada" })).toBe("Hello Ada");
-    expect(await db.findMany({ model: "langfn_prompts" })).toEqual([
-      expect.objectContaining({ id: "test-prompt:1.0.0", createdAt: expect.any(Number), updatedAt: expect.any(Number) })
-    ]);
-  });
 
-  it("stores and updates cache entries with and without a namespace", async () => {
-    for (const namespace of [undefined, "test-namespace"]) {
-      const now = () => future / 1000;
-      const cache = new ResponseCache(db, { namespace, now, ttl: 60 });
-      await cache.set("hello", "test-model", "test-provider", { answer: "old" });
-      await cache.set("hello", "test-model", "test-provider", { answer: "new" });
-      expect(await cache.get("hello", "test-model", "test-provider")).toEqual({ answer: "new" });
-    }
-    expect(await db.findMany({ model: "langfn_cache" })).toEqual(expect.arrayContaining(
-      [null, "test-namespace"].map((namespace) => expect.objectContaining({
-        key: expect.any(String), value: { answer: "new" }, namespace, createdAt: future / 1000,
-        expiresAt: future / 1000 + 60
-      }))
-    ));
-  });
+    beforeEach(async () => {
+      for (const { modelName } of schemas) {
+        await connection.execute(`DELETE FROM ${modelName}`);
+      }
+    });
 
-  it("round-trips document embeddings through the reference vector store", async () => {
-    const vector = [1, 0];
-    const document = { content: "Test document", metadata: { kind: "test" } };
-    const store = new DbVectorStore(db, {
-      embedQuery: async () => vector,
-      embedDocuments: async (texts) => texts.map(() => vector)
-    }, { namespace: "test-documents" });
-    await store.addDocuments([document]);
-    expect(await store.search("hello", { filter: document.metadata })).toEqual([{ ...document, score: 1 }]);
-    expect(await db.findMany({ model: "langfn_documents" })).toEqual([
-      expect.objectContaining({ ...document, id: expect.any(String), embedding: vector,
-        namespace: "test-documents", createdAt: expect.any(Number) })
-    ]);
+    afterAll(async () => { await connection?.close(); });
+
+    it("preserves scoped traces and span times and enforces their identities", async () => {
+      const traces = new TraceStorage(db);
+      const trace = {
+        id: "test-storage-id", traceId: "🧪".repeat(255), tenantId: "test-tenant", userId: "test-user",
+        kind: "completion", model: "test-model", provider: "test-provider", input: "hello",
+        output: "world", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+        cost: { input: 1, output: 2, total: 3 }, metadata: { source: "test" },
+        status: "error", error: { message: "test error" }, createdAt: future
+      } as const;
+      await traces.saveTrace(trace);
+      expect(await traces.findOne(trace.traceId, { tenantId: trace.tenantId })).toEqual(trace);
+      await expect(traces.saveTrace({ ...trace, id: "other-id", tenantId: "other-tenant" }))
+        .rejects.toThrow(/unique|duplicate/i);
+
+      const span = {
+        traceId: trace.traceId, spanId: "🧪".repeat(255), parentSpanId: "test-parent", name: "test-step",
+        metadata: { source: "test" }, status: "error", startedAt: future, endedAt: future + 1,
+        error: { message: "test error" }
+      } as const;
+      await traces.saveSpan(span);
+      expect(await db.findMany({ model: "langfn_trace_spans" })).toEqual([span]);
+      await expect(traces.saveSpan(span)).rejects.toThrow(/unique|duplicate/i);
+      await traces.saveSpan({ ...span, traceId: "other-trace" });
+    });
+
+    it("stores unique unkeyed feedback IDs and deduplicates keyed retries", async () => {
+      const traces = new TraceStorage(db, { feedbackIds: true });
+      const scope = { tenantId: "test-tenant", userId: "test-user" };
+      await traces.saveTrace({ traceId: "test-trace", ...scope });
+      const feedback = {
+        traceId: "test-trace", scope, rating: 4, comment: "test feedback",
+        metadata: { source: "test" }, createdAt: future
+      };
+      await traces.saveFeedback(feedback);
+      await traces.saveFeedback(feedback);
+      const keyed = { ...feedback, clientKey: "test-client" };
+      const saved = await traces.saveFeedback(keyed);
+      expect(await traces.saveFeedback({ ...keyed, rating: 1 })).toEqual(saved);
+
+      const rows = await traces.listFeedback(feedback.traceId);
+      expect(rows).toHaveLength(3);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ...feedback, ...scope, clientKey: null }),
+        expect.objectContaining({ ...keyed, ...scope })
+      ]));
+      const stored = await db.findMany<{ id: string }>({ model: "langfn_trace_feedback" });
+      const ids = stored.map(({ id }) => id);
+      expect(ids.every((id) => typeof id === "string" && id.startsWith("feedback_"))).toBe(true);
+      expect(new Set(ids).size).toBe(3);
+    });
+
+    it("reads back fractional, zero, negative, and whole feedback ratings as numbers", async () => {
+      const traces = new TraceStorage(db, { feedbackIds: true });
+      const traceId = "test-rated-trace";
+      const ratings = [4.5, 0, -1, 0.1, 5];
+      await traces.saveTrace({ traceId });
+      for (const [index, rating] of ratings.entries()) {
+        await traces.saveFeedback({ traceId, rating, createdAt: future - index });
+      }
+      expect((await traces.listFeedback(traceId)).map(({ rating }) => rating)).toEqual(ratings);
+    });
+
+    it("round-trips prompts through the registry", async () => {
+      const registry = new PromptRegistry(db);
+      const prompt = new PromptTemplate({
+        template: "Hello {name}", variables: ["name"], description: "Test prompt",
+        tags: ["test"], metadata: { source: "test" }
+      });
+      const saved = await registry.save("test-prompt", prompt, { version: "1.0.0" });
+      const loaded = await registry.load("test-prompt");
+      expect(loaded).toEqual(saved);
+      expect(loaded.format({ name: "Ada" })).toBe("Hello Ada");
+      expect(await db.findMany({ model: "langfn_prompts" })).toEqual([
+        expect.objectContaining({ id: "test-prompt:1.0.0", createdAt: expect.any(Number), updatedAt: expect.any(Number) })
+      ]);
+    });
+
+    it("stores and updates cache entries with and without a namespace", async () => {
+      const namespaceWithMaxLength = "🧪".repeat(255);
+      for (const namespace of [undefined, namespaceWithMaxLength]) {
+        const now = () => future / 1000;
+        const cache = new ResponseCache(db, { namespace, now, ttl: 60, keyPrefix: "🧪".repeat(190) });
+        await cache.set("hello", "test-model", "test-provider", { answer: "old" });
+        await cache.set("hello", "test-model", "test-provider", { answer: "new" });
+        expect(await cache.get("hello", "test-model", "test-provider")).toEqual({ answer: "new" });
+      }
+      expect(await db.findMany({ model: "langfn_cache" })).toEqual(expect.arrayContaining(
+        [null, namespaceWithMaxLength].map((namespace) => expect.objectContaining({
+          key: expect.any(String), value: { answer: "new" }, namespace, createdAt: future / 1000,
+          expiresAt: future / 1000 + 60
+        }))
+      ));
+    });
+
+    it("round-trips document embeddings through the reference vector store", async () => {
+      const vector = [1, 0];
+      const document = { content: "Test document", metadata: { kind: "test" } };
+      const store = new DbVectorStore(db, {
+        embedQuery: async () => vector,
+        embedDocuments: async (texts) => texts.map(() => vector)
+      }, { namespace: "test-documents" });
+      await store.addDocuments([document]);
+      expect(await store.search("hello", { filter: document.metadata })).toEqual([{ ...document, score: 1 }]);
+      expect(await db.findMany({ model: "langfn_documents" })).toEqual([
+        expect.objectContaining({ ...document, id: expect.any(String), embedding: vector,
+          namespace: "test-documents", createdAt: expect.any(Number) })
+      ]);
+    });
   });
+}
+
+it("rejects oversized storage keys before writing to an adapter", async () => {
+  const db = memoryAdapter({ debug: false });
+  const write = vi.spyOn(db, "create");
+  const upsert = vi.spyOn(db, "upsert");
+  const traces = new TraceStorage(db);
+  const oversized = "🧪".repeat(256);
+  const span = { traceId: "test-trace", spanId: "test-span", name: "test-step", status: "ok" as const,
+    startedAt: future, endedAt: future + 1 };
+  const cases = [
+    [() => traces.saveTrace({ traceId: "test-trace", id: oversized }), "Trace storage ID"],
+    [() => traces.saveTrace({ traceId: oversized, id: "test-id" }), "Trace ID"],
+    [() => traces.saveSpan({ ...span, traceId: oversized }), "Trace ID"],
+    [() => traces.saveSpan({ ...span, spanId: oversized }), "Span ID"],
+    [() => traces.saveFeedback({ traceId: oversized, rating: 4.5 }), "Trace ID"],
+    [() => new PromptRegistry(db).save(oversized, new PromptTemplate({ template: "Hello" }), { version: "1.0.0" }),
+      "Prompt name and version (including separator)"],
+    [() => new ResponseCache(db, { keyPrefix: oversized }).set("hello", "test-model", "test-provider", 1), "Cache key"],
+    [() => new ResponseCache(db, { namespace: oversized }).set("hello", "test-model", "test-provider", 1), "Cache namespace"]
+  ] as const;
+  for (const [save, field] of cases) {
+    await expect(save()).rejects.toThrow(`${field} must contain at most 255 characters`);
+  }
+  expect(write).not.toHaveBeenCalled();
+  expect(upsert).not.toHaveBeenCalled();
 });
 
 it("keeps the legacy unkeyed feedback write free of an ID", async () => {

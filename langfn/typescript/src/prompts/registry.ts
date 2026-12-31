@@ -1,6 +1,7 @@
 import type { Adapter, WhereClause } from "@superfunctions/db";
 
 import { LangFnError, ValidationError } from "../core/errors.js";
+import { assertStorageKeyLength } from "../schema.js";
 import { PromptTemplate } from "./template.js";
 
 export interface PromptRecord {
@@ -47,9 +48,11 @@ export class PromptRegistry {
     }
   ): Promise<PromptTemplate> {
     parseSemver(options.version);
+    const id = `${name}:${options.version}`;
+    assertStorageKeyLength(id, "Prompt name and version (including separator)");
     const now = Date.now();
     const record: PromptRecord = {
-      id: `${name}:${options.version}`,
+      id,
       name,
       version: options.version,
       template: prompt.template,

@@ -1,4 +1,14 @@
 import type { FieldSchema, TableSchema } from "@superfunctions/db";
+import { ValidationError } from "./core/errors.js";
+
+// Two 255-character keys take at most 2040 bytes in a MySQL utf8mb4 index.
+const STORAGE_KEY_MAX_LENGTH = 255;
+
+export function assertStorageKeyLength(value: string, field: string): void {
+  if (Array.from(value).length > STORAGE_KEY_MAX_LENGTH) {
+    throw new ValidationError(`${field} must contain at most ${STORAGE_KEY_MAX_LENGTH} characters`);
+  }
+}
 
 function epoch(): FieldSchema {
   return {
@@ -14,8 +24,8 @@ const storageSchemas = {
     {
       modelName: "langfn_traces",
       fields: {
-        id: { type: "string", required: true },
-        traceId: { type: "string", required: true, unique: true },
+        id: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
+        traceId: { type: "string", required: true, unique: true, maxLength: STORAGE_KEY_MAX_LENGTH },
         tenantId: { type: "string" },
         userId: { type: "string" },
         kind: { type: "string" },
@@ -23,7 +33,7 @@ const storageSchemas = {
         model: { type: "string" },
         input: { type: "string" },
         output: { type: "string" },
-        usage: { type: "json" },
+        usage: { type: "json", fieldName: "token_usage" },
         cost: { type: "json" },
         metadata: { type: "json" },
         status: { type: "string" },
@@ -34,8 +44,8 @@ const storageSchemas = {
     {
       modelName: "langfn_trace_spans",
       fields: {
-        traceId: { type: "string", required: true },
-        spanId: { type: "string", required: true },
+        traceId: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
+        spanId: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
         parentSpanId: { type: "string" },
         name: { type: "string", required: true },
         metadata: { type: "json" },
@@ -51,13 +61,13 @@ const storageSchemas = {
     {
       modelName: "langfn_trace_feedback",
       fields: {
-        id: { type: "string", required: true },
-        traceId: { type: "string", required: true },
+        id: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
+        traceId: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
         clientKey: { type: "string" },
         tenantId: { type: "string" },
         userId: { type: "string" },
         scope: { type: "json" },
-        rating: { type: "number", required: true },
+        rating: { type: "json", required: true },
         comment: { type: "string" },
         metadata: { type: "json" },
         createdAt: epoch()
@@ -68,7 +78,7 @@ const storageSchemas = {
     {
       modelName: "langfn_prompts",
       fields: {
-        id: { type: "string", required: true },
+        id: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
         name: { type: "string", required: true },
         version: { type: "string", required: true },
         template: { type: "string", required: true },
@@ -85,9 +95,9 @@ const storageSchemas = {
     {
       modelName: "langfn_cache",
       fields: {
-        key: { type: "string", required: true, unique: true },
+        key: { type: "string", required: true, unique: true, fieldName: "cache_key", maxLength: STORAGE_KEY_MAX_LENGTH },
         value: { type: "json" },
-        namespace: { type: "string" },
+        namespace: { type: "string", maxLength: STORAGE_KEY_MAX_LENGTH },
         // ResponseCache stores seconds. The epoch codec preserves the supplied number.
         expiresAt: epoch(),
         createdAt: epoch()
@@ -101,7 +111,7 @@ const storageSchemas = {
     {
       modelName: "langfn_documents",
       fields: {
-        id: { type: "string", required: true },
+        id: { type: "string", required: true, maxLength: STORAGE_KEY_MAX_LENGTH },
         content: { type: "string", required: true },
         embedding: { type: "json", required: true },
         metadata: { type: "json", required: true },

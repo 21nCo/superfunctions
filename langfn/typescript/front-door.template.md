@@ -106,10 +106,20 @@ export const traceSchema = getSchema({ include: ["traces"] });
 const traceStorage = new TraceStorage(db, { feedbackIds: true });
 ```
 
-Omit `include` for all six tables. The available parts are `traces`, `prompts`, `cache`, and `documents`.
-The host provisions the tables and passes its adapter as the first constructor argument. Enable `feedbackIds`
-for the published trace schema. Apps with their own tables can keep their current setup. Trace IDs must be
-unique across tenants within a table.
+Omit `include` for all six tables.
+
+| Part | Tables | What they store |
+| --- | --- | --- |
+| `traces` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` | Traces, spans, and feedback with fractional ratings |
+| `prompts` | `langfn_prompts` | Versioned prompt templates |
+| `cache` | `langfn_cache` | Cached responses with expiry times in seconds |
+| `documents` | `langfn_documents` | Documents and embeddings for the reference vector store |
+
+Pass your configured adapter as the first constructor argument. When defining ORM mappings, use the
+physical column names `token_usage` for trace `usage` and `cache_key` for cache `key`.
+Enable `feedbackIds` with the generated trace tables. Trace IDs must be unique across tenants within a table.
+Writes reject trace and span IDs, combined prompt name and version IDs, and cache keys and namespaces
+longer than 255 characters.
 
 ## Documentation
 
