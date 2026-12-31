@@ -151,6 +151,45 @@ for (const entry of liveSqlCases) {
       })).resolves.toMatchObject({ checkpoint: { cursor: 'final' } });
     }, long);
 
+    it('preserves both jobs when two workers insert the first checkpoint', async () => {
+      const resource = 'first-checkpoint';
+      const workers = [{ id: 'first-a', fetchedCount: 3 }, { id: 'first-b', fetchedCount: 7 }];
+      for (const { id } of workers) {
+        await storage.createSyncJob(job(id, { resource, status: 'running', claimToken: `test-claim-${id}` }));
+      }
+      let arrivals = 0;
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => { release = resolve; });
+      const sync = new AdapterRuntimeStorage({
+        ...live.adapter,
+        transaction: (callback) => live.adapter.transaction((trx) => callback({
+          ...trx,
+          async findOne(params) {
+            const row = await trx.findOne<any>(params);
+            if (params.model === syncCheckpoints && !row) {
+              if (++arrivals === workers.length) release();
+              await ready;
+            }
+            return row;
+          },
+        })),
+      } as typeof live.adapter);
+
+      const writes = await Promise.all(workers.map(({ id, fetchedCount }) =>
+        sync.checkpointClaimedSyncJob(id, `test-claim-${id}`, { status: 'completed', cursor: id, fetchedCount }, {
+          provider: 'fixture', connectionId: 'test-connection', resource, checkpoint: { cursor: id },
+        })));
+      expect(arrivals).toBe(2);
+      expect(writes).toMatchObject(workers.map((worker) => ({ ...worker, status: 'completed' })));
+      for (const worker of workers) {
+        await expect(storage.getSyncJob(worker.id)).resolves.toMatchObject({ ...worker, status: 'completed' });
+      }
+      const checkpoints = await live.db.selectFrom('plugfn_sync_checkpoints').select('id').where('resource', '=', resource).execute();
+      expect(checkpoints).toHaveLength(1);
+      const row = await storage.getSyncCheckpoint('test-connection', resource);
+      expect(workers.map(({ id }) => ({ cursor: id }))).toContainEqual(row?.checkpoint);
+    }, long);
+
     it.runIf(entry.dialect === 'mysql' || entry.orm === 'prisma')(
       'rolls back a terminal write when the adapter cannot confirm its count', async () => {
         const id = 'uncertain-checkpoint';
