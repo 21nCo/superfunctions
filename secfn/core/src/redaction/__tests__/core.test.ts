@@ -692,6 +692,8 @@ describe("Authorization echoes (SEC-75)", () => {
     ["quotes and a comma on a typed fold after a marker", `Authorization: string\n ${marker} Custom "testcred,tail"`, "testcred,tail"],
     ["a third line after a type and a scheme", `Authorization: string\n Basic\n Token '${credential}'`, credential],
     ["single quotes around a comma", "Authorization: Token 'testcred,tail' rejected", "testcred,tail"],
+    ["a known scheme and a quoted phrase on a fold", 'Authorization: Digest\n Bearer "test cred two"', "test cred two"],
+    ["a known scheme and a quoted word on a fold", "Authorization: Token\n Basic 'testcredential'", "testcredential"],
     ["prose after a two-word placeholder", `Authorization: [not shown] ${credential} rejected`, credential],
   ])("remembers a credential with %s", (_name, line, value) => {
     const context = createRedactionContext();
@@ -746,11 +748,12 @@ describe("Authorization echoes (SEC-75)", () => {
   });
 
   // Quotes written fewer times after each header, so none has a closing one written as often.
-  const fewerQuotes = (header: string, quote: string) =>
-    Array.from({ length: 190 }, (_, index) => `${header}${quote.repeat(190 - index)}x `).join("");
+  const fewerQuotes = (header: string, quote: string, end = "x ") =>
+    Array.from({ length: 190 }, (_, index) => `${header}${quote.repeat(190 - index)}${end}`).join("");
   it.each([
     ["escaped double quotes", fewerQuotes(`Authorization: ${marker} `, '\\"')],
     ["escaped single quotes", fewerQuotes(`Authorization: ${marker} `, "\\'")],
+    ["escaped double quotes on a typed fold", fewerQuotes(`Authorization: string\\n ${marker} `, '\\"', "x\\n")],
     ["escaped double quotes after a placeholder", fewerQuotes("Authorization: [x] ", '\\"')],
   ])("reads headers with ever fewer %s in linear work", (_name, text) => {
     const context = createRedactionContext();

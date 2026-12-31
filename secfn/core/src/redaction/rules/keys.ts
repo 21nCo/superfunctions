@@ -1303,17 +1303,19 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
   };
   /**
    * Whether what starts at `from` is quoted or looks generated, so prose after a word is not read as its credential.
-   * A phrase in quotes is prose too, and without a marker before it (`folded`) so is a quoted word of letters alone.
+   * After a word that names no scheme (`named`), a phrase in quotes is prose too, and without a marker before it
+   * (`folded`) so is a quoted word of letters alone.
    */
-  const credentialLike = (from: number, to: number, quotes: Quotes, folded = false): boolean => {
+  const credentialLike = (from: number, to: number, quotes: Quotes, named = false, folded = false): boolean => {
     const quoted = opensQuote(input, from, work);
+    if (quoted && named) return true;
     let start = from;
     while (quoted && start < to && (input[start] === "\\" || input[start] === '"' || input[start] === "'")) start += 1;
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end]) && !((quoted || quotes.single !== null) && input[end] === "'")) end += 1;
     work.step(2 * (end - from) + 1);
     const word = written.slice(start, end);
-    if (PLAIN_WORD.test(word)) return false;
+    if (!named && PLAIN_WORD.test(word)) return false;
     if (!quoted) return isOpaque(word);
     return !(end < to && headerBlank(input[end])) && !(folded && /^[A-Za-z]*$/.test(word));
   };
@@ -1333,10 +1335,10 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     return end;
   };
   /**
-   * Remembers what the first reading leaves out of the credential at `start`: one it takes for a parameter, one inside
+   * Remembers what the first reading leaves out of the credential at `start`, in the value at `from`: one it takes for a parameter, one inside
    * single quotes, and its part before an apostrophe.
    */
-  const learnAgain = (start: number, to: number, quotes: Quotes, scheme: string, replaced: boolean): void => {
+  const learnAgain = (from: number, start: number, to: number, quotes: Quotes, scheme: string, replaced: boolean): void => {
     let end = start;
     while (end < to && !CREDENTIAL_END.test(input[end])) end += 1;
     work.step(end - start + 1);
@@ -1348,16 +1350,19 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
       add(start, end, true);
       if (quote >= 0) add(start, quote, true);
     }
-    // Double quotes are part of a value only on a line folded after a type, which is read whole. Elsewhere the value ends
-    // before its line does, and the rest of the line is not read again for it.
-    if (replaced && end < to && (to === input.length || isBreak(to)) && opensQuote(input, start, work) && input[start] !== "'") {
-      learnContinuation(start, quotes, start);
-    }
+    // Double quotes are part of a value only on a line folded after a type, which is read whole; any other value ends
+    // before them. The first reading has the ones after that line's first word.
+    let mark = start;
+    while (replaced && mark < to && input[mark] === "\\") mark += 1;
+    work.step(mark - start);
+    if (replaced && mark < to && input[mark] === '"' && wordAt(from, to)[1] !== start) learnContinuation(start, quotes, start);
     if (token[0] !== "'") return;
     let open = start;
     while (open < end && input[open] === "'") open += 1;
     let close = open;
-    while (close < to && input[close] !== "'" && !headerBlank(input[close])) close += 1;
+    // After a word that names no scheme, a phrase in quotes is prose (`user 'first name' not found`).
+    const phrase = scheme === "" || isSchemeName(scheme);
+    while (close < to && input[close] !== "'" && (phrase || !headerBlank(input[close]))) close += 1;
     work.step(close - start + 1);
     if (open < end && close < to && input[close] === "'") add(open, close, true);
   };
@@ -1389,13 +1394,13 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     inHeader = outer && closed === to;
     // A first word that names no scheme may be the credential itself, before prose.
     if (replaced || (next < to && TOKEN68.test(first) && !SCHEME_TOKEN.test(first) && !PLAIN_WORD.test(first))) learnToken(start, to, quotes, true);
-    if (replaced || (closed === to && first.includes("'"))) learnAgain(start, to, quotes, "", replaced);
+    if (replaced || (closed === to && first.includes("'"))) learnAgain(from, start, to, quotes, "", replaced);
     if (next < to && (!replaced || named || (SCHEME_TOKEN.test(first) && !PLAIN_START.test(first) && credentialLike(next, to, quotes)))) {
       start = next;
       while (skip(markerEnd(start, to)));
       // The first reading has this word already unless a marker or placeholder came before it.
       if (replaced) learnToken(start, to, quotes, false);
-      learnAgain(start, to, quotes, first.toLowerCase(), replaced);
+      learnAgain(from, start, to, quotes, first.toLowerCase(), replaced);
     }
     inHeader = outer;
     if (folds) secondFold(from, to, next === to && !replaced, next === to && replaced && named, quotes);
@@ -1435,7 +1440,7 @@ export function keyFindings(view: View, fields: FieldRules, work: Work, mode: Mo
     work.step(next - content + 1);
     const scheme = written.slice(content, word);
     if (!SCHEME_TOKEN.test(scheme) || PLAIN_START.test(scheme)) return;
-    if (!credentialLike(next, input.length, quotes, !labels) || declares(content)) return;
+    if (!credentialLike(next, input.length, quotes, isSchemeName(scheme), !labels) || declares(content)) return;
     learnContinuation(at, quotes, next);
     learnBeforeQuote(next, input.length, quotes);
   };
