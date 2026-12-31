@@ -69,7 +69,7 @@ export interface LiveSqlDatabase {
 /** Creates a database with a name of its own, the tables the CLI generates for `library`, and the adapter of `entry` on it. */
 export async function openLiveSqlDatabase(
   entry: LiveSqlCase, library: string, schemas: TableSchema[], prepareDdl: (statement: string) => string = (statement) => statement,
-  prismaTransactionIsolation?: 'ReadCommitted',
+  resolveAdapter?: (orm: LiveSqlCase['orm']) => string,
 ): Promise<LiveSqlDatabase> {
   const mysql = entry.dialect === 'mysql';
   const url = new URL(servers[entry.dialect]!);
@@ -104,15 +104,19 @@ export async function openLiveSqlDatabase(
     }
 
     if (entry.orm === 'prisma') {
-      const prisma = await openPrisma(entry.dialect, url.href, library, schemas, undo, prismaTransactionIsolation);
-      const { prismaAdapter } = await import('../src/adapters/prisma/index.js');
+      const prisma = await openPrisma(entry.dialect, url.href, library, schemas, undo);
+      const { prismaAdapter } = resolveAdapter
+        ? await import(/* @vite-ignore */ resolveAdapter('prisma'))
+        : await import('../src/adapters/prisma/index.js');
       const modelMap = Object.fromEntries(schemas.map(({ modelName }) => [modelName, modelName]));
       return { db, close, adapter: prismaAdapter({ prisma, provider: mysql ? 'mysql' : 'postgresql', modelMap, adapterSchema: schemas }) };
     }
     const client = await openKysely(entry.dialect, url.href, entry.changedRows);
     if (entry.orm === 'kysely') {
       undo.push(() => client.db.destroy());
-      const { kyselyAdapter } = await import('../src/adapters/kysely/index.js');
+      const { kyselyAdapter } = resolveAdapter
+        ? await import(/* @vite-ignore */ resolveAdapter('kysely'))
+        : await import('../src/adapters/kysely/index.js');
       const schema = Object.fromEntries(schemas.map(({ modelName }) => [modelName, resolvePhysicalTableName(library, modelName)]));
       const named = client.db.withPlugin(await generatedNames(library, schemas));
       const adapterSchema = schemas.map((table) => ({
@@ -123,7 +127,9 @@ export async function openLiveSqlDatabase(
       return { db, close, adapter: kyselyAdapter({ db: named, dialect: entry.dialect, schema, adapterSchema }) };
     }
     undo.push(() => mysql ? client.pool.promise().end() : client.pool.end());
-    const { drizzleAdapter } = await import('../src/adapters/drizzle/index.js');
+    const { drizzleAdapter } = resolveAdapter
+      ? await import(/* @vite-ignore */ resolveAdapter('drizzle'))
+      : await import('../src/adapters/drizzle/index.js');
     const drizzle = await openDrizzle(entry.dialect, client.pool, library, schemas);
     return { db, close, adapter: drizzleAdapter({ db: drizzle, dialect: entry.dialect, adapterSchema: schemas }) };
   } catch (error) {
@@ -202,8 +208,7 @@ async function openDrizzle(dialect: LiveSqlCase['dialect'], pool: any, library: 
 }
 
 async function openPrisma(
-  dialect: LiveSqlCase['dialect'], url: string, library: string, schemas: TableSchema[],
-  undo: Array<() => Promise<unknown>>, transactionIsolation?: 'ReadCommitted',
+  dialect: LiveSqlCase['dialect'], url: string, library: string, schemas: TableSchema[], undo: Array<() => Promise<unknown>>
 ): Promise<any> {
   const cli = resolve(prismaCli!);
   const directory = await mkdtemp(join(dirname(dirname(dirname(cli))), 'sf-live-client-'));
@@ -225,10 +230,7 @@ async function openPrisma(
     cwd: directory, timeout: 60_000, env: { ...process.env, PRISMA_GENERATE_SKIP_AUTOINSTALL: 'true', PRISMA_HIDE_UPDATE_MESSAGE: 'true' }
   });
   const { PrismaClient } = await import(/* @vite-ignore */ pathToFileURL(join(directory, 'client/index.js')).href);
-  const prisma = new PrismaClient({
-    datasourceUrl: url,
-    ...(transactionIsolation && { transactionOptions: { isolationLevel: transactionIsolation } }),
-  });
+  const prisma = new PrismaClient({ datasourceUrl: url });
   undo.push(() => prisma.$disconnect());
   return prisma;
 }

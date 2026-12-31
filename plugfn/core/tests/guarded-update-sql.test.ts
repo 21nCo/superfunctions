@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from '../../../packages/db/test-support/live-sql.js';
 import { getSchema } from '../src/schema.js';
@@ -8,6 +10,7 @@ import { AdapterRuntimeStorage } from '../src/storage/runtime-storage.js';
 const HOUR = 60 * 60 * 1000;
 const at = new Date('2026-01-01T10:00:00.000Z');
 const long = 40_000;
+const requireFromPlugFn = createRequire(import.meta.url);
 
 const delivery = (id: string, over: Record<string, unknown> = {}): any => ({
   id, receiptId: `receipt-${id}`, status: 'pending', attempts: 0, createdAt: at, updatedAt: at, ...over
@@ -39,7 +42,8 @@ for (const entry of liveSqlCases) {
     beforeAll(async () => {
       // The MySQL migration generator leaves this reserved column unquoted.
       live = await openLiveSqlDatabase(entry, 'plugfn', schemas, (ddl) =>
-        entry.dialect === 'mysql' ? ddl.replace(/^(\s*)cursor(?= TEXT)/m, '$1`cursor`') : ddl);
+        entry.dialect === 'mysql' ? ddl.replace(/^(\s*)cursor(?= TEXT)/m, '$1`cursor`') : ddl,
+      (orm) => pathToFileURL(requireFromPlugFn.resolve(`@superfunctions/db/adapters/${orm}`)).href);
       storage = createPlugFnDatabaseAdapter({ database: live.adapter as any });
     }, 90_000);
     afterAll(async () => { await live?.close(); }, 90_000);
@@ -128,29 +132,16 @@ for (const entry of liveSqlCases) {
 
     it('settles a claimed sync job with its checkpoint once', async () => {
       await storage.createSyncJob(job('checkpoint', { status: 'running', claimToken: 'test-checkpoint-claim', updatedAt: new Date() }));
-      const rawMysql = entry.orm === 'kysely' && entry.dialect === 'mysql';
-      const checkpointSchema = schemas.find(({ modelName }) => modelName === syncCheckpoints)!;
-      const physical = (record: Record<string, unknown>) => Object.fromEntries(
-        Object.entries(record).map(([field, value]) => [checkpointSchema.fields[field]?.fieldName ?? field, value])
-      );
-      const checkpointRuntime = entry.orm === 'prisma' || rawMysql ? new AdapterRuntimeStorage({
-        ...live.adapter,
-        transaction: (callback) => live.adapter.transaction((trx) => callback({
-          ...trx,
-          upsert: (params) => rawMysql
-            // Kysely MySQL upsert emits raw SQL that bypasses the column mapping plugin.
-            ? trx.upsert({ ...params, create: physical(params.create), update: physical(params.update) })
-            // Prisma's upsert uses the first WHERE field. The failure case below keeps the compound guard.
-            : trx.upsert({ ...params, where: [{ field: 'id', operator: 'eq', value: params.create.id }] }),
-        })),
-      } as typeof live.adapter) : runtime();
-      const settle = (cursor: string) => checkpointRuntime.checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', { status: 'completed', cursor }, {
+      const settle = (cursor: string) => runtime().checkpointClaimedSyncJob('checkpoint', 'test-checkpoint-claim', { status: 'completed', cursor }, {
         provider: 'fixture', connectionId: 'test-connection', resource: 'checkpoint', checkpoint: { cursor }
       });
       const settled = (await Promise.all([settle('a'), settle('b')])).filter(Boolean);
       expect(settled).toMatchObject([{ id: 'checkpoint', status: 'completed' }]);
       expect(await storage.getSyncCheckpoint('test-connection', 'checkpoint')).toMatchObject({ checkpoint: { cursor: settled[0]!.cursor } });
       expect(await settle('c')).toBeNull();
+      await expect(runtime().upsertSyncCheckpoint({
+        provider: 'fixture', connectionId: 'test-connection', resource: 'checkpoint', checkpoint: { cursor: 'final' },
+      })).resolves.toMatchObject({ checkpoint: { cursor: 'final' } });
     }, long);
 
     it.runIf(entry.dialect === 'mysql' || entry.orm === 'prisma')(
