@@ -102,7 +102,7 @@ describe('a catalog that differs from the signed bytes', () => {
     const { buildRegistry } = await load({ payload });
     const payloadOverride = payload.replace(replacementCharacter, unpairedSurrogate);
     expect(payloadOverride).not.toBe(payload);
-    expect(Buffer.from(payloadOverride, 'utf8')).toEqual(Buffer.from(payload, 'utf8'));
+    expect(Buffer.from(payloadOverride, 'utf8').equals(Buffer.from(payload, 'utf8'))).toBe(true);
     const registry = buildRegistry(undefined, { payloadOverride });
     expect(registry.trust.ok).toBe(true);
     expect(registry.artifacts).toEqual(buildRegistry().artifacts);
