@@ -17,9 +17,9 @@ For a database-backed adapter, install its ORM or query builder and any driver y
 
 ## Create and read a record
 
-With Node.js 20 or later, save this as `example.mjs`:
+With Node.js 22.18 or later, save this as `example.mts`:
 
-```js
+```ts
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 
 const db = memoryAdapter();
@@ -32,7 +32,7 @@ const user = await db.findOne({
 console.log(user?.email);
 ```
 
-Run `node example.mjs`. It prints `user@example.com`.
+Run `node example.mts`. It prints `user@example.com`.
 
 Keep the memory adapter for tests or temporary process-local state. In a service, construct a durable adapter at startup and pass its `Adapter` instance into the code that works with records.
 

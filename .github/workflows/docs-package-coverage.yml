@@ -3,6 +3,7 @@ name: Docs package coverage
 on:
   pull_request:
     branches: [dev]
+    types: [opened, synchronize, reopened, edited]
   merge_group:
     branches: [dev]
 

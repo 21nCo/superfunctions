@@ -25,6 +25,9 @@ if (eventName === "workflow_dispatch") {
   if (!environment) fail(`Invalid docs environment: ${inputEnvironment}`);
   if (environment === "live") assertLiveTag(refType, refName);
   products = parseProducts(inputProduct, { existingOnly: inputProduct === "all", environment });
+  if (environment === "live" && products.includes("superfunctions") && productFromLiveTag(refName) !== "superfunctions") {
+    fail("Superfunctions docs must deploy from their dedicated live tag.");
+  }
 } else if (refType === "tag") {
   environment = "live";
   const product = productFromLiveTag(refName);

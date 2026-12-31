@@ -129,7 +129,7 @@ test("covers a CLI-only front door explicitly documented on its scoped CLI page"
     })),
     write("release-packages.json", JSON.stringify([
       { slug: "example", name: cli, path: "packages/example" },
-      { slug: "example-cli", name: bare, path: "packages/example-cli" },
+      { slug: "example-cli", name: bare, path: "packages/example-cli", kind: "bare", cli: "example" },
     ])),
     write("packages/example/package.json", JSON.stringify({ name: cli })),
     write("packages/example-cli/package.json", JSON.stringify({

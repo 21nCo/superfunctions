@@ -302,7 +302,10 @@ export async function resolvePackageSource(name, registry, { readManifest, ...so
 
 export async function resolveCliFrontDoor(name, cli, sources) {
   const { manifest, registered } = await resolvePackageSource(name, "npm", sources);
-  if (!registered || manifest.frontDoor?.cli !== cli || manifest.frontDoor?.core || !manifest.bin?.[name]) {
+  const entry = sources.releases.find((release) => release.name === name);
+  const cliEntry = sources.releases.find((release) => release.slug === entry?.cli);
+  if (!registered || entry?.kind !== "bare" || entry.core || cliEntry?.name !== cli ||
+      manifest.frontDoor?.cli !== cli || manifest.frontDoor?.core || !manifest.bin?.[name]) {
     throw new Error(`${name} is not a registered CLI front door for ${cli}`);
   }
 }

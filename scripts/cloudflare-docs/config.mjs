@@ -312,7 +312,7 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
     return available.filter((productId) => environment !== "live" || !docsProducts[productId].liveExplicitOnly);
   }
 
-  const selected = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const selected = [...new Set(raw.split(",").map((entry) => entry.trim()).filter(Boolean))];
   if (selected.length === 0) {
     throw new Error("At least one docs product is required.");
   }
@@ -327,9 +327,12 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
     if (environment && !hasHost(productId, environment)) {
       throw new Error(`${productId} docs have no ${environment} host in scripts/cloudflare-docs/config.mjs.`);
     }
+    if (environment === "live" && docsProducts[productId].liveExplicitOnly && selected.length > 1) {
+      throw new Error(`Select ${productId} by itself for a live operation.`);
+    }
   }
 
-  return [...new Set(selected)];
+  return selected;
 }
 
 export function hasDocsPackage(productId) {
