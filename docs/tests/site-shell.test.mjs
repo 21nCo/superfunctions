@@ -54,7 +54,8 @@ test("the README covers each required live docs site and is the source of the pu
   const required = sites.filter(([, product]) => product.directoryVisibility !== "while-listed").map(([slug]) => slug);
   assert.deepEqual(required.filter((slug) => !statuses.has(slug)), []);
   assert.deepEqual(new Set(index.map(({ slug }) => slug)), new Set(sites.map(([slug]) => slug).filter((slug) => statuses.has(slug))));
-  assert.equal(docsProducts.superfunctions.hosts.live, undefined);
+  assert.equal(docsProducts.superfunctions.hosts.live, "superfunctions.com");
+  assert.ok(!index.some(({ slug }) => slug === "superfunctions"));
 
   const rendered = (await render(statuses))["functions/index.md"];
   assert.ok(rendered.includes(`Browse ${index.length} functions`));
