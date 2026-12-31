@@ -212,3 +212,33 @@ test("every docs site's packages can be worked out from the lockfile", () => {
     for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
   }
 });
+
+test("the Superfunctions site deploys to live by its own tag", async (t) => {
+  const { select } = await fixture(t);
+  const dedicatedTag = { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-superfunctions-live-1" };
+  const liveDispatch = { ...dedicatedTag, EVENT_NAME: "workflow_dispatch", INPUT_ENVIRONMENT: "live" };
+  const selection = { environment: "live", products: '["superfunctions"]' };
+
+  assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
+  assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
+  assert.deepEqual(await select([], dedicatedTag), selection);
+  assert.deepEqual(await select([], { ...liveDispatch, INPUT_PRODUCT: "superfunctions" }), selection);
+  for (const product of ["all", "datafn"]) {
+    await assert.rejects(select([], { ...liveDispatch, INPUT_PRODUCT: product }), /exit 1/);
+  }
+  await assert.rejects(select([], {
+    ...liveDispatch, REF_NAME: "superfunctions-docs-datafn-live-1", INPUT_PRODUCT: "superfunctions",
+  }), /exit 1/);
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site", live: "superfunctions.com" });
+});
+
+test("a dev push that changes only what the Superfunctions site shows deploys that site", async (t) => {
+  const { git, push, select } = await fixture(t);
+  const workflow = readFileSync(path.join(import.meta.dirname, "../../.github/workflows/superfunctions-docs-cloudflare-deploy.yml"), "utf8");
+  for (const [file, trigger] of [["docs/content/docs/index.md", "docs/**"], ["README.md"], ["release-packages.json"], ["superfunctions.owners.json"]]) {
+    const before = git("rev-parse", "HEAD");
+    push(file, "a new version\n");
+    assert.equal((await select([before])).products, '["superfunctions"]', file);
+    assert.ok(workflow.includes(`\n      - ${trigger ?? file}\n`), file);
+  }
+});

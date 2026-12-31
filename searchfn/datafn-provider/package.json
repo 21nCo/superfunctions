@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@datafn/core": "*",
-    "@searchfn/adapter-memory": "0.2.1",
+    "@searchfn/adapter-memory": "0.2.2",
     "@types/node": "^24.9.1",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",

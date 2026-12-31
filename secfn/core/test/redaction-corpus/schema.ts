@@ -41,7 +41,8 @@ export type CaseEntry =
   | "apifn.collect"
   | "apifn.collectThenScrub"
   | "apifn.registry"
-  | "apifn.runCollection";
+  | "apifn.runCollection"
+  | "apifn.sourceCheck";
 
 /** Product policy a case belongs to: masking it is the product's own choice, not a default every product must make. */
 export type OptIn = "payment" | "identity";
@@ -155,6 +156,7 @@ export const ENTRIES: Record<CaseEntry, Product> = {
   "apifn.collectThenScrub": "apifn",
   "apifn.registry": "apifn",
   "apifn.runCollection": "apifn",
+  "apifn.sourceCheck": "apifn",
 };
 
 const URL_HREF = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get as (this: URL) => string;

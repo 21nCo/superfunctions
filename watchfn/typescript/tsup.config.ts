@@ -16,9 +16,9 @@ export default defineConfig([
     format: ["cjs", "esm"],
   },
   {
-    // @superfunctions/http ships ESM only, so the HTTP routes do too.
+    // @superfunctions/http ships ESM only, so the HTTP routes and the bug report option for them do too.
     ...shared,
-    entry: { http: "src/http.ts" },
+    entry: { http: "src/http.ts", "bug-reports": "src/bug-reports.ts" },
     format: ["esm"],
   },
   {

@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.0.53
+
+- Align Core with the UIfn front door and Registry for the Solid packaging fix.
+
+## 0.0.52
+
+- Align the Core version with the Registry and the UIfn front door.
+
+## 0.0.51
+
+- Every part's props now include `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style headless parts from any CSS. A `scope` or `part` the app passes in `data` wins, and so do those of an outer part whose props are passed on.
+- `@uifn/core/parts` exports `createUIFnStylingHooks` and `toUIFnStylingName`, which give these names.
+- The `primitives/menu`, `primitives/context-menu` and `primitives/menubar` entries export `createMenuItemSelectHandlers` and the `MenuItemSelectEvent` type, for adapters that give each item its own select handler. Such a handler runs before the root's `onItemSelect` and shares its event.
+- Space changes a Switch once. It used to change it on the key press and again on the native button click. `readOnly` on Switch now blocks every change by the user.
+- `BadgeProps` accept the `warning` and `info` variants.
+- Tab enters a RadioGroup and a SegmentGroup at the checked choice also when the app set it. It used to land on the choice from before.
+- The `errors`, `controller`, `environment`, `parts` and `primitives/overlay` ES module entries share their code with the primitive entries, so an app that uses an adapter no longer bundles a second copy.
+- Primitive entries share the helper behind the static contracts and carry only their own contract. The Toast entry, for example, no longer includes Meter and Progress.
+- Select, Checkbox, RadioGroup and the other selection primitives share one copy of the selection code in the ES module entries, so an app that uses several of them no longer bundles a copy for each.
+
+## 0.0.50
+
+- Anchor horizontal scrollbar thumbs to the resolved viewport direction.
+
+## 0.0.49
+
+- Keep selection item ids distinct when keys normalize to the same token, while keeping existing ids for unambiguous keys.
+- Honor the environment locale for selection typeahead and filtering when the component has no locale.
+- Keep Ctrl+Alt punctuation shortcuts after a plain Alt press.
+- Space with Control, Alt or Meta leaves the selection and typed prefix intact in Select and Listbox. Ctrl+Space alone toggles the focused option in a multi-select Listbox.
+
+## 0.0.48
+
+- Listbox: the arrow keys, Home and End move focus with the highlight, so the keyboard reaches every item and the item scrolls into view. CheckboxGroup, SegmentGroup and ToggleGroup do the same.
+- RadioGroup and SegmentGroup: an arrow key moves focus to the next enabled item and chooses it, as in a native radio group, and reports the new value once. All four arrow keys work whatever the orientation. A read-only group moves focus only. Home and End move focus without choosing.
+- Focus follows the replacement radio when the app refreshes the items after an arrow choice, including inside a shadow root.
+- These keys no longer scroll the page as well, and with Control, Alt or Meta held they are left to the browser.
+- Typing in a Listbox moves focus only while the list is still enabled and not destroyed after the highlight moves.
+
+## 0.0.47
+
+- `Switch.Control` carries `aria-labelledby` naming the `Switch.Label` part, so the label's text names the `role="switch"` control. An explicit `aria-label` or `aria-labelledby` on the control wins. `Switch.Label`, which renders as a `span`, no longer carries a `for`.
+
+## 0.0.46
+
+- Release version alignment with the touch text size of fields.
+
+## 0.0.45
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Keep Core, the UIfn front door and Registry aligned for the composed Svelte form controls.
+- Select, Combobox and RadioGroup keep a value that the app supplies together with new `items`, also when the old choice is no longer in the list.
+
 ## 0.0.44
 
 - Release alongside `@uifn/registry` 0.0.44 so the `uifn` front door matches both; no code changes.

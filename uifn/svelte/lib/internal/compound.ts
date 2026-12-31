@@ -2,16 +2,15 @@ import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import { mergePartProps, type UIFnDefaultPartContent, type UIFnPartProps } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
-import {
-  acquireUIFnDomPlatform,
-  createUIFnNativeFormResetBinding,
-  createUIFnPortal,
-  type UIFnAdapterDomBindingContext,
-  type UIFnAdapterDomBindingHandle,
-  type UIFnDomResourceSnapshot,
-  type UIFnPortalHandle,
-  type UIFnPortalTarget,
+import type { createMenuItemSelectHandlers, MenuItemSelectEvent, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
+import type {
+  UIFnAdapterDomBindingContext,
+  UIFnAdapterDomBindingHandle,
+  UIFnDomResourceSnapshot,
+  UIFnPortalHandle,
+  UIFnPortalTarget,
 } from '@uifn/dom';
+import type { svelteDomMount } from './dom-mount.js';
 import type { Component, Snippet } from 'svelte';
 import type { SvelteHTMLElements } from 'svelte/elements';
 
@@ -47,6 +46,8 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly contextKey: symbol;
   readonly createController?: (inputs: TInputs, environment: UIFnEnvironment) => AnyController;
   readonly contract?: AnyStaticContract;
+  /** Collects the items' own `onSelect` handlers; only for primitives whose items take one. */
+  readonly itemSelect?: typeof createMenuItemSelectHandlers;
   /** The @uifn/dom behaviors this primitive wires, in installation order; none when absent. */
   readonly domBindings?: readonly SvelteDomBindingInstaller[];
   /** Focus work that waits for Svelte's DOM commit; none when absent. */
@@ -57,6 +58,13 @@ export interface SveltePrimitiveDefinition<TInputs extends object = AnyRecord> {
    * inside a field, the primitive becomes that field's control.
    */
   readonly fieldRole?: 'field' | 'control';
+}
+
+/** Only generated definitions choose a mount. Hand-built definitions use the public bridge. */
+export interface SvelteGeneratedDefinition<TInputs extends object> extends SveltePrimitiveDefinition<TInputs> {
+  readonly domMount?: typeof svelteDomMount;
+  /** The part whose native form owner controls reset. Defaults to the root. */
+  readonly formResetPart?: string;
 }
 
 /** Svelte context through which a field's bridge reaches the controls rendered inside it. */
@@ -120,6 +128,11 @@ export type SveltePrimitivePartProps<
     readonly forceMount?: boolean;
     readonly container?: UIFnPortalTarget;
   };
+
+export interface SvelteItemSelectProps {
+  /** Called when this item is chosen by click, Enter or Space, before the root's `onItemSelect`. */
+  readonly onSelect?: (event: MenuItemSelectEvent) => void;
+}
 
 interface StaticProjection {
   readonly snapshot: Readonly<UIFnSnapshot<AnyRecord>>;
@@ -286,10 +299,9 @@ function inputChanged(key: string, previous: unknown, next: unknown): boolean {
 export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly listeners = new Set<() => void>();
   private readonly elements = new Map<string, RegisteredElement>();
-  /** The live portal handles of the current DOM ownership, by portal node. */
-  private portalHandles: ReadonlyMap<HTMLElement, UIFnPortalHandle> = new Map();
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
+  readonly itemSelect: MenuItemSelectHandlers<TInputs> | undefined;
   private current: AnyController | null = null;
   private releaseController: (() => void) | null = null;
   private releaseDom: (() => void) | null = null;
@@ -330,9 +342,12 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     readonly definition: SveltePrimitiveDefinition<TInputs>,
     inputs: TInputs,
     private readonly environment: UIFnEnvironment,
+    private readonly domMount?: typeof svelteDomMount,
+    private readonly formResetPart?: string,
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
+    this.itemSelect = definition.itemSelect?.(this.proxiedInputs);
     if (definition.kind === 'interactive-controller') this.current = this.create(false);
     else this.projectStatic();
   }
@@ -358,7 +373,7 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     const factory = this.definition.createController;
     if (!factory) throw new TypeError(`${this.definition.name} has no controller factory.`);
     this.generation += 1;
-    return factory(this.proxiedInputs, this.scopedEnvironment(live));
+    return factory(this.itemSelect?.inputs ?? this.proxiedInputs, this.scopedEnvironment(live));
   }
 
   private destroyCurrent(): void {
@@ -704,17 +719,18 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
 
   /**
    * The trees that hold this primitive's mounted parts; null before mount. A
-   * portal that sits, still inside the container its live handle moved it
-   * into, in a tree the app has not attached yet counts that tree, so references between parts inside it,
-   * and to it, are kept while it is detached and need no refresh when it is
-   * attached. Any other detached part (a node removed by hand while still
-   * registered) counts nothing, so references to it are pruned.
+   * mounted portal inside a container the app has yet to attach counts that
+   * tree. A part removed from its container does not count, so references to
+   * it are pruned. A Switch mounted into a detached container also needs to
+   * prune its references before that container is attached.
    */
   private mountedRoots(): ReadonlyArray<IdReferenceRoot> | null {
     if (this.idReferenceRoots === undefined) {
       const roots = new Set<IdReferenceRoot>();
       const detachedTops = new Set<Node>();
-      for (const [key, { element }] of this.elements) {
+      const switchRoot = this.definition.name === 'Switch' ? this.getElement(this.definition.rootPart) : null;
+      if (switchRoot && !switchRoot.isConnected) detachedTops.add(switchRoot.getRootNode());
+      for (const { element } of this.elements.values()) {
         if (element.isConnected) {
           roots.add(element.ownerDocument);
           const root = element.getRootNode();
@@ -723,10 +739,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           }
           continue;
         }
-        if (!key.startsWith('portal:')) continue;
-        const handle = this.portalHandles.get(element);
-        const container = handle?.mounted ? handle.target : null;
-        if (container && container.contains(element)) detachedTops.add(element.getRootNode());
+        // A Portal part, or the Positioner or Content that a popup binding portals itself.
+        if (element === this.getElement('portal') || (element.parentNode && element.hasAttribute('data-uifn-portal-id'))) detachedTops.add(element.getRootNode());
       }
       for (const top of detachedTops) roots.add(indexDetachedIds(top));
       this.idReferenceRoots = roots.size > 0 ? [...roots] : null;
@@ -843,6 +857,10 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     return this.elements.get(`${part}:${value === undefined ? '' : String(value)}`)?.element ?? null;
   }
 
+  getPortalTarget(part: string): UIFnPortalTarget | null | undefined {
+    return this.elements.get(elementKey(part, undefined))?.portalTarget;
+  }
+
   getElementEntries(part: string): ReadonlyArray<{ value: string; element: HTMLElement }> {
     const prefix = `${part}:`;
     return [...this.elements.entries()]
@@ -857,17 +875,19 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     this.releaseDom = null;
     if (this.destroyed || (this.definition.kind === 'interactive-controller' && !this.live)) return;
     const root = this.getElement(this.definition.rootPart);
-    if (!root) return;
+    if (!root || !this.domMount) return;
+    const { acquireUIFnDomPlatform, createUIFnNativeFormResetBinding, createUIFnPortal } = this.domMount;
     const lease = acquireUIFnDomPlatform({ root: root.ownerDocument });
     const bindings: SvelteDomBinding[] = [];
-    const portals = new Map<HTMLElement, UIFnPortalHandle>();
+    const portals: UIFnPortalHandle[] = [];
     const controller = this.current;
     try {
       const reset = controller?.actions.reset;
       // A file input can belong to another form than the one around the root; its own binding follows that form.
       const fileInput = this.definition.name === 'FileUpload' && this.getElement('input');
       if (typeof reset === 'function' && !fileInput) {
-        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, root, () => reset()));
+        const resetOwner = this.formResetPart ? this.getElement(this.formResetPart) ?? root : root;
+        bindings.push(createUIFnNativeFormResetBinding(lease.platform.scope, resetOwner, () => reset()));
       }
       for (const [key, record] of this.elements) {
         if (!key.startsWith('portal:')) continue;
@@ -875,10 +895,28 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
+          environment: this.environment,
           restoreOnDestroy: true,
         });
-        portals.set(record.element, portal);
-        bindings.push(portal);
+        if (!portal.mounted) record.element.remove();
+        portals.push(portal);
+        let stopWatching: (() => void) | undefined;
+        bindings.push({
+          update() {
+            if (portal.mounted) return;
+            portal.update({});
+            if (portal.mounted) stopWatching?.();
+          },
+          destroy() {
+            stopWatching?.();
+            portal.destroy();
+          },
+        });
+        if (!portal.mounted) {
+          stopWatching = lease.platform.scope.observeMutation(
+            root.ownerDocument, () => this.notifyDomCommit(), { childList: true, subtree: true }, true,
+          );
+        }
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {
@@ -888,6 +926,8 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
           platform: lease.platform,
           root,
           portalManagedExternally,
+          portalReady: portals.length ? () => portals.every((portal) => portal.mounted) : undefined,
+          portalEnvironment: this.environment,
           lateChildRegistration: true,
           add: (binding) => bindings.push(binding),
         });
@@ -900,14 +940,12 @@ export class SveltePrimitiveBridge<TInputs extends object = AnyRecord> {
     let active = true;
     this.domGeneration += 1;
     this.domBindings = bindings;
-    this.portalHandles = portals;
     this.idReferenceRoots = undefined;
     this.releaseDom = () => {
       if (!active) return;
       active = false;
       this.domDestroyCount += 1;
       this.domBindings = [];
-      if (this.portalHandles === portals) this.portalHandles = new Map();
       this.idReferenceRoots = undefined;
       bindings.reverse().forEach((binding) => binding.destroy());
       lease.release();

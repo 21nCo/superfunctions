@@ -69,6 +69,7 @@ Root inputs and defaults:
 | `defaultOpen` | `boolean` | no | yes | `undefined → false` | Optional reactive defaultOpen input from the canonical ContextMenu contract. |
 | `dir` | `string` | no | yes | `undefined → "ltr"` | Optional reactive dir input from the canonical ContextMenu contract. |
 | `loop` | `boolean` | no | yes | `undefined → false` | Optional reactive loop input from the canonical ContextMenu contract. |
+| `closeOnSelect` | `boolean` | no | yes | `undefined → true` | Optional reactive closeOnSelect input from the canonical ContextMenu contract. |
 
 ## Controlled and uncontrolled
 
@@ -143,6 +144,8 @@ CSS variables:
 - `--uifn-component-radius-md` (shared)
 - `--uifn-component-radius-sm` (shared)
 - `--uifn-component-shadow` (shared)
+- `--uifn-context-menu-viewport-block-insets` (component)
+- `--uifn-context-menu-viewport-scale` (component)
 - `--uifn-control-block-size` (shared)
 - `--uifn-control-gap` (shared)
 - `--uifn-control-gap-lg` (shared)
@@ -157,6 +160,7 @@ CSS variables:
 - `--uifn-elevation-shadow-md` (shared)
 - `--uifn-position-available-height` (shared)
 - `--uifn-position-available-width` (shared)
+- `--uifn-selection-font-size-override` (shared)
 - `--uifn-selection-gap-override` (shared)
 - `--uifn-selection-padding-block-override` (shared)
 - `--uifn-selection-padding-inline-override` (shared)
@@ -172,6 +176,9 @@ CSS variables:
 - `--uifn-styled-controls-padding-inline` (shared)
 - `--uifn-styled-controls-size` (shared)
 - `--uifn-typography-family-mono` (shared)
+- `--uifn-typography-size-lg` (shared)
+- `--uifn-typography-size-md` (shared)
+- `--uifn-typography-size-sm` (shared)
 - `--uifn-typography-size-xs` (shared)
 - `--uifn-typography-weight-semibold` (shared)
 

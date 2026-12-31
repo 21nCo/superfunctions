@@ -10,13 +10,27 @@ Superfunctions CLI configuration. The CLI can load it without database
 credentials or a master key.
 
 ```ts
+// secfn-app.ts
 import { secfn } from "@secfn/server";
 
 export const secrets = secfn();
 ```
 
-Run `npx superfunctions generate-schema --library secfn`. The declaration
-supplies `{ version, schemas }` and uses the CLI's default table prefix.
+Save the CLI configuration as `superfunctions.config.mjs` in the same directory.
+
+```js
+export default { libraries: ["./secfn-app.ts"] };
+```
+
+Install the CLI and TypeScript in your project and generate the schema.
+
+```sh
+npm install --save-dev superfunctions typescript@^5.5.0
+npx superfunctions generate-schema --library secfn
+```
+
+The declaration supplies `{ version, schemas }` and uses the CLI's default
+table prefix.
 
 The current server guide describes four schema stages. Version 2 adds nullable `tenant_id` to scan runs. Version 3 adds `migrations/0003_scan_run_tenant_index.sql`, which resolves `secfn_scan_runs` through the session `search_path`; set `search_path` to the target schema before running it. Version 4 adds optional immutable environment bindings with `migrations/0004_secret_set_environment.sql`, which requires PostgreSQL 15+ and `NULLS NOT DISTINCT` uniqueness. Apply them in order against the intended deployment schema. These SQL files are PostgreSQL-specific; other adapters apply the generated schema diff instead. For the version 4 script on a shared database, set `secfn.migration_schema`; otherwise that script refuses to guess when it cannot uniquely find the table.
 

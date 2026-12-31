@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.21n.org/superfunctions/social/v1/github/banner-dark.png">
+  <img src="https://cdn.21n.org/superfunctions/social/v1/github/banner-light.png" alt="Superfunctions: The self-hosted super stack" width="100%">
+</picture>
+
 <div align="center">
   <h1>Super functions</h1>
   <p>Self deployed super stack for building modern software.</p>
@@ -7,7 +12,15 @@
 [![Status: see each function](https://img.shields.io/badge/status-see_each_function-blue.svg)](#functions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](/LICENSE)
 [![Discord](https://img.shields.io/discord/831815510563749889?logo=discord&logoColor=white)](https://discord.com/invite/9HJqKYTZKg)
- 
+
+<p>
+  Powered by
+  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
+  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
+  &nbsp;&nbsp;
+  <a href="https://latchkey.dev/open-source?utm_source=oss-badge"><img src="https://raw.githubusercontent.com/latchkey-dev/badges/main/latchkey-open-source-badge.png" alt="Latchkey Open Source Program" height="28" align="absmiddle"></a>
+</p>
+
 </div>
 
 > [!NOTE]
@@ -30,6 +43,9 @@
 | --- | --- | --- |
 | authFn | beta | Drop-in authentication and user management. Social logins, magic links, session handling, AI agent authentication and more.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@authfn/client) · [PyPI](https://pypi.org/project/authfn/) |
 | billFn | beta | Complete billing infrastructure. Subscriptions, one-time payments, usage-based billing, analytics, store integrations and invoicing.<br><br>**Packages:** [npm](https://www.npmjs.com/package/billfn) |
+| secFn | alpha | Store encrypted application secrets and give trusted services scoped access. |
+| langFn | alpha | Build LLM workflows in TypeScript and Python with model calls, tools, orchestration and evaluation. |
+| memoryFn | alpha | Store, retrieve, revise and forget scoped memories for agents and applications. |
 | [mcpFn](./mcpfn/README.md) | beta | Build and regression-test MCP servers with protocol contracts, OAuth/API-key testkits, Playwright auth fixtures, host profiles, official conformance, and safe DataFn exposure.<br><br>**Packages:** `@mcpfn/core` · `@mcpfn/auth` · `@mcpfn/testing` · `@mcpfn/datafn` · `@mcpfn/cli` |
 | [reviewFn](./reviewfn/README.md) | beta | Portable, evidence-backed pull-request review with requirement traceability, explicit incomplete states, isolated verification and configurable harnesses.<br><br>**Packages:** `@superfunctions/reviewfn-core` · `@superfunctions/reviewfn-cli` · `@superfunctions/reviewfn-harness-codex` · `@superfunctions/reviewfn-context-composio` · `@superfunctions/reviewfn-github` · `@superfunctions/reviewfn-testing` |
 | plugFn | alpha | Universal API integration SDK. Connect to third-party services with a standardized interface and automatic auth handling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/plugfn) |
@@ -41,6 +57,7 @@
 
 | Function | Status | Description |
 | --- | --- | --- |
+| mdFn | alpha | Build Markdown-native editors with structured authoring state. |
 | [uiFn](./uifn) | beta | Reusable frontend component primitives, themes, framework adapters, catalogs, registry delivery, and design-system tooling.<br><br>**Packages:** `@uifn/*` |
 | [iconFn](./iconfn/README.md) | beta | Typed icon components, SVG files or a sprite, generated at build time from installed Iconify sets.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@iconfn/cli) |
 
@@ -52,7 +69,11 @@
 | extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
 | [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 | [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
+| runFn | alpha | Create, list, reattach to, and stop machines through provider adapters.<br><br>**Packages:** `@runfn/core`, `@runfn/ssh`, `@runfn/e2b`, `@runfn/instabox` (unreleased) |
 | [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
+| cliFn | alpha | Build Node.js CLIs with structured output, shell completion and update notices. |
+| catchFn | alpha | Collect console, network and error evidence in browsers and Node, with redaction. |
+| watchFn | alpha | Ingest, store and query development telemetry events. |
 | logFn | beta | Structured logs for browser and server, with redaction and sampling.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@logfn/core) · [PyPI](https://pypi.org/project/logfn/) |
 
 
@@ -140,8 +161,8 @@ channels fail rather than overwriting stable installations. The workflow removes
 existing stable `latest`. For an already-published prerelease, dispatch its
 immutable release tag with `channel_only=true`: this verifies registry identity
 and reconciles tags without installing, packing or republishing the artifact.
-`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, and `@uifn/shell-svelte` use the experimental lane. Packages publish through
-npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
+`@uifn/patterns`, `@uifn/sf`, `@uifn/shell`, `@uifn/shell-svelte`, and `@uifn/design` use the experimental lane.
+Packages publish through npm trusted publishing (OIDC). The `build` job installs, builds, tests and packs
 the artifact without `id-token` permission; a separate `publish` job downloads
 that exact tarball and runs `npm publish` with npm 11.21.0 and `id-token: write`.
 Every published package has a GitHub Actions trusted publisher on npm with
@@ -224,17 +245,15 @@ accepts only the bare template's exact shape (`TEMPLATE` in
 
 The shim imports only Node.js built-ins and runs the CLI's bin named after the
 bare package at exactly the bare package's version, as a child process that keeps
-the terminal and passes its exit code back: a copy at that version that Node.js
-finds from the bare package runs with Node.js; otherwise
-`npm exec --yes --package=<cli>@<version> -- <bin>` fetches and runs it, as npx
-would.
+the terminal and passes its exit code back. It runs the CLI at the pinned
+version if Node.js can find it from the bare package. Otherwise npm installs the
+pinned package into a temporary directory, using its cache when possible. The
+shim checks the installed version and starts the bin directly with the original
+arguments. Ctrl+C from the terminal reaches the CLI once.
 
-The shim sets `BARE_EXPECTED_CLI=<cli>@<version>` for the CLI it starts. Like
-`npx <cli>@<version>`, `npm exec` may reuse a copy of the CLI nested under another
-dependency without putting its bin on the PATH, and then run a different version
-the project links under the same bin name. So a CLI behind a bare package checks
-the variable at startup and refuses to run as another version, and its
-`package.json` declares that it does with
+The shim sets `BARE_EXPECTED_CLI=<cli>@<version>` for the CLI it starts. The CLI
+checks the variable at startup and refuses to run as another version. Its
+`package.json` declares the check with
 `"frontDoorCli": { "checksExpectedVersion": true }`:
 
 ```js
@@ -248,15 +267,8 @@ if (expected?.startsWith(`${pkg.name}@`)) {
 }
 ```
 
-The shim also refuses to start again under its own expectation, in case npm
-resolves the bin name back to the bare package. A copy of the CLI released before
-it had this check (for example `@superfunctions/cli` 0.2.2 or earlier) ignores
-the variable: in the setup above it runs, exactly as it would under
-`npx <cli>@<version>`. The gate requires the released CLI, at source and on npm,
-to declare the check, so every CLI version a bare package pins has it. Signals
-follow the same split: with an installed CLI, a Ctrl+C from the terminal reaches
-it once (the shim does not pass it on again); through `npm exec`, npm also
-relays it to the CLI, exactly as under `npx`.
+The shim refuses to start again under its own expectation. The release gate
+requires the pinned CLI to declare the startup check in source and on npm.
 
 Before installing anything, the build job runs
 `scripts/assert-bare-release.mjs <tag>`, which refuses a bare release unless the
@@ -318,8 +330,8 @@ change.
 
 ### Python libraries
 
-`.github/workflows/publish-python.yml` releases these 12 projects independently:
-`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `plugfn`, `searchfn`, `sendfn`,
+`.github/workflows/publish-python.yml` releases these 13 projects independently:
+`apifn`, `authfn`, `billfn`, `datafn`, `filefn`, `logfn`, `plugfn`, `searchfn`, `sendfn`,
 `superfunctions-core`, `superfunctions-fastapi`, `superfunctions-flask` and
 `superfunctions-sqlalchemy`. Tags use `python-<project>-v<exact-pyproject-version>`
 and cannot trigger npm publication. Versions must be canonical PEP 440 stable
@@ -387,7 +399,7 @@ that adapter against the core wheel. Only tests/configuration and BillFn's
 SDK sources and sibling core sources are never copied.
 
 **External prerequisite: PyPI trusted publishing must be configured, not
-assumed.** For each of the 12 project names above, add a GitHub trusted publisher
+assumed.** For each of the 13 project names above, add a GitHub trusted publisher
 (or a pending publisher for a new project) in PyPI with owner `21nCo`,
 repository `superfunctions`, workflow filename `publish-python.yml` and
 environment name `pypi`. A publisher registered before the repository was renamed
@@ -426,12 +438,6 @@ There was no root semantic version tag in the inventory; choosing/pushing one
 and creating a Swift release are separate authorization steps, not part of the
 current workflow repair.
 
-<p>
-  Powered by
-  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
-  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
-</p>
-
 ## Repositories
 
 This repository, `21nCo/superfunctions` (branch `dev`), is where public-owned functions and all shared code are developed. Other functions are owned by a private repository, `21nCo/super-functions.next`, which receives everything public from `dev` through an automatic one-way sync. The ownership manifests decide where a function lives: `superfunctions.owners.json` lists what this repository owns, and `node scripts/owners.mjs <path>` prints a path's owner. A function moves here through `scripts/promote.mjs`, normally when it is ready to publish; one already published from the private repository stays there, and only that repository may publish it, until it is promoted (releases from it are currently paused pending SFNS-160). [AGENTS.md](AGENTS.md) states the full model.
@@ -439,6 +445,14 @@ This repository, `21nCo/superfunctions` (branch `dev`), is where public-owned fu
 ## Contributing
 
 Due to the current size of our team, we are not accepting external contributions at this time. We appreciate your interest and understanding.
+
+For a function checklist, start with [DataFn's source](datafn/checklist.md). Write a title,
+a one-line purpose for apps using the function, and up to 12 bullets over at most 60 lines.
+Each bullet names a documented limit or known case, the mistake, the fix, and what to look
+for in code. Register the source and the package directories in `scripts/function-checklists.mjs`,
+then run `node scripts/function-checklists.mjs` to generate `AGENTS.md`, `skill/SKILL.md`, and
+`reviewfn-lens.json`. Include those files in each package's npm `files` list. Use `--check` to
+verify that the generated files match the source.
 
 ### License
 

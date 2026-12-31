@@ -1,0 +1,15 @@
+{
+  "title": "Data, storage and files",
+  "pages": [
+    "index",
+    "db",
+    "files",
+    "storage",
+    "storage-azure",
+    "storage-gcs",
+    "storage-local",
+    "storage-minio",
+    "storage-r2",
+    "storage-s3"
+  ]
+}

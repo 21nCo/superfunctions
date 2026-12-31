@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+With `@searchfn/adapter-elasticsearch` 0.2.0:
+
+- **A search with `namespaceFilter` or `regionFilter` only searches declared fields.** A field is declared by the `searchFields` of `initialize()` or by one of two new adapter options, both by resource: `searchFields: { tasks: ["title"] }` and `fieldTypes: { tasks: { rank: "long" } }`, which also takes a full mapping. Any other field, a pattern that covers no declared field, and a resource without declared fields are refused with `DFQL_INVALID`. This includes subfields such as `status.keyword`: declare them with a full mapping. A process that only searches can set the options and needs no `initialize()`.
+- With a filter, a pattern such as `*` stands for the declared fields it covers, so the size of the query no longer depends on how many fields the index has.
+- In a filtered `searchAll`, a named field has to be declared in at least one of the resources. A resource that declares none of the named fields is left out.
+- `initialize()` sends the declared types to the engine, also when another process creates the index at the same time, and fails when the engine refuses them. After such a failure, searches go on with the fields they had before. An existing index keeps the types it has: if a field already has another type there, create the index again and index the documents again.
+- In an index that this version creates, a field that is not declared is stored as text with a `.keyword` subfield, whatever its first value is, so it takes a text after a number. If you query the engine directly, a range or a sort over such a field goes by text (`10` comes before `5`) and needs `.keyword`: declare the field, for example as `long`, to keep numbers. An existing index keeps its old rules until it is made anew, and a rule of a cluster template goes before these.
+- With a `namespaceFilter` or `regionFilter`, a `fuzzy` search over many fields can miss a misspelled value of several words in a keyword field, without an error: from 65 fields for two words, from 26 for five. Every field of the search counts, text fields too. Naming fewer fields or splitting the search into several with fewer fields each finds it.
+- A search without a filter takes any field, as before.
+
 ## 0.2.1
 
 With `@searchfn/adapter-elasticsearch` 0.1.3:

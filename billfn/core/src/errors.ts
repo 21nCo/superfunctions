@@ -27,6 +27,11 @@ const definitions = [
     retryable: false
   },
   {
+    code: 'BILLFN_CHECKOUT_NOT_AVAILABLE',
+    httpStatus: 409,
+    retryable: false
+  },
+  {
     code: 'BILLFN_UNAUTHENTICATED',
     httpStatus: 401,
     retryable: false

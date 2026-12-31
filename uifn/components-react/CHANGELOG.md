@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.0.52
+
+- Update the exact React adapter dependency to 0.0.54.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Badge accepts the `warning` and `info` variants.
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.49
+
+- Update exact UIfn dependency pins for the scroll-area scrollbars.
+
+## 0.0.48
+
+- Update UIfn dependencies for the selection item ID and typeahead fixes.
+
+## 0.0.47
+
+- Update dependency pins for the arrow-key focus fixes in @uifn/core.
+
+## 0.0.46
+
+- Update exact UIfn pins for the Switch accessible name fix.
+
+## 0.0.45
+
+- Update exact UIfn dependency pins for the touch text size of fields.
+
+## 0.0.44
+
+- Update exact UIfn pins for the React context menu viewport update.
+- Update exact UIfn dependency pins for the version step of the composed Svelte form controls.
+
 ## 0.0.43
 
 - Update exact UIfn pins for `@uifn/core` 0.0.44; no code changes.

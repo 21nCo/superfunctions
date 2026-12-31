@@ -46,7 +46,7 @@ Bun.serve({
 });
 ```
 
-`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](../core-concepts/security)).
+`auth: { required: false }` keeps this quickstart short: anyone can upload, and because every unauthenticated caller is the same `anonymous` principal, nobody owns those uploads afterwards. They are readable only when the policy is `public`, and nobody can delete or share them over HTTP. Configure `auth.resolveSession` before real users upload (see [Security](https://filefn.com/docs/core-concepts/security)).
 
 ## Why Bun is the fastest path
 
@@ -56,5 +56,5 @@ Bun.serve({
 
 ## Next steps
 
-- [Frameworks › Bun](../frameworks/bun) — production patterns (graceful shutdown, structured logging).
-- [Adapters › Storage](../adapters/storage) — moving off the local filesystem.
+- [Frameworks › Bun](https://filefn.com/docs/frameworks/bun) — production patterns (graceful shutdown, structured logging).
+- [Adapters › Storage](https://filefn.com/docs/adapters/storage) — moving off the local filesystem.

@@ -98,6 +98,8 @@ export interface EventQueryResult {
 
 /** A validated query as storage adapters receive it. */
 export interface StorageQuery {
+  /** Match only the event with this ID. An adapter that ignores it still works: the runtime compares the ID itself. */
+  id?: string;
   /** Inclusive lower bound in epoch milliseconds. */
   fromMs?: number;
   /** Exclusive upper bound in epoch milliseconds. */
@@ -122,6 +124,8 @@ export interface StorageAdapter {
   readonly kind: string;
   /** Whether writes outlive the process. The memory adapter is not durable. */
   readonly durable: boolean;
+  /** Set only if writing an ID already in storage rejects the whole batch without replacing the stored event. */
+  readonly rejectsDuplicateIds?: true;
   /** Prepares the adapter. Called by `start()`; must be safe to call again after `close()`. */
   open?(): Promise<void>;
   /** Releases only what `open()` acquired. Never closes a connection the caller passed in. */

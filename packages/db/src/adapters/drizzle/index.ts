@@ -12,6 +12,7 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type {
   Adapter,
+  TransactionAdapter,
   AdapterContext,
   AdapterSchemaInput,
   AdapterImplementation,
@@ -26,6 +27,7 @@ import type {
   DeleteManyParams,
   UpsertParams,
   CountParams,
+  WhereClause,
   WhereNode,
   OrderBy,
 } from '../../adapter/types.js';
@@ -37,14 +39,18 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { assertD1IcontainsValue, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
 import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
-import { assertNoWhereGroups } from '../../adapter/where-groups.js';
+import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup, mapWhereClauses } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
 import { createDrizzleInternalCrud, createDrizzlePostgresTupleReader, createDrizzleRawSql } from './internal.js';
 import { inheritAdapterCodecs, normalizeAdapterSchema } from '../../adapter/schema-codecs.js';
 import { normalizeInternalResultCount } from '../internal-utils.js';
 import { postgresIsolationLevels, runPostgresTransaction } from '../postgres-transaction.js';
+import { hasNodePgPool, withNodePgTransaction } from './postgres.js';
 import { createSqliteModelInspector, isIdentifier } from '../sqlite-inspection.js';
+
+export { postgresTransaction, PostgresTransactionUnavailableError, type BoundPostgres } from './postgres.js';
+export { CommitOutcomeUnknownError } from '../postgres-transaction.js';
 
 export type DrizzleDialect = 'postgres' | 'mysql' | 'sqlite';
 
@@ -106,10 +112,9 @@ function buildWhere(
   requireBoundValues = false,
 ) {
   const dialect = platform === 'd1' ? 'sqlite' : platform;
-  assertNoWhereGroups(where, 'drizzle');
   if (!where || where.length === 0) return undefined;
   const { and, or, not, eq, ne, gt, gte, lt, lte, inArray, isNull, isNotNull, sql } = drizzleOps;
-  const parts = where.map((clause) => {
+  const compileClause = (clause: WhereClause) => {
     const col = tbl[clause.field];
     const op = clause.operator;
     const val = clause.value as any;
@@ -175,43 +180,80 @@ function buildWhere(
       default:
         throw new Error(`Unsupported operator: ${op}`);
     }
-  });
+  };
+  // The factory has already checked group shapes and limits.
+  const compile = (node: WhereNode): drizzleOrm.SQL => {
+    if (!isWhereGroup(node)) return compileClause(node);
+    const members = node.clauses.map(compile);
+    if (node.group === 'or') return or(...members) ?? sql`1 = 0`;
+    const joined = and(...members) ?? sql`1 = 1`;
+    // Drizzle's `not` adds no parentheses of its own.
+    return node.group === 'not' ? not(sql`(${joined})`) : joined;
+  };
+  const parts = where.map(compile);
 
   // Combine using connectors (default AND)
   if (parts.length === 0) return undefined;
   if (parts.length === 1) return parts[0];
   let combined: any = parts[0];
   for (let i = 1; i < parts.length; i++) {
-    const connector = where[i]?.connector ?? 'AND';
+    const node = where[i];
+    // A group always joins with AND.
+    const connector = isWhereGroup(node) ? 'AND' : node.connector ?? 'AND';
     combined = connector === 'OR' ? or(combined, parts[i]) : and(combined, parts[i]);
   }
   return combined;
+}
+
+/** Copy the values a caller can change in place. Drizzle SQL, custom type objects and Date subclasses stay as they are. */
+function copyFilterValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyFilterValue);
+  // A copy of a subclass would lose the methods a column codec may call.
+  if (value instanceof Date) return Object.getPrototypeOf(value) === Date.prototype ? new Date(value) : value;
+  // Buffer.prototype.slice would share the memory.
+  if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value);
+  if (value instanceof DataView) return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+  return value;
+}
+
+/** Copy a filter, so that a change the caller makes while a statement runs cannot reach a later read or an error. */
+function copyFilter<T extends WhereNode>(where: T[]): T[] {
+  return mapWhereClauses(where, (clause) => ({ ...clause, value: copyFilterValue(clause.value) })) as T[];
 }
 
 function buildOrder(
   drizzleOps: typeof import('drizzle-orm'),
   tbl: any,
   orderBy: OrderBy[] | undefined,
+  dialect: DrizzleDialect,
 ) {
   if (!orderBy || orderBy.length === 0) return undefined;
-  const { asc, desc } = drizzleOps;
-  return orderBy.map((o) => {
+  const { asc, desc, sql } = drizzleOps;
+  return orderBy.flatMap((o) => {
     const col = tbl[o.field];
-    return o.direction === 'desc' ? desc(col) : asc(col);
+    const order = o.direction === 'desc' ? desc(col) : asc(col);
+    if (!o.nulls) return [order];
+    if (dialect === 'mysql') {
+      // MySQL has no NULLS FIRST or NULLS LAST; ISNULL is 1 for NULL and 0 otherwise.
+      const isNull = sql`isnull(${col})`;
+      return [o.nulls === 'first' ? desc(isNull) : asc(isNull), order];
+    }
+    return [o.nulls === 'first' ? sql`${order} nulls first` : sql`${order} nulls last`];
   });
 }
 
 export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
   if (!config?.db) throw new Error('drizzleAdapter: config.db is required');
+  const { db, dialect, schemaVersionsTable } = config;
   const drizzleOps = loadDrizzleOps();
-  const rawSql = createDrizzleRawSql(config.db, config.dialect, drizzleOps.sql);
+  const rawSql = createDrizzleRawSql(db, dialect, drizzleOps.sql);
+  // A withReplicas connection is a plain object; its primary keeps the driver's class.
+  const sqlitePlatform = dialect === 'sqlite' && drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite';
+  const nativePostgres = dialect === 'postgres' && !config.relatedPageDialect && hasNodePgPool(db);
 
   const createImpl = (ctx: AdapterContext): AdapterImplementation => {
-    const { db, dialect, schemaVersionsTable } = config;
     // withReplicas routes reads and writes to different SQLite connections.
     const canInspectSqlite = dialect === 'sqlite' && !db.$primary;
-    // A withReplicas connection is a plain object; its primary keeps the driver's class.
-    const sqlitePlatform = dialect === 'sqlite' && drizzleOps.is(db.$primary ?? db, DrizzleD1Database) ? 'd1' : 'sqlite';
     const platform = sqlitePlatform === 'd1' ? 'd1' : dialect;
 
     const resolveTable = (model: string, connection = db) => {
@@ -354,7 +396,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         let q = db.select(selection as any).from(tbl);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         if (cond) q = q.where(cond) as any;
-        const order = buildOrder(drizzleOps, tbl, orderBy);
+        const order = buildOrder(drizzleOps, tbl, orderBy, dialect);
         if (order && order.length > 0) q = q.orderBy(...order) as any;
         if (typeof limit === 'number') q = q.limit(limit) as any;
         if (typeof offset === 'number') q = q.offset(offset) as any;
@@ -362,11 +404,14 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return rows as T[];
       },
 
-      async update<T = any>({ model, where, data, select }: UpdateParams): Promise<T> {
+      async update<T = any>({ model, where: callerWhere, data, select }: UpdateParams): Promise<T> {
+        assertNoWhereGroups(callerWhere, 'drizzle');
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) {
+        if (!callerWhere || callerWhere.length === 0) {
           throw new Error('update requires a non-empty where clause; use updateMany to update all rows');
         }
+        // The caller can change its list while the write runs. The write, the read-back and the error use this copy.
+        const where = copyFilter(callerWhere);
         const cond = buildWhere(drizzleOps, tbl, where, platform);
         const q = db.update(tbl).set(data as any).where(cond);
         if (dialect === 'mysql') {
@@ -394,11 +439,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
 
       async delete({ model, where }: DeleteParams): Promise<void> {
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) {
+        if (isUnfilteredWhere(where)) {
           throw new Error('delete requires a non-empty where clause; use deleteMany to delete all rows');
         }
         const cond = buildWhere(drizzleOps, tbl, where, platform);
-        await db.delete(tbl).where(cond).execute();
+        const query = db.delete(tbl).where(cond);
+        await (where.some(isWhereGroup) ? query.limit(1) : query).execute();
       },
 
       async deleteMany(params: DeleteManyParams): Promise<number> {
@@ -406,10 +452,15 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return normalizeInternalResultCount(res);
       },
 
-      async upsert<T = any>({ model, where, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
-        assertNoWhereGroups(where, 'drizzle');
+      async upsert<T = any>({ model, where: callerWhere, create, update, select, conflictTarget }: UpsertParams): Promise<T> {
+        // The conflict target comes from plain clauses, and a conflict update ignores the filter.
+        assertNoWhereGroups(callerWhere, 'drizzle');
         const tbl = resolveTable(model);
-        if (!where || where.length === 0) throw new Error('upsert requires a non-empty where clause targeting unique columns');
+        if (!callerWhere || callerWhere.length === 0) {
+          throw new Error('upsert requires a non-empty where clause targeting unique columns');
+        }
+        // The caller can change its list while the insert runs. The conflict target and every read use this copy.
+        const where = copyFilter(callerWhere);
 
         // Determine conflict target: explicit param > config > derived from where
         let target: string | string[] | undefined =
@@ -493,7 +544,7 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
         return typeof v === 'number' ? v : Number(v ?? 0);
       },
 
-      async transaction<R>(fn: (trx: any) => Promise<R>, options?: Parameters<Adapter["transaction"]>[1]): Promise<R> {
+      async transaction<R>(fn: (trx: TransactionAdapter) => Promise<R>, options?: Parameters<Adapter["transaction"]>[1]): Promise<R> {
         if (dialect === 'sqlite') {
           throw new OperationNotSupportedError('transaction', 'DrizzleAdapter (SQLite async transactions)');
         }
@@ -504,8 +555,9 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
           );
         }
 
-        const execute = (): Promise<R> => db.transaction(async (trx: any) => {
+        const createTransaction = (trx: any): TransactionAdapter => {
           const child = drizzleAdapter({ ...config, db: trx });
+          if (nativePostgres) child.capabilities.transactions.postgresTransaction = true;
           const txAdapter: any = {
             ...child,
             ...(dialect === 'postgres' && {
@@ -554,8 +606,12 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
             commit: async () => { },
             rollback: async () => { },
           };
-          return await fn(inheritAdapterCodecs(child, txAdapter));
-        }, options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
+          return inheritAdapterCodecs(child, txAdapter);
+        };
+        const execute = (): Promise<R> => nativePostgres
+          ? withNodePgTransaction(db, createTransaction, fn, options)
+          : db.transaction((trx: any) => fn(createTransaction(trx)),
+            options ? { isolationLevel: options.isolationLevel.replaceAll('_', ' ') } : undefined);
         return dialect === 'postgres'
           ? runPostgresTransaction(execute, unwrapQueryError)
           : execute();
@@ -621,8 +677,14 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
       namespace: config.namespace,
       capabilities: {
         types: { json: true, dates: true, booleans: true, bigint: true, uuid: true, enum: true },
-        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true },
-        transactions: { supported: config.dialect !== 'sqlite', nested: false, configurableIsolation: config.dialect === 'postgres', isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined },
+        operations: { batch: true, upsert: true, streaming: false, fulltext: true, returning: config.dialect !== 'mysql', strictUpdateNotFound: true, exactStringEquality: config.dialect !== 'mysql', jsonArrayMembership: config.dialect === 'postgres', caseInsensitiveContains: true, whereGroups: sqlitePlatform !== 'd1', orderNullPlacement: true },
+        transactions: {
+          supported: config.dialect !== 'sqlite',
+          nested: false,
+          configurableIsolation: config.dialect === 'postgres',
+          isolation: config.dialect === 'postgres' ? [...postgresIsolationLevels] : undefined,
+          postgresTransaction: nativePostgres,
+        },
         performance: { supportsJoins: true, supportsPreparedStatements: true },
         schema: { migrations: false, constraints: true, indexes: true },
         advanced: { customIdGeneration: false, numericIds: true, schemaNamespaces: true, customTypes: true },
@@ -635,5 +697,27 @@ export function drizzleAdapter(config: DrizzleAdapterConfig): Adapter {
     schema: normalizeAdapterSchema(config.adapterSchema),
   });
   const internalCrud = createDrizzleInternalCrud(config.db, config.dialect, drizzleOps.sql);
-  return Object.assign(adapter, { internal: internalCrud, rawSql });
+  const { update, delete: deleteOne, upsert } = adapter;
+  return Object.assign(adapter, {
+    internal: internalCrud,
+    rawSql,
+    // Refuse unsupported single-row writes before the factory validates group limits.
+    async update<T = any>(params: UpdateParams): Promise<T> {
+      if (params.where?.some(isWhereGroup)) {
+        throw new OperationNotSupportedError('update with where groups', 'drizzle');
+      }
+      return update<T>(params);
+    },
+    async delete(params: DeleteParams): Promise<void> {
+      if (config.dialect !== 'mysql' && params.where?.some(isWhereGroup)) {
+        throw new OperationNotSupportedError('delete with where groups', 'drizzle');
+      }
+      return deleteOne(params);
+    },
+    async upsert<T = any>(params: UpsertParams): Promise<T> {
+      // Before the factory checks the limits, so that every group gets the same error.
+      assertNoWhereGroups(params.where, 'drizzle');
+      return upsert<T>(params);
+    },
+  });
 }

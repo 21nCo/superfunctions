@@ -8,6 +8,8 @@
 // Third-party packages (better-sqlite3, drizzle-orm, @types/node) come from
 // the npm cache or registry; better-sqlite3 runs its install script to fetch
 // or build its native binding. `--keep` keeps the temp directory.
+// The bare package runs this script with `--bare` from its own directory, as its lint task: that packs the package in
+// the working directory with the same tarballs and checks a consumer of it instead.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +20,9 @@ const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const repoRoot = path.resolve(packageDir, "../..");
 const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), "watchfn-packed-")));
 const keep = process.argv.includes("--keep");
+const bareDir = process.argv.includes("--bare") ? process.cwd() : null;
+const compilerOptions = { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true };
+const tsc = path.join(repoRoot, "node_modules/typescript/bin/tsc");
 
 function run(command, args, cwd) {
   console.log(`$ ${command} ${args.join(" ")}  (cwd: ${cwd})`);
@@ -27,6 +32,20 @@ function run(command, args, cwd) {
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const rootVersion = (name) => readJson(path.join(repoRoot, "node_modules", name, "package.json")).version;
+
+function checkZod(consumer) {
+  const { packages } = readJson(path.join(consumer, "package-lock.json"));
+  const versions = Object.entries(packages)
+    .filter(([name]) => name.endsWith("node_modules/zod"))
+    .map(([, entry]) => entry.version);
+  if (versions.length === 0 || versions.some((version) => {
+    const [major, minor, patch] = version.split(".").map(Number);
+    return major !== 4 || !(minor > 6 || (minor === 6 && patch >= 6));
+  })) {
+    throw new Error(`expected Zod >=4.6.6 in ${consumer}, found: ${versions.join(", ")}`);
+  }
+  console.log(`${path.basename(consumer)} resolves Zod ${versions.join(", ")}`);
+}
 
 // Workspace packages @watchfn/core needs at run time, packed from this checkout
 // because their current versions are not on the registry.
@@ -42,7 +61,9 @@ import { createMemoryStorage, createWatch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
 import { WatchFn } from "@watchfn/core/legacy";
+import { createBugReports, getSchema } from "@watchfn/core/bug-reports";
 
+assert.equal(getSchema().schemas.length, 2);
 const legacy = new WatchFn({ name: "packed-legacy", storage: "memory" });
 assert.equal((await legacy.httpRouter.handle(new Request("http://local/health"))).status, 200);
 
@@ -98,6 +119,16 @@ assert.equal(queried.status, 200);
 assert.equal((await queried.json()).events.length, 2);
 const denied = await router.handle(new Request("http://local/query", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
 assert.equal(denied.status, 401);
+
+// The bug report option, without delivery.
+const reporting = createWatchRouter(reopened, { authorize: () => true, bugReports: createBugReports() });
+const report = {
+  id: "packed", type: "bug_report", timestamp: "2026-10-01T00:00:00Z", app: { name: "web" }, sessionId: "session",
+  report: { title: "Packed", severity: "low" }, context: {},
+};
+const reported = await reporting.handle(new Request("http://local/ingest", { method: "POST", headers, body: JSON.stringify(report) }));
+assert.equal(reported.status, 202);
+assert.deepEqual((await reopened.query({ type: "bug_report" })).events[0].data, report);
 await reopened.stop();
 second.close();
 console.log(JSON.stringify({ consumer: "esm", ok: true, durableEvents: byRelease.events.length }));
@@ -130,21 +161,40 @@ assert.equal(typeof require("@watchfn/core/collectors").processMetricsCollector,
 });
 `;
 
+// Runs after @superfunctions/db is removed from the consumer: only bug-reports needs the optional peer.
+const withoutDbConsumer = `
+import assert from "node:assert/strict";
+for (const entry of ["", "/sqlite", "/http", "/collectors", "/legacy"]) await import("@watchfn/core" + entry);
+await assert.rejects(import("@watchfn/core/bug-reports"), { code: "ERR_MODULE_NOT_FOUND" });
+console.log(JSON.stringify({ consumer: "without-db", ok: true }));
+`;
+
+// Type-checked without @superfunctions/db and with library checks on: the HTTP routes' types must not need it.
+const httpTypedConsumer = `
+import { createMemoryStorage, createWatch } from "@watchfn/core";
+import { createWatchRouter, type WatchRouterOptions } from "@watchfn/core/http";
+
+const options: WatchRouterOptions = { authorize: () => true };
+export const router = createWatchRouter(createWatch({ storage: createMemoryStorage() }), options);
+`;
+
 const typedConsumer = `
 import { createMemoryStorage, createWatch, type EventQueryResult, type IngestReceipt, type StorageAdapter, type Watch } from "@watchfn/core";
 import { createSqliteStorage } from "@watchfn/core/sqlite";
 import { createWatchRouter } from "@watchfn/core/http";
 import { watchFn, type WatchFn } from "@watchfn/core/legacy";
 import { processMetricsCollector } from "@watchfn/core/collectors";
+import { createBugReports, type BotFnIssueRoute, type BugReports } from "@watchfn/core/bug-reports";
 import type { Adapter } from "@superfunctions/db";
 
+export const reports = (database: Adapter, routes: BotFnIssueRoute[]): BugReports => createBugReports({ delivery: { database, namespace: "typed", routes } });
 export async function run(adapter: Adapter): Promise<EventQueryResult> {
   const storage: StorageAdapter = createSqliteStorage({ adapter });
   const watch: Watch = createWatch({ storage, collectors: [processMetricsCollector({ intervalMs: 60_000 })] });
   await watch.start();
   const receipt: IngestReceipt = await watch.ingest({ type: "typed", attributes: { ok: true } });
   if (!receipt.ok) throw new Error(receipt.error.message);
-  createWatchRouter(watch, { authorize: () => true });
+  createWatchRouter(watch, { authorize: () => true, bugReports: createBugReports() });
   const result = await watch.query({ type: "typed", order: "asc", limit: 10 });
   await watch.stop();
   return result;
@@ -162,7 +212,7 @@ try {
       const files = packed[0].files.map((entry) => entry.path).sort();
       console.log(`packed ${packed[0].filename}: ${files.join(", ")}`);
       const expected = ["index", "sqlite", "collectors"].flatMap((entry) => [".js", ".cjs", ".d.ts", ".d.cts"].map((suffix) => `dist/${entry}${suffix}`));
-      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "dist/legacy.js", "dist/legacy.d.ts", "README.md", "package.json"]) {
+      for (const file of [...expected, "dist/http.js", "dist/http.d.ts", "dist/legacy.js", "dist/legacy.d.ts", "dist/bug-reports.js", "dist/bug-reports.d.ts", "README.md", "package.json"]) {
         if (!files.includes(file)) throw new Error(`tarball is missing ${file}`);
       }
       const unexpected = files.filter((file) => /^(src|test|scripts|dist\/legacy)\//.test(file));
@@ -172,6 +222,13 @@ try {
     }
   }
 
+  if (bareDir) checkBareConsumer(tarballs);
+  else checkCoreConsumer(tarballs);
+} finally {
+  if (!keep) rmSync(workdir, { recursive: true, force: true });
+}
+
+function checkCoreConsumer(tarballs) {
   const consumer = path.join(workdir, "consumer");
   mkdirSync(path.join(consumer, "src"), { recursive: true });
   writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ name: "watchfn-consumer", private: true, version: "0.0.0", type: "module" }));
@@ -204,6 +261,7 @@ try {
   }
   const manifest = readJson(path.join(consumer, "node_modules/@watchfn/core/package.json"));
   console.log(`installed @watchfn/core@${manifest.version} with dependencies ${JSON.stringify(manifest.dependencies)}`);
+  checkZod(consumer);
 
   writeFileSync(path.join(consumer, "main.mjs"), esmConsumer);
   writeFileSync(path.join(consumer, "main.cjs"), cjsConsumer);
@@ -211,15 +269,35 @@ try {
   console.log(run("node", ["main.cjs"], consumer).trim());
 
   writeFileSync(path.join(consumer, "src/typed.ts"), typedConsumer);
-  writeFileSync(
-    path.join(consumer, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", lib: ["ES2022", "DOM"], types: ["node"], strict: true, noEmit: true, skipLibCheck: true },
-      include: ["src"],
-    })
-  );
-  run(process.execPath, [path.join(repoRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"], consumer);
+  writeFileSync(path.join(consumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["src"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], consumer);
+  rmSync(path.join(consumer, "node_modules/@superfunctions/db"), { recursive: true, force: true });
+  mkdirSync(path.join(consumer, "http-only"));
+  writeFileSync(path.join(consumer, "http-only/typed.ts"), httpTypedConsumer);
+  writeFileSync(path.join(consumer, "tsconfig.http.json"), JSON.stringify({ compilerOptions: { ...compilerOptions, skipLibCheck: false }, include: ["http-only"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.http.json"], consumer);
+  writeFileSync(path.join(consumer, "without-db.mjs"), withoutDbConsumer);
+  console.log(run("node", ["without-db.mjs"], consumer).trim());
   console.log(`PACKED_CONSUMER_OK ${path.basename(tarballs[0])} in ${consumer}`);
-} finally {
-  if (!keep) rmSync(workdir, { recursive: true, force: true });
+}
+
+function checkBareConsumer(tarballs) {
+  const [bare] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", workdir], bareDir));
+  const bareConsumer = path.join(workdir, "bare-consumer");
+  mkdirSync(bareConsumer);
+  writeFileSync(path.join(bareConsumer, "package.json"), JSON.stringify({ name: "watchfn-bare-consumer", private: true, type: "module" }));
+  // Make the unpublished core and its two runtime dependencies available to npm.
+  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(workdir, bare.filename), ...tarballs.slice(0, 3), "@types/node@20"], bareConsumer);
+  const installedBare = readJson(path.join(bareConsumer, "node_modules/watchfn/package.json"));
+  const installedCore = readJson(path.join(bareConsumer, "node_modules/@watchfn/core/package.json"));
+  if (installedBare.version !== installedCore.version || installedBare.dependencies["@watchfn/core"] !== installedCore.version) {
+    throw new Error(`watchfn does not pin the packed @watchfn/core@${installedCore.version}`);
+  }
+  checkZod(bareConsumer);
+  run("node", ["--input-type=module", "-e", 'import assert from "node:assert/strict"; import * as bare from "watchfn"; import * as core from "@watchfn/core"; assert.deepEqual(bare, core);'], bareConsumer);
+  writeFileSync(path.join(bareConsumer, "typed.ts"), `import { createMemoryStorage, createWatch, type Watch } from "watchfn";
+export const watch: Watch = createWatch({ storage: createMemoryStorage() });`);
+  writeFileSync(path.join(bareConsumer, "tsconfig.json"), JSON.stringify({ compilerOptions, include: ["typed.ts"] }));
+  run(process.execPath, [tsc, "-p", "tsconfig.json"], bareConsumer);
+  console.log(`PACKED_CONSUMER_OK ${bare.filename} in ${bareConsumer}`);
 }

@@ -119,6 +119,8 @@ export interface BillFnBillingAccount {
   currency?: string;
   region?: string;
   metadata?: Record<string, unknown>;
+  /** Internal reservation value used for atomic checkout admission. */
+  checkoutReservation?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -155,17 +157,36 @@ export interface BillFnSubscription {
   updatedAt: string;
 }
 
+/** A server-side account subscription or purchase, without provider references or raw metadata. */
+export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
+  'id' | 'planKey' | 'priceId' | 'provider' | 'status' | 'autoRenew' |
+  'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAt' | 'canceledAt' | 'createdAt'
+> {
+  /** The sold kind, when known. Older rows may need the corresponding catalog price. */
+  priceKind?: BillingPriceKind;
+  /** The current catalog price's interval, when the price is still configured. */
+  interval?: BillingInterval;
+  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
+  purchasedAt?: string;
+}
+
 export interface BillFnCheckoutSession {
   checkoutSessionId: string;
   billingAccountId: string;
   planKey: string;
   priceId: string;
+  /**
+   * The provider product the session sold, written by BillFn when it creates the session. The price's catalog product
+   * may change later. Empty on sessions stored before schema version 11. Internal.
+   */
+  providerProductId?: string | null;
   provider: BillingProviderName;
   providerCheckoutId?: string;
   providerSubscriptionId?: string;
   providerChargeId?: string;
   status: CheckoutSessionStatus;
   checkoutUrl?: string;
+  expiresAt?: string | null;
   clientAction?: BillFnClientAction;
   metadata?: Record<string, unknown>;
   /** As on `BillFnSubscription`. Internal. */
@@ -277,8 +298,33 @@ export interface BillFnReserveUsageInput extends BillFnRecordUsageInput {
 
 export interface BillFnUsageReservationResult {
   reservationId: string;
+  /** True only while the reservation is `active`: its units are held for this idempotency key. */
   granted: boolean;
+  state: BillFnUsageReservationState;
+  /** The units reserved, or asked for when `denied`. They are held only while `active`. */
+  amount: number;
+  /** When the hold ends unless it is committed or released before. */
+  expiresAt: string;
+  /**
+   * False when this call made the reservation, true when it found it. At most one call gets false for a
+   * reservation. The call that made it can get true when the database adapter does not report whether a write applied.
+   */
+  repeated: boolean;
 }
+
+/** `released`, `expired` and `denied` ended without being counted: the same idempotency key can reserve again. */
+export type BillFnUsageReservationState = 'active' | 'committed' | 'released' | 'expired' | 'denied';
+
+/** `details.reason` of a `BILLFN_CONFLICT` from a usage call. After `concurrent_writes` the same call can be repeated. */
+export type BillFnUsageConflictReason = 'reservation_expired' | 'reservation_inactive' | 'concurrent_writes';
+
+/**
+ * Whose hold a reservation ID must be, with the subject and resource it was reserved for. The hold of another billing
+ * account or resource is answered like an unknown ID. Give both or neither.
+ */
+export type BillFnUsageReservationOwner =
+  | Pick<BillFnRecordUsageInput, 'subject' | 'resource'>
+  | { subject?: never; resource?: never };
 
 /** A reading of one usage limit, not a promise. Only `reserveUsage` admits work. */
 export interface BillFnUsageQuota {
@@ -490,6 +536,10 @@ export interface BillFnProviderCapabilities {
   createCheckout: boolean;
   /** Opts into BillFn-managed catalog trials and supports applying or disabling them. */
   checkoutTrialOverride?: boolean;
+  /** Accepted checkout lifetimes, in milliseconds, counted from when the provider creates the session. */
+  checkoutExpiry?: { minMs: number; maxMs: number; stepMs: number };
+  /** A declined payment leaves its checkout link usable for another attempt. */
+  checkoutRetriesPayment?: boolean;
   verifyCheckout: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
@@ -525,6 +575,17 @@ export interface BillFnVerifiedBillingState {
   checkoutStatus: CheckoutSessionStatus;
   providerSubscriptionId?: string;
   providerChargeId?: string;
+  /**
+   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
+   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
+   */
+  paymentConfirmed?: boolean;
+  /**
+   * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
+   * another account than the purchase's proves nothing.
+   */
+  billfnBillingAccountId?: string;
   /**
    * The catalog price or provider product id the provider record names, set
    * by an adapter whose record carries it in a form BillFn cannot read from
@@ -642,6 +703,8 @@ export interface BillFnCreateCheckoutInput {
   price: BillFnPriceDefinition;
   /** Trial decision for adapters that opt into BillFn-managed catalog trials. */
   applyTrial?: boolean;
+  /** Supplied when the host has enabled single-open checkout and this adapter supports expiry. */
+  expiry?: { ttlMs: number };
   metadata?: Record<string, unknown>;
   customer?: {
     email?: string;
@@ -720,8 +783,9 @@ export interface BillFnRefundChargeInput {
   mode: BillFnRefundMode;
   amount?: number;
   /**
-   * The currency `amount` is in and the refund is recorded in: the subscription's catalog price currency. A
-   * provider refunds a partial amount only when it is the currency the charge was paid in.
+   * The currency `amount` is in and the refund is recorded in: that of the price the charge paid, or of the
+   * subscription's present price when BillFn does not know the paid one or it has left the catalog. A provider
+   * refunds a partial amount only when it is the currency the charge was paid in.
    */
   currency?: string;
   reason?: string;
@@ -958,6 +1022,11 @@ export interface BillFnConfig {
    */
   region?: BillFnRegionConfig;
   checkout?: {
+    /**
+     * Allow one open Dodo checkout per billing account across all prices for this duration, in milliseconds. Apple
+     * takes no part, and any other configured provider is refused at start-up.
+     */
+    singleOpenCheckout?: { ttlMs: number };
     /** Exact origins permitted for HTTP checkout return URLs, including the port when nondefault. */
     allowedReturnOrigins?: string[];
     /** Permits any valid checkout return origin when `allowedReturnOrigins` is omitted. */
@@ -973,6 +1042,10 @@ export interface BillFnConfig {
      * to one purchase should also count the account's pending checkouts.
      */
     isPriceEligible?: (input: BillFnPriceEligibilityInput) => Promise<boolean> | boolean;
+  };
+  subscriptions?: {
+    /** Lets callers of POST <basePath>/subscriptions/change set prorationBehavior. Defaults to false. */
+    allowCustomerProration?: boolean;
   };
   /**
    * Receives BillFn's lifecycle events. With a handler, every lifecycle event
@@ -1227,7 +1300,9 @@ export interface BillFnRefundChargeRequest {
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
  */
-export interface BillFnRefundAuthorizationInput {
+export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
+  'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'
+>> {
   request: Request;
   /** The subject the router resolved for the request. */
   subject: BillableSubject;
@@ -1242,7 +1317,10 @@ export interface BillFnRefundAuthorizationInput {
   mode: BillFnRefundMode;
   /** For a partial refund: the amount in minor units of `currency`. */
   amount?: number;
-  /** The currency BillFn records the refund in: that of the subscription's catalog price. */
+  /**
+   * The currency BillFn records the refund in: that of the price the charge paid, or of the subscription's present
+   * price when BillFn does not know the paid one or it has left the catalog.
+   */
   currency: string;
   reason?: string;
   /**
@@ -1512,8 +1590,8 @@ export interface BillFnInstance {
   /** Server-side usage accounting in non-negative whole units up to 2,147,483,647. */
   recordUsage(input: BillFnRecordUsageInput): Promise<void>;
   reserveUsage(input: BillFnReserveUsageInput): Promise<BillFnUsageReservationResult>;
-  commitUsage(reservationId: string, input?: { amount?: number }): Promise<void>;
-  releaseUsage(reservationId: string): Promise<void>;
+  commitUsage(reservationId: string, input?: { amount?: number } & BillFnUsageReservationOwner): Promise<void>;
+  releaseUsage(reservationId: string, input?: BillFnUsageReservationOwner): Promise<void>;
   handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse>;
   enqueueReconciliationJob(input: BillFnEnqueueReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
   getReconciliationJob(input: BillFnGetReconciliationJobRequest): Promise<BillFnReconciliationJobResponse>;
@@ -1521,6 +1599,8 @@ export interface BillFnInstance {
   /** Operator services; none of them is exposed as a public route. */
   services: {
     subscriptions: {
+      /** Lists the subject's subscriptions and purchases in every state, most recently updated first. */
+      list(input: { subject: BillableSubject }): Promise<BillFnAccountSubscription[]>;
       /**
        * Binds an existing provider subscription to a billing account, syncs its
        * state from the provider and replays its unlinked webhook events. Idempotent

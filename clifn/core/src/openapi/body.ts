@@ -171,16 +171,36 @@ function parsePosition(error: unknown): string {
   return position === undefined ? "" : ` (at position ${position})`;
 }
 
-function parseJson(raw: string, source: string): unknown {
+export function parseJsonDocument(
+  raw: string,
+  invalid: (error: unknown) => Error,
+  empty?: () => Error,
+): unknown {
   // A byte order mark, as some Windows editors save one, is not part of the document.
   const text = raw.replace(/^\uFEFF/, "");
-  if (text.trim() === "") {
-    throw new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", `${source} is empty; expected one JSON document`);
-  }
+  if (empty && text.trim() === "") throw empty();
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", `${source} is not valid JSON${parsePosition(error)}`);
+    throw invalid(error);
+  }
+}
+
+function parseJson(raw: string, source: string): unknown {
+  return parseJsonDocument(raw,
+    error => new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", source + " is not valid JSON" + parsePosition(error)),
+    () => new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", source + " is empty; expected one JSON document"));
+}
+
+/** Resolves an inline JSON argument or reads its @file source, leaving stdin to the caller. */
+export async function readJsonArgument(
+  data: string, cwd: string, readFailed: (reason: string) => Error,
+): Promise<string> {
+  if (!data.startsWith("@")) return data;
+  try {
+    return await readFile(resolve(cwd, data.slice(1)), "utf8");
+  } catch (error) {
+    throw readFailed(isObject(error) && typeof error.code === "string" ? error.code : "read failed");
   }
 }
 
@@ -270,16 +290,7 @@ export async function readBody({ data, body, cwd, stdin }: ReadBodyOptions): Pro
   if (data === "-") {
     return await readStdin(stdin);
   }
-  if (data.startsWith("@")) {
-    const file = resolve(cwd, data.slice(1));
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (error) {
-      const reason = isObject(error) && typeof error.code === "string" ? error.code : "read failed";
-      throw new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", `Cannot read --data ${data} (${reason})`);
-    }
-    return parseJson(text, `--data ${data}`);
-  }
-  return parseJson(data, "--data");
+  const text = await readJsonArgument(data, cwd,
+    reason => new OpenApiCommandError("CLIFN_OPENAPI_INVALID_DATA", "Cannot read --data " + data + " (" + reason + ")"));
+  return parseJson(text, data.startsWith("@") ? "--data " + data : "--data");
 }

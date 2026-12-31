@@ -1,4 +1,5 @@
 import { serverRuntime } from "./runtime.js";
+import { createSharedRequestContext, type SharedRequestStorage } from "./shared-context.js";
 
 export type ObservationStatus = "ok" | "error";
 export type ObservationSeverity = "debug" | "info" | "warn" | "error";
@@ -189,14 +190,7 @@ interface ObservabilityState<TEvent extends ObservationEvent = ObservationEvent>
   requestContext: RequestObservationContext<TEvent>;
 }
 
-interface AsyncLocalStorageLike<TStore> {
-  run<TResult>(store: TStore, callback: () => TResult): TResult;
-  getStore(): TStore | undefined;
-}
-
-type AsyncLocalStorageConstructor = new <TStore>() => AsyncLocalStorageLike<TStore>;
-
-let nodeAsyncLocalStorage: Promise<AsyncLocalStorageConstructor> | undefined;
+let sharedRequestStorage: Promise<SharedRequestStorage> | undefined;
 
 class RequestObservationImpl<TEvent extends ObservationEvent = ObservationEvent> implements RequestObservation<TEvent> {
   readonly requestId: string;
@@ -615,15 +609,10 @@ function createDefaultRequestContext<
     return createStackRequestContext<TEvent>();
   }
 
-  let storage: AsyncLocalStorageLike<RequestObservation<TEvent>> | undefined;
-  let fallback: RequestObservationContext<TEvent> | undefined;
-  let initialization: Promise<(observation: RequestObservation<TEvent>, work: () => unknown) => unknown> | undefined;
-  const initialize = () => initialization ??= loadNodeAsyncLocalStorage().then(
-    Constructor => {
-      const local = new Constructor<RequestObservation<TEvent>>();
-      storage = local;
-      return (observation: RequestObservation<TEvent>, work: () => unknown) => local.run(observation, work);
-    },
+  let context: RequestObservationContext<TEvent> | undefined;
+  let initialization: Promise<RequestObservationContext<TEvent>> | undefined;
+  const initialize = () => initialization ??= loadSharedRequestStorage().then(
+    storage => context = createSharedRequestContext<TEvent>(storage),
     (error: unknown) => {
       // On Node a missing AsyncLocalStorage is a broken install: fail before
       // running user work rather than silently losing async isolation. Other
@@ -633,9 +622,7 @@ function createDefaultRequestContext<
       if (runtime === "node") {
         throw error;
       }
-      const stack = createStackRequestContext<TEvent>();
-      fallback = stack;
-      return (observation: RequestObservation<TEvent>, work: () => unknown) => stack.run(observation, work);
+      return context = createStackRequestContext<TEvent>();
     },
   );
   return {
@@ -643,25 +630,24 @@ function createDefaultRequestContext<
       observation: RequestObservation<TEvent>,
       work: () => T | Promise<T>,
     ): Promise<T> {
-      const run = await initialize();
-      return await (run(observation, work) as T | Promise<T>);
+      return (await initialize()).run(observation, work);
     },
     get(): RequestObservation<TEvent> | undefined {
-      return storage ? storage.getStore() : fallback?.get();
+      return context?.get();
     },
   };
 }
 
-function loadNodeAsyncLocalStorage(): Promise<AsyncLocalStorageConstructor> {
+function loadSharedRequestStorage(): Promise<SharedRequestStorage> {
   // Initialization is awaited by run(), not module evaluation: CommonJS bundles
   // can load synchronously without sacrificing first-request async isolation.
   // Keep the specifier dynamic so browser bundlers do not resolve a Node builtin.
   const specifier: string = "node:async_hooks";
-  return nodeAsyncLocalStorage ??= import(specifier).then((module: { AsyncLocalStorage?: unknown }) => {
+  return sharedRequestStorage ??= import(specifier).then((module: { AsyncLocalStorage?: unknown }) => {
     if (typeof module.AsyncLocalStorage !== "function") {
       throw new Error("Node AsyncLocalStorage is unavailable");
     }
-    return module.AsyncLocalStorage as AsyncLocalStorageConstructor;
+    return new (module.AsyncLocalStorage as new () => SharedRequestStorage)();
   });
 }
 

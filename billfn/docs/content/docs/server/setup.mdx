@@ -32,6 +32,7 @@ type BillFnConfig = {
     allowedReturnOrigins?: string[];
     allowAnyReturnUrl?: boolean;
     allowClientCustomer?: boolean;
+    singleOpenCheckout?: { ttlMs: number };
     isPriceEligible?: (input: {
       billingAccountId: string;
       planKey: string;
@@ -151,6 +152,41 @@ supplied request `customer` take precedence over `auth.resolveCustomer`.
 The `customer` object contains any caller-supplied billing address. Host code
 can supply a billing address directly with `billfn.createCheckout()`.
 
+### One open checkout per account
+
+Set `checkout.singleOpenCheckout: { ttlMs: 15 * 60_000 }` to reserve one checkout
+per billing account, across plans and prices. The setting covers Dodo only: a
+config with a provider other than Dodo and Apple is refused at start-up with
+`BILLFN_VALIDATION_ERROR`. Before enabling this setting, upgrade both
+`@billfn/core` and `@billfn/provider-dodo` to releases that support it. If the
+Dodo adapter cannot set the payment page expiry, startup fails with
+`BILLFN_VALIDATION_ERROR`. An Apple checkout or purchase neither takes nor ends
+a reservation and is never refused because of one. Dodo accepts whole minutes
+from 15 to 1440 and starts counting when it creates the session. Use a short
+duration so a customer who changes their mind can try another price soon. They
+can follow the existing link or wait for it to expire.
+
+Reservations apply to checkouts created with the setting enabled. Let any Dodo
+links issued before enabling it expire or close them before rollout.
+
+While the reservation holds, a second request returns HTTP 409 with
+`BILLFN_CHECKOUT_NOT_AVAILABLE` and `details.reason: "checkout_open"`.
+`details.checkoutSessionId` identifies the reserved checkout and
+`details.checkoutUrl` gives its link once available. A completed purchase or a
+terminal checkout failure frees the reservation. A declined Dodo payment can
+still be retried on the same link, so its reservation holds until expiry or
+completion. Subscription changes use the existing subscription directly.
+
+BillFn sends the expiry to Dodo. A payment already in progress can still settle
+after expiry. BillFn records the purchase and access as usual. When Dodo's
+payment notice confirms settlement after expiry, BillFn writes one
+`checkout.paid_after_expiry` billing event for that checkout. Any refund is a
+separate host decision.
+
+Until a later version, restoring an older payment or completing a payment
+after a decline can miss the late-payment event. A database error just before
+the call to Dodo can leave the reservation in place until it expires.
+
 ## Refunds Through the Router
 
 `POST /billfn/subscriptions/refund` is off by default. Refunds move money, so
@@ -163,8 +199,9 @@ by `subscriptionId`, otherwise the account's subscription that holds a named
 the active one. Only then does it call `refunds.authorize` with the request, the
 subject, and the exact target: `billingAccountId`, `subscriptionId`,
 `providerSubscriptionId`, `providerChargeId`, `mode` (default `full`),
-`amount` (minor units of `currency`), `currency` (the subscription's catalog
-price currency, the one BillFn records the refund in) and `reason`. When the subscription has no charge id, Apple refunds
+`amount` (minor units of `currency`), `currency` (that of the price the charge
+paid, or of the subscription's present price when BillFn does not know the paid
+one or it has left the catalog; BillFn records the refund in it) and `reason`. When the subscription has no charge id, Apple refunds
 by its subscription reference (it revokes the original transaction); Dodo
 needs a charge id and answers `400 BILLFN_VALIDATION_ERROR` without one, even
 after the hook approved. Anything
@@ -642,6 +679,12 @@ const billfn = createBillFn({
   },
 });
 ```
+
+## Billing Account IDs
+
+BillFn compares billing account IDs exactly, character for character: `acme`, `ACME` and `acme ` are three IDs. Give every text column of the BillFn tables a type and collation that compare the same way and return the text unchanged. One column is not enough: `billingAccountId` and the `id` of other tables hold the account ID too. PostgreSQL `text` and SQLite, including D1, do so by default. MySQL's default collations ignore case and accents, and some ignore trailing spaces; use a binary collation such as `utf8mb4_0900_bin` there.
+
+If the database finds an account under another spelling, BillFn treats that account as not found. A call that would create the missing account, such as `createCheckout`, `reserveUsage` or `recordUsage`, throws `BILLFN_CONFLICT` and writes nothing. Change all these columns together and keep BillFn stopped until the last one is done. If only `billingAccounts.id` compares exactly, the second account can be created, but its lookups in the other tables can still return rows of the first.
 
 ## Subject Precedence
 

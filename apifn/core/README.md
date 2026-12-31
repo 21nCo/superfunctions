@@ -364,6 +364,30 @@ Discovered test IDs use the collection-relative request path. Rediscover saved t
 
 ---
 
+## Redaction
+
+`redactUrl`, `redactText`, `redactHeaders`, `redactBody` and `redactJsonValue` replace credentials with `[REDACTED]`. This includes the user name and password in addresses, including addresses nested in other paths and addresses used as JSON keys. Empty and self-closing XML elements with a credential name have their quoted attribute values masked.
+
+Redaction matches a registered path as written when its lowercase hostname is registered separately, even if the address uses different host capitalization or includes the scheme's default port.
+
+The path can stay visible when the registered hostname has capital letters or non-ASCII characters, or when the registered value contains a port, whitespace, a query, special characters, or another address. Redaction can also miss the path in adjacent addresses, form link targets, addresses without a scheme, addresses with unusual separators, and schemes outside the supported web and FTP schemes.
+
+In rare cases, overlapping registered values with percent-encoded or non-ASCII characters can leave part of a value visible when the address uses different host capitalization or an explicit default port. Redaction lowers the risk of exposing secrets and offers no guarantee. Keep secrets out of logs and saved output.
+
+Redaction can also mask harmless data in these cases.
+
+- An `@` in the path or query of an inner address can cause its host and path to be masked. For example, `https://docs.example.test/go/https://pages.example.test/@scope/name` becomes `https://docs.example.test/go/https://[REDACTED]@scope/name`.
+- A doubled slash in a path followed by an `@` can be treated as an inner address.
+- When repeated `Location` fields are joined for display, one mark can also cover the start of a later field.
+- When masking shortens sign-in data in one JSON string, other inner addresses in the same JSON value can be masked through their end.
+- An attribute such as `type="text"` on an empty credential element can also mask the word `text` elsewhere in the report.
+- A second pass with the same credential registry can mask the number appended to distinguish identical masked JSON address keys.
+- A percent-encoded `@` in the query of an inner IPv6 address can cause its host and query to be masked.
+- A percent-encoded `@` in the query of an inner address with a port can cause its host, port and part of its query to be masked.
+- An oversized attribute on an empty credential element can cause other strings in the same JSON value to be withheld.
+- An address in a JSON key can be masked as a whole when only its numbered form, such as `<address> (2)`, is configured as a credential name.
+- An attribute value with `//` on a credential element can cause the whole text to be withheld, in some cases only on a second pass.
+
 ## Exports
 
 ```typescript

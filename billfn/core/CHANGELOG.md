@@ -2,13 +2,56 @@
 
 ## Unreleased
 
+- The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`, and the
+  optional `@superfunctions/queue` peer also accepts `^0.3.0`. Every range
+  accepted before still works.
+- A Dodo payment event that names no single subscription no longer turns off the
+  renewal of the subscription it belongs to, and the app no longer receives
+  `subscription.canceled` for it. A payment whose money went back still does
+  both. One-time purchases work as before.
+- Billing account IDs are compared exactly, also when the database ignores case,
+  accents or trailing spaces. An account stored under another spelling counts as
+  not found, so its plan, usage and quota no longer reach a caller who asked for
+  a similar ID. A call that would create the missing account throws
+  `BILLFN_CONFLICT` and writes nothing. Nothing changes on a database that
+  compares text exactly, such as PostgreSQL or SQLite by default.
+- `billfn.services.subscriptions.list({ subject })` lists all purchases on a
+  billing account with their price and state, and one-time purchases also with
+  the time they were first stored as paid (`purchasedAt`) when known. A
+  subscription has no `purchasedAt`. The refund authorization hook receives the
+  price the refunded charge paid and the paid time of a one-time purchase,
+  including on keyed retries and after a plan change that kept the charge. The
+  price is left out when BillFn does not know for certain which one the charge
+  paid. A charge that BillFn first links after a plan change is described with
+  the new price. The paid time needs the provider package's proof of a payment
+  (`paymentConfirmed: true`); an active state alone sets none, and a proof that
+  comes after the purchase was already stored as active or ended sets none
+  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  times are missing with an older one.
+- Breaking. `POST /subscriptions/change` returns 403 when the request body sets
+  `prorationBehavior`. Omit it to use the provider's default, or set
+  `subscriptions.allowCustomerProration: true` in the host config to accept
+  `provider_default`, `prorate`, and `none`. Direct service and admin calls can
+  still choose the proration behavior.
 - Breaking. The HTTP checkout route rejects caller-supplied return URLs by
   default. List the permitted origins in `checkout.allowedReturnOrigins` or
   explicitly allow caller-chosen origins with `checkout.allowAnyReturnUrl`.
-- Breaking. The database schema is now version 10. Before deploying, add the
+- Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
-  their indexes, and update your ORM mappings, even if you use only the legacy
-  quota provider. Existing rows need no backfill.
+  their indexes, and the nullable `billingAccounts.checkoutReservation`,
+  `checkoutSessions.expiresAt` and `checkoutSessions.providerProductId` columns.
+  Update your ORM mappings, even if you use only the legacy quota provider.
+  Existing rows need no backfill.
+- `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
+  part, and a config with any other provider is refused at start-up. While the reservation holds,
+  a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
+  link once available.
+- A checkout session records the product it sold. A webhook naming it through metadata must confirm
+  that product, and any plan the notice resolves in the current catalog must agree with the checkout.
+  Older sessions compare against the current product. Adapters include the provider's product in
+  `billingState.raw` because after the price moves to another product, missing evidence drops the
+  checkout reference and emits `billfn.webhook.checkout_reference.dropped`, leaving the payment waiting
+  if it cannot link or apply independently.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
   Other limits keep their running total. Upgrade every process that runs
@@ -25,7 +68,14 @@
   work.
 - `billfn.reserveUsage()`, `commitUsage()` and `releaseUsage()` hold quota while
   an action runs, so concurrent callers cannot both take the last room. A hold
-  expires after 15 minutes unless you set `ttlSeconds`.
+  expires after 15 minutes unless you set `ttlSeconds`. `reserveUsage()` also
+  returns the reservation's `state`, `amount`, `expiresAt` and whether it was
+  `repeated`. The same idempotency key finds an active or committed reservation,
+  refuses another amount for it, and reserves again after one that was released,
+  expired or denied. Pass `subject` and `resource` to `commitUsage()` and
+  `releaseUsage()` to settle only that payer's hold. `details.reason` of a
+  `BILLFN_CONFLICT` tells an expired hold, an inactive one and too many
+  concurrent writers apart.
 - `billfn.recordUsage()` counts repeated calls with the same `idempotencyKey`
   once. Pass a key if you retry after an error: without one, a retry can count
   twice. When BillFn cannot tell whether a write without a key arrived, it throws

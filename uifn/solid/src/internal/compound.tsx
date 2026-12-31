@@ -13,6 +13,7 @@ import {
   type JSX,
 } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
+import { projectControllerPartProps } from '@uifn/adapter-kit';
 import type { UIFnController, UIFnSnapshot } from '@uifn/core/controller';
 import type { UIFnEnvironment } from '@uifn/core/environment';
 import {
@@ -26,8 +27,9 @@ import {
   type UIFnPartRef,
 } from '@uifn/core/parts';
 import type { UIFnStaticPrimitiveContract } from '@uifn/core/primitives';
+import type { createMenuItemSelectHandlers, MenuItemSelectHandlers } from '@uifn/core/primitives/menu';
 import {
-  acquireUIFnDomPlatform,
+  acquireUIFnDomPlatformForAdapter,
   createUIFnNativeFormResetBinding,
   createUIFnPortal,
   type UIFnAdapterDomBinding,
@@ -71,6 +73,8 @@ export interface SolidPrimitiveDefinition<TInputs extends object = AnyRecord> {
   readonly context: Context<SolidPrimitiveContextValue<TInputs> | undefined>;
   readonly createController?: (inputs: TInputs, environment: UIFnEnvironment) => AnyController;
   readonly contract?: AnyStaticContract;
+  /** Collects the items' own `onSelect` handlers; only for primitives whose items take one. */
+  readonly itemSelect?: typeof createMenuItemSelectHandlers;
   /** The @uifn/dom behaviors this primitive wires, in installation order; none when absent. */
   readonly domBindings?: readonly UIFnAdapterDomBinding[];
 }
@@ -252,6 +256,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
   private readonly elements = new Map<string, RegisteredElement>();
   private readonly latestInputs: { current: TInputs };
   private readonly proxiedInputs: TInputs;
+  readonly itemSelect: MenuItemSelectHandlers<TInputs> | undefined;
   private current: AnyController | null = null;
   private releaseController: (() => void) | null = null;
   private releaseDom: (() => void) | null = null;
@@ -273,6 +278,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
   ) {
     this.latestInputs = { current: inputs };
     this.proxiedInputs = inputProxy(this.latestInputs);
+    this.itemSelect = definition.itemSelect?.(this.proxiedInputs);
     if (definition.kind === 'interactive-controller') this.current = this.create(false);
     else this.projectStatic();
   }
@@ -298,7 +304,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
     const factory = this.definition.createController;
     if (!factory) throw new TypeError(`${this.definition.name} has no controller factory.`);
     this.generation += 1;
-    return factory(this.proxiedInputs, this.scopedEnvironment(live));
+    return factory(this.itemSelect?.inputs ?? this.proxiedInputs, this.scopedEnvironment(live));
   }
 
   private destroyCurrent(): void {
@@ -413,9 +419,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
       if (!generated) throw new TypeError(`${this.definition.name}.${part} is absent from the public static contract.`);
       return mergePartProps(generated as UIFnPartProps, userProps);
     }
-    const controllerPart = this.current?.parts[part] as { getProps(...args: unknown[]): UIFnPartProps } | undefined;
-    if (!controllerPart) throw new TypeError(`${this.definition.name}.${part} is absent from the public core controller.`);
-    return value === undefined ? controllerPart.getProps(userProps) : controllerPart.getProps(value, userProps);
+    return projectControllerPartProps(this.definition.name, this.current?.parts, part, value, userProps, this.definition.name === 'Switch');
   }
 
   registerElement(part: string, value: unknown, element: HTMLElement | null, portalTarget?: UIFnPortalTarget): void {
@@ -443,6 +447,10 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
     return this.elements.get(`${part}:${value === undefined ? '' : String(value)}`)?.element ?? null;
   }
 
+  getPortalTarget(part: string): UIFnPortalTarget | null | undefined {
+    return this.elements.get(`${part}:`)?.portalTarget;
+  }
+
   getElementEntries(part: string): ReadonlyArray<{ value: string; element: HTMLElement }> {
     const prefix = `${part}:`;
     return [...this.elements.entries()]
@@ -461,7 +469,7 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
     const ownerDocument = root.ownerDocument?.defaultView
       ? root.ownerDocument
       : globalThis.document;
-    const lease = acquireUIFnDomPlatform({ root: ownerDocument });
+    const lease = acquireUIFnDomPlatformForAdapter({ root: ownerDocument });
     const bindings: Array<{ destroy(): void }> = [];
     const controller = this.current;
     try {
@@ -473,12 +481,13 @@ export class SolidPrimitiveBridge<TInputs extends object = AnyRecord> {
           id: record.element.id || `${this.definition.name.toLowerCase()}-${stableToken(key)}`,
           node: record.element,
           target: record.portalTarget,
+          environment: this.environment,
           restoreOnDestroy: true,
         }));
       }
       const portalManagedExternally = this.getElement('portal') !== null;
       for (const install of this.definition.domBindings ?? []) {
-        install({ bridge: this, controller, platform: lease.platform, root, portalManagedExternally, add: (binding) => bindings.push(binding) });
+        install({ bridge: this, controller, platform: lease.platform, root, portalManagedExternally, portalEnvironment: this.environment, add: (binding) => bindings.push(binding) });
       }
     } catch (error) {
       bindings.reverse().forEach((binding) => binding.destroy());

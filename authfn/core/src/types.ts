@@ -333,6 +333,7 @@ export type AuthFnEventType =
   | 'authfn.routing.directory_unavailable'
   | 'authfn.routing.cell_unavailable'
   | 'authfn.routing.backend_unavailable'
+  | 'authfn.routing.outcome_failed'
   | 'authfn.placement_context.issued'
   | 'authfn.placement_context.rejected'
   | 'authfn.placement_context.verified'

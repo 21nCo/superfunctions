@@ -56,7 +56,10 @@ function withBasePath(path: string, basePath?: string): string {
     return routePath;
   }
 
-  const normalizedBasePath = normalizePathSegment(basePath).replace(/\/+$/, "");
+  const base = normalizePathSegment(basePath);
+  let baseEnd = base.length;
+  while (baseEnd > 0 && base[baseEnd - 1] === "/") baseEnd -= 1;
+  const normalizedBasePath = base.slice(0, baseEnd);
   const normalizedRoutePath = routePath.replace(/^\/+/, "");
 
   if (!normalizedRoutePath) {

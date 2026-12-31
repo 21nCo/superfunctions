@@ -18,6 +18,16 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./reporter": {
+      "import": {
+        "types": "./dist/reporter.d.ts",
+        "default": "./dist/reporter.js"
+      },
+      "require": {
+        "types": "./dist/reporter.d.cts",
+        "default": "./dist/reporter.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -26,12 +36,12 @@
   ],
   "scripts": {
     "build": "tsup",
-    "test": "vitest run && node scripts/verify-packed.mjs",
+    "test": "vitest run && node scripts/verify-packed.mjs && node scripts/verify-packed-reporter.mjs",
     "test:watch": "vitest --watch",
     "lint": "tsc --noEmit -p tsconfig.check.json",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.check.json",
     "clean": "rm -rf dist",
-    "verify:packed": "node scripts/verify-packed.mjs"
+    "verify:packed": "npm run build --workspace @watchfn/browser && node scripts/verify-packed.mjs && node scripts/verify-packed-reporter.mjs"
   },
   "keywords": [
     "bug-reporting",
@@ -53,8 +63,17 @@
   "publishConfig": {
     "access": "public"
   },
+  "peerDependencies": {
+    "@watchfn/browser": "0.0.4"
+  },
+  "peerDependenciesMeta": {
+    "@watchfn/browser": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "@watchfn/browser": "0.0.4",
     "ajv": "8.17.1",
     "esbuild": "0.21.5",
     "jsdom": "^27.4.0",

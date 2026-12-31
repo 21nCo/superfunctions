@@ -1,6 +1,7 @@
 import type { Adapter } from '@superfunctions/db';
 import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
+import type { CompletionPublication } from './upload-sessions/service.js';
 import { DISPLACED_OBJECT_KIND, PROCESSING_RUN_KIND, UPLOAD_INTENT_KIND, recordedStorageTarget } from './processing/service.js';
 
 /** Read at call time: this module and the processing service import each other. */
@@ -67,9 +68,15 @@ export interface StorageReferenceLookup {
   /**
    * Match a candidate by its key alone, whatever target a row resolves to. For
    * upload cleanup: a session's keys are its own, and a policy that moves
-   * (even during this lookup) must not hide a row that uses one.
+   * (even during this lookup) must not hide a row that uses one. For file
+   * deletion on an adapter with one store: a key is one object there.
    */
   anyTarget?: boolean;
+  /**
+   * Candidates a row without a recorded target references by key alone: its
+   * file's policy may have moved since, so its object may be in any target.
+   */
+  matchUnplaced?: ReadonlySet<string>;
 }
 
 /**
@@ -77,9 +84,9 @@ export interface StorageReferenceLookup {
  * row still references; a processing run row stores no object, and a record of
  * an object no row names (displaced, or an upload's own) is not read from, so
  * neither references anything. Each row's target comes from its file's policy: the storage target
- * for a version, the artifact storage target for an artifact. An artifact row
- * that recorded another target references the object there too, since the
- * policy may have changed since it was stored.
+ * for a version, the artifact storage target for an artifact. A row that
+ * recorded another target references the object there too, since the policy may
+ * have changed since it was stored.
  * Rows of the `exclude` file are ignored; with a `versionId`, only that
  * version's rows are. An unfinished import references nothing (see
  * `findStorageRefUse`).
@@ -93,13 +100,14 @@ export async function findReferencedStorageRefs(
 }
 
 export interface StorageRefUse {
-  /** Refs a `fileVersions` or `fileArtifacts` row references. */
+  /** Refs a `fileVersions` or `fileArtifacts` row references, or a publication that has yet to write its version. */
   referenced: Set<string>;
   /**
    * Refs an unfinished import claims: a `files` row points at the import's
-   * version ID, but no `fileVersions` row has it. The import may still publish
-   * the object, or be deleted without ever naming its key, so upload cleanup
-   * keeps both the object and its own record of it.
+   * version ID, but no `fileVersions` row has it. No import of an upload's
+   * key is finished any more, but the object may be the only copy of the bytes:
+   * upload cleanup keeps it, and its own record of it, while the file still
+   * points at that import (not once it is deleted or replaced).
    */
   claimed: Set<string>;
 }
@@ -143,14 +151,32 @@ export async function findImportedKeys(
 }
 
 /**
+ * The publications whose completion has yet to finish. One an earlier server
+ * recorded may name another upload's object before any version does. A row whose
+ * record cannot be decoded is left out: no completion can finish it either.
+ */
+async function readOpenPublications(db: Adapter, namespace: string): Promise<CompletionPublication[]> {
+  const model = 'uploadSessions';
+  const open = await db.findMany<{ uploadSessionId: string }>({
+    model, where: [{ field: 'status', operator: 'eq', value: 'publishing' }], select: ['uploadSessionId'], namespace,
+  });
+  const rows = await Promise.all(open.map(({ uploadSessionId }) => db.findOne<{ completionPublication?: CompletionPublication | null }>({
+    model, where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], select: ['completionPublication'], namespace,
+  }).catch((error: unknown) => {
+    if (error instanceof SyntaxError || (error instanceof TypeError && error.message.includes('contains invalid JSON text'))) return null;
+    throw error;
+  })));
+  return rows.flatMap((row) => row?.completionPublication ?? []);
+}
+
+/**
  * `findReferencedStorageRefs`, with the refs unfinished imports claim reported
- * apart. With `anyTarget`, a delete that follows is safe against an import that
- * publishes meanwhile: the files are read before the versions, so this sees the
- * import's claim or its version, or the file had already left the import. An
- * import of an upload key never writes its claim again, and reads it once more
- * after it inserted its version, so it then fails. Both sides must see each
- * other's latest writes: the reads need the primary database, not a replica
- * that may lag behind it.
+ * apart. A delete of an upload's object that follows is safe against imports:
+ * `importObject` publishes no version for an upload key, so only claims and
+ * versions an earlier server wrote are left to find. With `anyTarget` the files
+ * are read before the versions, so an import seen between the two shows its
+ * claim or its version. The reads need the primary database, not a replica that
+ * may lag behind it.
  */
 export async function findStorageRefUse(
   lookup: StorageReferenceLookup,
@@ -169,10 +195,14 @@ export async function findStorageRefUse(
     row.fileId === exclude.fileId &&
     (exclude.versionId === undefined || row.versionId === exclude.versionId);
 
-  const readVersions = () => db.findMany<{ fileId: string; versionId: string; storageKey: string }>({
+  // Before the versions: a publication that finishes meanwhile has its version seen.
+  const publications = await readOpenPublications(db, namespace);
+  const readVersions = () => db.findMany<{
+    fileId: string; versionId: string; storageKey: string; storageTarget?: string | null;
+  }>({
     model: 'fileVersions',
     where: [],
-    select: ['fileId', 'versionId', 'storageKey'],
+    select: ['fileId', 'versionId', 'storageKey', 'storageTarget'],
     namespace,
   });
   const readFiles = () => db.findMany<{ fileId: string; policy: string; currentVersionId?: string | null }>({
@@ -220,8 +250,22 @@ export async function findStorageRefUse(
     for (const candidate of candidatesByImportVersionId.get(currentVersionId) ?? []) claimed.add(candidate);
   }
 
+  for (const candidate of candidates) {
+    const { target, key } = parseStorageRef(candidate);
+    if (publications.some((open) => open.storageKey === key &&
+      (lookup.anyTarget || open.storageTarget == null || open.storageTarget === target))) referenced.add(candidate);
+  }
+
+  const unplacedByKey = new Map<string, string[]>();
+  for (const candidate of lookup.matchUnplaced ?? []) {
+    const { key } = parseStorageRef(candidate);
+    unplacedByKey.set(key, [...(unplacedByKey.get(key) ?? []), candidate]);
+  }
   for (const version of allVersions) {
-    if (!isExcluded(version)) noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
+    if (isExcluded(version)) continue;
+    noteReference(resolveStorageTarget(policyFor(version.fileId)), version.storageKey);
+    if (version.storageTarget) noteReference(version.storageTarget, version.storageKey);
+    else for (const candidate of unplacedByKey.get(version.storageKey) ?? []) referenced.add(candidate);
   }
 
   const allArtifacts = await db.findMany<{
@@ -237,6 +281,7 @@ export async function findStorageRefUse(
     const targets = [resolveArtifactStorageTarget(policyFor(artifact.fileId)), recordedStorageTarget(artifact)];
     for (const target of targets) {
       if (target !== undefined) noteReference(target, artifact.storageKey);
+      else for (const candidate of unplacedByKey.get(artifact.storageKey) ?? []) referenced.add(candidate);
     }
   }
 

@@ -4,7 +4,7 @@
 
 FileFn is a self-hosted file kernel you mount on the stack you already have: configure storage and a database
 adapter, mount the router on your HTTP framework, and call it from typed clients on web, mobile and Python backends.
-Uploads, versions, storage policies, share links and grants are built in; processing, deduplication, quotas and rate
+Uploads, versions, storage policies, share links and grants are built in; processing, quotas and rate
 limits are switched on in configuration. There is no vendor SDK, no per-GB egress markup and no lock-in.
 
 ## Install
@@ -23,13 +23,14 @@ tool, so this package has no command. For the browser, add `@filefn/client`.
 ## Quick start
 
 ```ts
-import { createFileFn } from "filefn";
+import { filefn } from "filefn";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
-const fileFn = createFileFn({
+const fileApp = filefn();
+const fileFn = fileApp.createServer({
   basePath: "/filefn", // the path the routes are served under
-  db: memoryAdapter({ debug: false }),
+  database: memoryAdapter({ adapterSchema: fileApp.getSchema() }),
   storage: createLocalStorageAdapter({ rootDir: "./.filefn-storage" }),
   policies: [
     {
@@ -40,7 +41,7 @@ const fileFn = createFileFn({
     },
     {
       name: "private-document",
-      contentTypes: ["application/pdf", "text/plain"],
+      contentTypes: ["application/pdf", "text/plain", "text/plain;charset=utf-8"],
       maxSizeBytes: 100 * 1024 * 1024,
       visibility: "private",
     },
@@ -62,21 +63,34 @@ export default {
 };
 ```
 
-`createFileFn()` registers the policies (every upload names one), creates the schema (`files`, `fileVersions`,
-`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`), wires the upload, file,
+Use the `private-document` policy for text files. The policy accepts both
+`text/plain` and the `text/plain;charset=utf-8` type Bun can produce for a `File`.
+
+`filefn({ namespace, relatedPaging })` declares the schema (`files`, `fileVersions`,
+`uploadSessions`, `uploadParts`, `filePermissions`, `fileShares`, `fileArtifacts`). Export the declaration from a
+module that has no runtime dependencies on a database or storage. The Superfunctions CLI can load that module
+for `generate-schema`. Pass `fileApp.getSchema()` to adapters that accept `adapterSchema`.
+
+`fileApp.createServer({ database, storage, ... })` synchronously registers the policies (every upload names one), wires the upload, file,
 share-link, grant, processing, policy and quota routes into `fileFn.router`, and exposes `fileFn.events` for
 observability. Serve it under the path `basePath` names, on Hono, Express, Bun, SvelteKit or Next.js, and
 upload from the browser with `@filefn/client`.
 
+For an existing one-step setup, `createFileFn({ namespace, database, storage, ... })` still works and is deprecated.
+Its `db` alias is deprecated too. If both `database` and `db` are provided, they must be the same adapter instance.
+
 Share-link routes are on by default; `shares: { enabled: false }` removes them. The grant, processing, policy and quota
-routes are always mounted; only a file's owner can create, list or revoke its grants. Deduplication runs only with `dedup.enabled`,
-processing only with `processing.enabled`, a host quota only with `quota`, and per-route rate limits only with
-`rateLimit`. The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](https://github.com/21nCo/superfunctions/blob/dev/filefn/server/contracts/filefn-client-v1.openapi.json).
+routes are always mounted; only a file's owner can create, list or revoke its grants. Processing runs only
+with `processing.enabled`, a host quota only with `quota`, and per-route rate limits only with
+`rateLimit`. Every upload keeps its own stored copy; in this version `dedup.enabled` only records checksums.
+The schema always has every table. The canonical OpenAPI 3.1 contract is [filefn-client-v1.openapi.json](https://github.com/21nCo/superfunctions/blob/dev/filefn/server/contracts/filefn-client-v1.openapi.json).
 
 ## Schema generation
 
 The Superfunctions CLI's schema discovery reads `@filefn/server`'s metadata, so a project that runs
 `superfunctions generate-schema` depends on `@filefn/server` directly, at the same version as `filefn`.
+Point the CLI's `libraries` config at a file that exports the `filefn()` declaration. Use that same
+declaration to get the adapter schema and start the server.
 
 ## Documentation
 
@@ -84,7 +98,7 @@ The Superfunctions CLI's schema discovery reads `@filefn/server`'s metadata, so 
 - [Quickstarts](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/quickstart/index.md) for Hono, Express, Bun, SvelteKit, Next.js, FastAPI, Flask
   and Swift
 - [Features](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/features/index.md): uploads, downloads, versions, policies, share links, grants,
-  quotas, rate limiting, deduplication, processing and offline uploads
+  quotas, rate limiting, processing and offline uploads
 - [Adapters](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/adapters/index.md) for storage, databases and processors
 - [SDKs](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/sdk/index.md)
 

@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Kysely, SqliteDialect } from 'kysely';
+import { alias, integer as pgInteger, pgSchema, text as pgText } from 'drizzle-orm/pg-core';
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
 import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
-import { tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
+import { postgresMarkerFixture, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
 
 // The CLI sources import siblings with .js specifiers; load the TypeScript files instead.
 register('data:text/javascript,' + encodeURIComponent(`
@@ -21,6 +22,8 @@ register('data:text/javascript,' + encodeURIComponent(`
   }
 `), import.meta.url);
 const { resolveSQLiteAuthFnTarget } = await import('../src/utils/authfn-v4-sqlite-target.ts');
+const { introspectPostgresMigrationTables, introspectSQLite, resolvePostgresMigrationTarget, resolvePostgresVersionTracker } =
+  await import('../src/utils/introspection.ts');
 const { createMigrationPlan, diffTables } = await import('../src/utils/schema-diff.ts');
 const { generateDrizzleMigration, generateKyselyMigration } = await import('../src/utils/generators.ts');
 
@@ -98,6 +101,9 @@ test('2. Prisma @@map and @map resolve the physical token table, marker and trac
   const target = await assertResolved(prisma, adapter, () => read('schema_versions_physical', 'schema_version'), catalog,
     { schema: 'main', name: 'oauth_tokens_physical', marker: 'retired_marker' });
   assert.deepEqual([target.tracker.name, target.tracker.namespace, target.tracker.version], ['schema_versions_physical', 'ns', 'schema_version']);
+  const tables = await introspectSQLite(prisma);
+  assert.deepEqual(tables.find(({ name }) => name === 'schema_versions_physical')?.columns.map(({ columnName }) => columnName),
+    ['ns', 'schema_version']);
 
   // Prisma resolves the schemaVersion delegate to SchemaVersion before an exact schemaVersion model.
   const decoyFirst = { ...prisma, _runtimeDataModel: { models: {
@@ -111,6 +117,136 @@ test('2. Prisma @@map and @map resolve the physical token table, marker and trac
     OAuthProviderToken: { dbName: 'oauth_tokens_physical', fields: [{ name: 'id' }] } } } };
   await assert.rejects(resolveSQLiteAuthFnTarget(unmarked, { ...adapter, prisma: { ...adapter.prisma, prisma: unmarked } }, auth, 3),
     /Prisma model for oauth_provider_tokens has no retirement marker field/);
+});
+
+async function assertRegistrySelectsCreationSchema(schema, target, adapter) {
+  const query = postgresMarkerFixture({ relation: { oid: null, creation_schema: 'public' } });
+  const db = { async query(sql, params) {
+    const result = await query(sql, params);
+    if (sql.includes('AS target(name, position)')) {
+      for (const row of result.rows) row.creation_schemas.push(schema);
+    }
+    return result;
+  } };
+  const resolution = await resolvePostgresMigrationTarget(db, [target.name], {
+    verifyCandidates: false, requireBatchAnchor: true, anchors: [target.name], pendingTables: [target], adapter,
+  });
+  assert.equal(resolution.schema, schema);
+}
+
+test('PostgreSQL selects the same Prisma delegate and configured Drizzle registry key as SQLite', async () => {
+  const db = { query: postgresMarkerFixture() };
+  const schema = 'Tenant.OAuth';
+  const fields = [{ name: 'namespace' }, { name: 'version' }];
+  const prisma = { tracker: {}, _runtimeDataModel: { models: {
+    tracker: { schema, dbName: 'test_decoy_tracker', fields },
+    Tracker: { schema, dbName: tracker, fields },
+  } } };
+  const versionTracker = await resolvePostgresVersionTracker(db, { type: 'prisma', prisma: { prisma, schemaVersionsTable: 'tracker' } });
+  assert.equal(versionTracker.table, tracker);
+
+  const model = tokenSchema.modelName;
+  const target = { name: tokenTable, model, namespace, token: true, declared: true };
+  const adapter = { type: 'drizzle', drizzle: { dialect: 'postgres', namespace: { enabled: true, name: 'tenant' }, schema: {
+    [model]: pgSchema('test_decoy').table(tokenTable, {}),
+    [`tenant_${model}`]: pgSchema(schema).table(tokenTable, {}),
+  } } };
+  const resolution = await resolvePostgresMigrationTarget(db, [tokenTable], {
+    verifyCandidates: false, requireBatchAnchor: false, anchors: [], pendingTables: [target], adapter,
+  });
+  const [token] = await introspectPostgresMigrationTables(db, resolution.schema, [target], adapter, [], resolution);
+  assert.deepEqual([token.schema, token.name], [schema, tokenTable]);
+  await assertRegistrySelectsCreationSchema(schema, target, adapter);
+});
+
+function postgresDrizzleFixture(target, mapping) {
+  const schema = pgSchema('Tenant.OAuth');
+  const db = { query: postgresMarkerFixture({ siblings: [{ schema: schema.schemaName, name: target.name }] }) };
+  const adapter = { type: 'drizzle', drizzle: { dialect: 'postgres', ...mapping(schema) } };
+  return { db, adapter, async introspect() {
+    const resolution = await resolvePostgresMigrationTarget(db, [target.name], {
+      verifyCandidates: false, requireBatchAnchor: false, anchors: [target.name], pendingTables: [target], adapter,
+    });
+    return introspectPostgresMigrationTables(db, resolution.schema, [target], adapter, [], resolution);
+  } };
+}
+
+test('PostgreSQL refuses Drizzle aliases as application or tracker tables', async (t) => {
+  const model = tokenSchema.modelName;
+  const target = { name: tokenTable, model, namespace, token: true, declared: true };
+  const { adapter, db, introspect } = postgresDrizzleFixture(target, (schema) => ({
+    namespace: { enabled: true, name: 'tenant' },
+    schema: { [`tenant_${model}`]: alias(schema.table('test_tokens', {}), tokenTable) },
+    schemaVersionsTable: alias(schema.table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), 'test_tracker_alias'),
+  }));
+  await t.test('application table', async () => {
+    await assert.rejects(introspect(), /expected an unaliased table/);
+  });
+  await t.test('version tracker', async () => {
+    await assert.rejects(resolvePostgresVersionTracker(db, adapter), /expected an unaliased table/);
+  });
+});
+
+test('PostgreSQL ignores an aliased Drizzle tracker when the tracker is optional', async () => {
+  const definition = alias(pgSchema('test_app').table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), 'test_tracker_alias');
+  const db = { query: async () => ({ rows: [] }) };
+  const adapter = { type: 'drizzle', drizzle: { dialect: 'postgres', schemaVersionsTable: definition } };
+  assert.equal(await resolvePostgresVersionTracker(db, adapter, false), undefined);
+  await assert.rejects(resolvePostgresVersionTracker(db, adapter), /expected an unaliased table/);
+});
+
+test('PostgreSQL finds the tracker behind an alias with its own name when the tracker is optional', async () => {
+  const schemaVersionsTable = alias(pgSchema('Tenant.OAuth').table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), tracker);
+  const adapter = { type: 'drizzle', drizzle: { dialect: 'postgres', schemaVersionsTable } };
+  assert.equal((await resolvePostgresVersionTracker({ query: postgresMarkerFixture() }, adapter, false))?.table, tracker);
+});
+
+test('PostgreSQL resolves the underlying tracker rather than a different optional alias name', async () => {
+  const schemaVersionsTable = alias(pgSchema('Tenant.OAuth').table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }), 'test_other_tracker');
+  const adapter = { type: 'drizzle', drizzle: { schemaVersionsTable } };
+  const db = { query: postgresMarkerFixture() };
+  assert.equal((await resolvePostgresVersionTracker(db, adapter, false))?.table, tracker);
+});
+
+test('PostgreSQL refuses a registry without the runtime key when another key could hold the model', async () => {
+  const target = { name: 'test_sibling_items', model: 'items', namespace: 'test_sibling' };
+  for (const [settings, key] of [[{ enabled: true, name: 'tenant' }, 'tenant_items'], [{ enabled: false }, 'items']]) {
+    const { introspect } = postgresDrizzleFixture(target, () => ({
+      namespace: settings, schema: { default_items: pgSchema('test_other').table(target.name, {}) },
+    }));
+    await assert.rejects(introspect(),
+      new RegExp(`expected the runtime key ${key}, candidate keys: default_items \\(test_other\\.test_sibling_items\\)`));
+  }
+});
+
+test('PostgreSQL refuses a bare-model key in another schema when the namespaced runtime key is missing', async () => {
+  const target = { name: 'test_sibling_items', model: 'items', namespace: 'test_sibling' };
+  const { introspect } = postgresDrizzleFixture(target, () => ({
+    namespace: { enabled: true, name: 'tenant' },
+    schema: { items: pgSchema('test_other').table('other_items', {}) },
+  }));
+  await assert.rejects(introspect(), /expected the runtime key tenant_items, candidate keys: items \(test_other\.other_items\)/);
+});
+
+test('PostgreSQL resolves an application model through the registry even if it has the tracker model name', async () => {
+  const target = { name: 'test_app_versions', model: tracker, namespace: 'test_sibling' };
+  const { adapter, db, introspect } = postgresDrizzleFixture(target, (schema) => ({
+    namespace: { enabled: true, name: 'tenant' },
+    schema: { [`tenant_${target.model}`]: schema.table(target.name, {}) },
+    schemaVersionsTable: schema.table(tracker, { namespace: pgText('namespace'), version: pgInteger('version') }),
+  }));
+  const tables = await introspect();
+  assert.ok(tables.some(({ name }) => name === target.name));
+  assert.equal((await resolvePostgresVersionTracker(db, adapter)).table, tracker);
+  await assertRegistrySelectsCreationSchema('Tenant.OAuth', target, adapter);
+});
+
+test('SQLite checks the application registry when a model has the tracker model name', async (t) => {
+  const { db } = fixture(t, { version: 0 });
+  db.exec('CREATE TABLE test_app_versions (id TEXT PRIMARY KEY)');
+  const adapter = drizzle({ [tracker]: sqliteTable('test_app_versions', { id: text('id').primaryKey() }) });
+  const library = { ...auth, tables: [{ modelName: tracker }] };
+  await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, library, 0), /main\.test_app_versions already exists/);
 });
 
 test('3. resolution uses the persistent table and refuses a TEMP shadow of the token table or tracker', async (t) => {
@@ -183,6 +319,27 @@ test('the tracker must declare its mapped columns and hold a valid version', asy
   await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), auth, 0), /records an invalid version \(null\)/);
   db.exec(`UPDATE ${tracker} SET version = X'34'`);
   await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), { ...auth, version: 5 }, 4), /records an invalid version/);
+});
+
+test('Drizzle names with a double quote or NUL are refused before catalog reads', async (t) => {
+  const { db } = fixture(t);
+  for (const name of ['test"identifier', 'test\0identifier']) {
+    const token = (tableName = tokenTable, marker = 'placement_retired_index_id') =>
+      sqliteTable(tableName, { id: text('id').primaryKey(), placementRetiredIndexId: text(marker) });
+    for (const [label, tokenDefinition] of [
+      ['token table', token(name)],
+      ['retirement marker column', token(undefined, name)],
+    ]) {
+      let queries = 0;
+      const connection = { prepare(sql) { queries++; return db.prepare(sql); } };
+      const adapter = drizzle({ oauth_provider_tokens: tokenDefinition });
+      await assert.rejects(resolveSQLiteAuthFnTarget(connection, adapter, auth, 3), (error) => {
+        assert.ok(error.message.includes(`the Drizzle ${label} ${JSON.stringify(name)} contains a double quote or NUL`), error.message);
+        return true;
+      });
+      assert.equal(queries, 0);
+    }
+  }
 });
 
 test('a Drizzle marker column must not depend on runtime casing', async (t) => {

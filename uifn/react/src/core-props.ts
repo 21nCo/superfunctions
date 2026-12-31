@@ -90,6 +90,8 @@ function toCoreEvent(type: string, event: React.SyntheticEvent<HTMLElement>): UI
     shiftKey: 'shiftKey' in event ? Boolean((event as React.KeyboardEvent<HTMLElement>).shiftKey) : undefined,
     altGraph: nativeEvent.getModifierState?.('AltGraph'),
     relatedTarget: 'relatedTarget' in event ? (event as React.FocusEvent<HTMLElement>).relatedTarget : undefined,
+    // React suppresses blur events caused by removing a focused node during a commit.
+    focusDeparture: type === 'blur' || undefined,
     currentTarget,
     isComposing: typeof nativeEvent.isComposing === 'boolean' ? nativeEvent.isComposing : undefined,
     keyCode: typeof nativeEvent.keyCode === 'number' ? nativeEvent.keyCode : undefined,
@@ -176,6 +178,20 @@ export function toReactPartProps<TProps extends object>(
       ...((user.style as React.CSSProperties | undefined) ?? {}),
     },
   };
+
+  // Slot forwards the outer part's identity as flat DOM props. Preserve it
+  // when the recipient is itself a primitive that generates its own hooks.
+  for (const name of ['data-scope', 'data-part']) {
+    if (typeof user[name] === 'string') merged[name] = user[name];
+  }
+  // A forwarded state describes the outer identity, so keep them together.
+  if (
+    typeof user['data-scope'] === 'string'
+    && typeof user['data-part'] === 'string'
+    && typeof user['data-state'] === 'string'
+  ) {
+    merged['data-state'] = user['data-state'];
+  }
 
   // `htmlFor` is React's DOM alias for the core `for` attribute. It does not
   // enter `mergePartProps` under the same key, so preserve an explicit label

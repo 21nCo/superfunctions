@@ -38,6 +38,7 @@ on:
           - uifn
           - watchfn
           - apifn
+          - superfunctions
       environment:
         description: Docs route environment
         required: true
@@ -91,6 +92,7 @@ jobs:
         if: github.event.inputs.environment == 'live'
         env:
           CLOUDFLARE_ROUTES_TOKEN: ${{ secrets.CLOUDFLARE_ROUTES_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE_ID_SUPERFUNCTIONS_COM: ${{ vars.CLOUDFLARE_ZONE_ID_SUPERFUNCTIONS_COM }}
           CLOUDFLARE_ZONE_ID_EXTFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_EXTFN_COM }}
           CLOUDFLARE_ZONE_ID_REVIEWFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_REVIEWFN_COM }}
           CLOUDFLARE_ZONE_ID_MEMORYFN_COM: ${{ vars.CLOUDFLARE_ZONE_ID_MEMORYFN_COM }}

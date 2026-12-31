@@ -9,6 +9,7 @@ on:
       - dev
     tags:
       - superfunctions-docs-live-*
+      - superfunctions-docs-superfunctions-live-*
       - superfunctions-docs-datafn-live-*
       - superfunctions-docs-extfn-live-*
       - superfunctions-docs-reviewfn-live-*
@@ -85,6 +86,10 @@ on:
       - uifn/docs/**
       - watchfn/docs/**
       - apifn/docs/**
+      - docs/**
+      - README.md
+      - release-packages.json
+      - superfunctions.owners.json
       - docsfn/**
       - apifn/docsfn/**
       - packages/docs-theme/**
@@ -133,6 +138,7 @@ on:
           - uifn
           - watchfn
           - apifn
+          - superfunctions
       environment:
         description: Docs environment to deploy
         required: true

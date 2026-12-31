@@ -12,7 +12,19 @@ export const devAccountId = "c801efc2879825babdb9b2534199c4dd";
 export const devZoneName = "21n.site";
 
 export const docsProducts = {
+  superfunctions: {
+    packageName: "@superfunctions/docs",
+    docsDir: "docs",
+    kind: "sveltekit-cloudflare",
+    zoneName: "superfunctions.com",
+    liveExplicitOnly: true,
+    hosts: {
+      dev: "superfunctions.21n.site",
+      live: "superfunctions.com",
+    },
+  },
   reviewfn: {
+    directoryVisibility: "hidden",
     packageName: "@reviewfn/docs",
     docsDir: "reviewfn/docs",
     kind: "sveltekit-cloudflare",
@@ -143,6 +155,7 @@ export const docsProducts = {
     },
   },
   botfn: {
+    directoryVisibility: "hidden",
     packageName: "@superfunctions/botfn-docs",
     docsDir: "botfn/docs",
     kind: "sveltekit-cloudflare",
@@ -183,6 +196,7 @@ export const docsProducts = {
     },
   },
   devfn: {
+    directoryVisibility: "while-listed",
     packageName: "@devfn/docs",
     docsDir: "devfn/docs",
     kind: "sveltekit-cloudflare",
@@ -294,9 +308,11 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
   const raw = String(value ?? "all").trim();
   const available = (existingOnly ? existingProductIds() : productIds())
     .filter((productId) => !environment || hasHost(productId, environment));
-  if (raw === "all") return available;
+  if (raw === "all") {
+    return available.filter((productId) => environment !== "live" || !docsProducts[productId].liveExplicitOnly);
+  }
 
-  const selected = raw.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const selected = [...new Set(raw.split(",").map((entry) => entry.trim()).filter(Boolean))];
   if (selected.length === 0) {
     throw new Error("At least one docs product is required.");
   }
@@ -311,9 +327,12 @@ export function parseProducts(value, { existingOnly = false, environment } = {})
     if (environment && !hasHost(productId, environment)) {
       throw new Error(`${productId} docs have no ${environment} host in scripts/cloudflare-docs/config.mjs.`);
     }
+    if (environment === "live" && docsProducts[productId].liveExplicitOnly && selected.length > 1) {
+      throw new Error(`Select ${productId} by itself for a live operation.`);
+    }
   }
 
-  return [...new Set(selected)];
+  return selected;
 }
 
 export function hasDocsPackage(productId) {

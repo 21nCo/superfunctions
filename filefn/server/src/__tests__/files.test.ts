@@ -45,7 +45,7 @@ function createFakeDbAdapter(): Adapter {
     async create(params) {
       const table = getTable(params.model);
       const id = params.data.uploadSessionId || params.data.versionId || params.data.fileId || params.data.permissionId || `id_${idCounter++}`;
-      const record = { ...params.data, _id: id };
+      const record = { ...(params.model === 'uploadSessions' && { admission: null }), ...params.data, _id: id };
       table.set(id, record);
       return record;
     },
@@ -751,6 +751,12 @@ describe('@filefn/server files', () => {
         },
       );
 
+      const version = await db.findOne<any>({
+        model: 'fileVersions',
+        namespace: 'filefn',
+        where: [{ field: 'versionId', operator: 'eq', value: versionId }],
+      });
+
       await db.create({
         model: 'fileArtifacts',
         namespace: 'filefn',
@@ -764,6 +770,7 @@ describe('@filefn/server files', () => {
           size: 1024,
           metadata: {},
           createdAt: '2026-03-22T00:00:00.000Z',
+          generationId: version.generationId,
         },
       });
 

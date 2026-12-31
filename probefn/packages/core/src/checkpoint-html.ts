@@ -1,6 +1,7 @@
 import { ErrorCodes, foreignContent, html as htmlNames, Token, Tokenizer, TokenizerMode } from 'parse5';
 import {
-  appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions, snapshotTextRedactions,
+  addressPasswordRedactions, appendRedaction, applyRedactions, isSensitiveAttributeName, snapshotAttributeRedactions,
+  snapshotTextRedactions,
   type RedactionRange, type SnapshotCredentialSpan,
 } from '@probefn/storage';
 
@@ -71,26 +72,35 @@ interface CharacterReference extends RedactionRange {
   decoded: string;
 }
 
+// Overrides internal methods of the tokenizer, so package.json pins the exact parse5 version.
 class CheckpointTokenizer extends Tokenizer {
   readonly attributeOffsets = new WeakMap<Token.Attribute, number>();
   readonly references: CharacterReference[] = [];
   readonly cdataDelimiters: RedactionRange[] = [];
+  private referenceStart = 0;
+  private decodingReference = false;
 
+  /** The unfinished token, with the attribute value read so far. */
   get pendingToken(): Token.Token | null {
+    this._flushRun('');
     return this.currentToken;
   }
 
-  // Keep duplicates and their offsets. The stock tokenizer scans the growing
-  // attribute array on each new name and discards duplicate values.
-  protected override _leaveAttrName() {
-    (this.currentToken as Token.TagToken).attrs.push(this.currentAttr);
-    if (this.currentLocation) this.attributeOffsets.set(this.currentAttr, this.currentLocation.startOffset);
+  // As before parse5 8.1, a name that opens with an astral character starts at its second code unit.
+  protected override _createAttr(firstCharacter: string) {
+    super._createAttr(firstCharacter);
+    this.attributeOffsets.set(this.currentAttr, this.preprocessor.droppedBufferSize + this.preprocessor.pos);
   }
 
-  // Character tokens are read through their source offsets only. Appending
-  // each code point to the token's text would only build garbage strings.
-  protected override _appendCharToCurrentCharacterToken(type: Token.CharacterToken['type'], character: string) {
-    if (this.currentCharacterToken?.type !== type) super._appendCharToCurrentCharacterToken(type, character);
+  // Keep duplicate attributes. The stock tokenizer discards their values.
+  protected override _leaveAttrName() {
+    (this.currentToken as Token.TagToken).attrs.push(this.currentAttr);
+  }
+
+  // As before parse5 8.1, the '<' of a malformed comment that opens with an astral character is text.
+  protected override _createCommentToken(offset: number) {
+    const { pos, codePointStart } = this.preprocessor;
+    super._createCommentToken(offset - (pos - codePointStart));
   }
 
   protected override _stateMarkupDeclarationOpen(codePoint: number) {
@@ -109,16 +119,44 @@ class CheckpointTokenizer extends Tokenizer {
     }
   }
 
+  // Text before an unfinished tag runs to the end of the page.
+  protected override _emitEOFToken() {
+    if (this.currentToken) this._emitCurrentCharacterToken(this.getCurrentLocation(0));
+    super._emitEOFToken();
+  }
+
+  // Source offsets stay valid when the tokenizer drops input it has read; buffer positions do not.
+  protected override _startCharacterReference() {
+    this.referenceStart = this.preprocessor.offset;
+    super._startCharacterReference();
+  }
+
+  protected override _stateCharacterReference() {
+    this.decodingReference = true;
+    super._stateCharacterReference();
+    this.decodingReference = false;
+  }
+
+  // While a reference is decoded, this receives each of its one or two code points.
+  protected override _extendRunWith(text: string, codePointOffset: number) {
+    if (this.decodingReference) this.recordReference(text);
+    super._extendRunWith(text, codePointOffset);
+  }
+
+  // An ampersand that starts no reference is recorded too, with the letters and digits after it in text.
   protected override _flushCodePointConsumedAsCharacterReference(codePoint: number) {
-    const start = this.entityStartPos + this.preprocessor.droppedBufferSize;
+    this.recordReference(String.fromCodePoint(codePoint));
+    super._flushCodePointConsumedAsCharacterReference(codePoint);
+  }
+
+  private recordReference(text: string) {
+    const start = this.referenceStart;
     const end = this.preprocessor.offset + 1;
-    const decoded = String.fromCodePoint(codePoint);
     const previous = this.references.at(-1);
     if (previous?.start === start) {
-      previous.decoded += decoded;
+      previous.decoded += text;
       previous.end = end;
-    } else this.references.push({ start, end, decoded });
-    super._flushCodePointConsumedAsCharacterReference(codePoint);
+    } else this.references.push({ start, end, decoded: text });
   }
 }
 
@@ -601,9 +639,14 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
       }
       recordCredential(joinedText, credential, context, { fragments });
     }
-    const addTextEdits = (span: JoinedTextSpan, spanRanges: readonly RedactionRange[]) => {
+    const addTextEdits = (span: JoinedTextSpan, spanRanges: RedactionRange[]) => {
       const { value, sensitive } = span;
-      addSpanEdits(textEdits, span, sensitive && value !== REDACTED ? [{ start: 0, end: value.length }] : spanRanges);
+      if (sensitive && value !== REDACTED) {
+        addSpanEdits(textEdits, span, [{ start: 0, end: value.length }]);
+        return;
+      }
+      const ranges = propagate ? spanRanges : mergeRedactions(spanRanges, addressPasswordRedactions(value));
+      addSpanEdits(textEdits, span, ranges);
     };
     if (!spanAt) {
       addTextEdits(textRun[0]!, ranges);
@@ -725,7 +768,8 @@ function scanHtml(html: string, context: HtmlRedactionContext, fragment?: HtmlFr
           if (propagate) return (readableAttributes.has(attr.name) && shortCopyRanges(value, propagate)) || propagate(value, false);
           rememberAttribute(attr.name, value);
           // A sensitive name masks the whole value, which can still contain a recognized credential.
-          return snapshotAttributeRedactions(attr.name, value, scanMarkupCredentials(value, context));
+          const credentials = mergeRedactions(scanMarkupCredentials(value, context), addressPasswordRedactions(value));
+          return snapshotAttributeRedactions(attr.name, value, credentials);
         });
       }
       offset = end;

@@ -166,6 +166,8 @@ const scope = createUIFnDomScope({
 
 The portal's own target comes first, then the environment default, then `document.body` (or the shadow root, in a shadow-rooted scope). A selector that matches nothing falls back to the next step and, outside production mode, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to the environment's `warn` once per scope. A target function that returns `null` throws `UIFN_DOM_SCOPE_INVALID`.
 
+The adapters share one scope per document, so they pass each Root's own environment instead: `createUIFnPortal` takes it as `environment`, the overlay, popup and menu bindings as `portalEnvironment`, and `resolveUIFnPortalTarget` as its third argument. It comes before the scope's environment, whose default container still applies when the Root's sets none, and whose `warn` is used when the Root's sets neither `mode` nor `warn`.
+
 ## Verification
 
 ```sh
@@ -175,6 +177,6 @@ npm --workspace @uifn/dom run test
 npm --workspace @uifn/dom run test:browser -- --project=chromium --project=firefox --project=webkit
 ```
 
-`test:browser` runs the Playwright specs under `browser/`. Without `--project` it also runs the mobile projects. Adapter-level scenarios, which mount Svelte, React, and Solid fixtures, live in [`browser/adapters`](browser/adapters/README.md). Before the tests start, Playwright builds the adapters and their dependencies, `@uifn/dom` included, through turbo. The `uifn browser tests` workflow runs the three desktop engines on every pull request to `dev`, `next`, or `main` that changes `uifn/**`, and on every push to `dev`.
+`test:browser` runs the Playwright specs under `browser/`. Without `--project` it also runs the mobile projects. The navigation cases also run with Pixel 7 settings in the `chromium` project and iPhone 13 settings in the `webkit` project, so the desktop projects cover them. Adapter-level scenarios, which mount Svelte, React, and Solid fixtures, live in [`browser/adapters`](browser/adapters/README.md). Before the tests start, Playwright builds the adapters and their dependencies, `@uifn/dom` included, through turbo. The `uifn browser tests` workflow runs the three desktop engines on every pull request to `dev`, `next`, or `main` that changes `uifn/**`, and on every push to `dev`.
 
 The phase gate builds and packs the public package, imports it in a clean consumer, rejects seeded framework-local behavior forks, and runs all `TV-DOM-001` through `TV-DOM-007` positive/negative vectors in Chromium, Firefox, and WebKit with screenshots and traces.

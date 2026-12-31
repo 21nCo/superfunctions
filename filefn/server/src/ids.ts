@@ -42,7 +42,7 @@ export function isStitchKey(key: string): boolean {
 
 /**
  * Whether this key has the shape of an upload's own key, which `importObject`
- * refuses to import anew. Upload cleanup deletes only such keys: an import of
+ * refuses to import. Upload cleanup deletes only such keys: an import of
  * another key could start between its reference lookup and the delete, so all
  * others are kept, even one `importObject` refuses for another reason. The key
  * of a session from before server 0.4.1 may have no such version ID, and its
@@ -54,9 +54,9 @@ export function isUploadKey(key: string): boolean {
 
 /**
  * Whether an upload key ends like a proxy upload's part (`<key>.part<n>`), as a
- * final object whose file name ends that way also does. `importObject` never
- * writes a version for such a key, not even to finish an earlier import, so
- * part cleanup has only finished imports to look for (`findImportedKeys`).
+ * final object whose file name ends that way also does. As for every upload key,
+ * `importObject` writes no version for it, so part cleanup has only imports an
+ * earlier version finished to look for (`findImportedKeys`).
  */
 export function isUploadPartKey(key: string): boolean {
   return isUploadKey(key) && /\.part\d+$/i.test(key);
@@ -106,11 +106,13 @@ export function matchesFileGeneration(expected: string | null, actual: string | 
     : expected === actual;
 }
 
-/** Hide the internal column without dropping any other fields from older responses. */
-export function withoutFileGeneration<T extends object>(row: T): T {
-  if (!('generationId' in row)) return row;
-  const result = { ...row };
-  delete (result as { generationId?: unknown }).generationId;
+/** Strip the internal columns from stored rows before returning them to callers. */
+export function withoutFileGeneration<T extends object>(row: T): Omit<T, 'generationId' | 'storageTarget'> {
+  if (!('generationId' in row) && !('storageTarget' in row)) return row;
+  const { generationId: _generationId, storageTarget: _storageTarget, ...result } = row as T & {
+    generationId?: unknown;
+    storageTarget?: unknown;
+  };
   return result;
 }
 
