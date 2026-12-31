@@ -525,12 +525,14 @@ describe("Authorization echoes (SEC-75)", () => {
     hidesInPlaceAndOnEcho(line, credential, expected);
   });
 
-  it("7: re-cleaning the engine's spaced marker does not teach a fragment of it", () => {
+  it("7: a spaced marker read as a credential hides its fragment too, as the first reading does", () => {
     const replacement = "<not shown>";
-    hidesInPlaceAndOnEcho(`Authorization: Basic ${credential}`, credential, `Authorization: Basic ${replacement}`, `a ${replacement} b`, replacement);
     const context = createRedactionContext({ marker: replacement });
-    context.clean(`Authorization: Basic ${replacement}`);
-    expect(context.clean(`a ${replacement} b`)).toBe(`a ${replacement} b`);
+    const clean = context.clean(`Authorization: Basic ${credential}`);
+    expect(clean).toBe(`Authorization: Basic ${replacement}`);
+    expect(context.clean(`echo ${credential} a ${replacement} b`)).toBe(`echo ${replacement} a ${replacement} b`);
+    expect(context.clean(clean)).toBe(clean);
+    expect(context.clean(`echo ${credential} a ${replacement} b`)).toBe(`echo ${replacement} a ${replacement} shown> b`);
   });
 
   it("8: reads the marker in source text when it contains a written escape", () => {
@@ -628,6 +630,16 @@ describe("Authorization echoes (SEC-75)", () => {
     const context = createRedactionContext({ marker: replacement });
     context.clean(line);
     expect(context.clean(`echo ${credential}`)).toBe(`echo ${replacement}`);
+  });
+
+  it.each([
+    ["a bracket and an escape", String.raw`[\x78]y]`, String.raw`Authorization: [\x78]y] Digest configured`, "Digest"],
+    ["quotes, on a fold", `'${credential}'`, `Authorization: Bearer\r\n\t'${credential}'`, credential],
+    ["an escape at its end", String.raw`test-prefix\u00e9`, String.raw`Authorization: Basic test-prefix\u00e9`, "test-prefix"],
+  ])("remembers what a marker holding %s spells", (_name, replacement, line, value) => {
+    const context = createRedactionContext({ marker: replacement });
+    context.clean(line);
+    expect(context.clean(`echo ${value}`)).toBe(`echo ${replacement}`);
   });
 
   it("reads the next line of an escaped typed fold when the marker is a scheme and a blank", () => {
