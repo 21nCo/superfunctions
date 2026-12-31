@@ -517,8 +517,8 @@ it.each([
 });
 
 describe("commands", () => {
-  async function start() {
-    const fixture = setup();
+  async function start(options?: Parameters<typeof setup>[0]) {
+    const fixture = setup(options);
     const { id } = await fixture.adapter.create(request);
     const output: string[] = [];
     const controller = new AbortController();
@@ -579,6 +579,19 @@ describe("commands", () => {
     };
     await expect(exec()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
     expect(output.join("")).toBe("safe ");
+  });
+
+  it("withholds a percent-encoded nested escape split across SDK chunks", async () => {
+    const key = ["test-secret", "e2b"].join("-");
+    const { exec, output, state } = await start({ options: { apiKey: key } });
+    state.run = async (_line: string, { onStdout }: RunOptions) => {
+      await onStdout?.("safe \ud83d");
+      await onStdout?.("\ude00 ");
+      for (const character of "%5c%5cu0074" + key.slice(1)) await onStdout?.(character);
+      return { exitCode: 0 };
+    };
+    await expect(exec()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+    expect(output.join("")).toBe("safe 😀 ");
   });
 
   it("refuses a command that contains the key", async () => {
@@ -647,7 +660,7 @@ describe("files", () => {
     expect(files.size).toBe(0);
   });
 
-  it.each(["missing stdout", "lost response"])("reports unknown when publication completes with %s", async failure => {
+  it.each(["missing stdout", "lost response", "oversized stdout at flush"])("reports unknown when publication completes with %s", async failure => {
     const { adapter, id, files, stages, state, calls } = await start();
     const run = state.run;
     state.run = async (line, options) => {
@@ -655,6 +668,7 @@ describe("files", () => {
       expect(stages.size).toBe(1);
       const result = await run(line, { ...options, onStdout: undefined });
       if (failure === "lost response") throw lostAnswer();
+      if (failure === "oversized stdout at flush") options?.onStdout?.("A".repeat(4096) + apiKey[0]);
       return result;
     };
     await expect(adapter.upload!(id, "file", bytes("test"))).rejects.toMatchObject({

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Buffer } from "node:buffer";
 import { CommandExitError } from "e2b";
-import { quoteArgs, RunFnError } from "@runfn/core";
+import { quoteArgs, RunFnError, type protectAdapterText } from "@runfn/core";
 import type { SandboxHandle } from "./sdk.js";
 import { guardedStream, uploadTransfer } from "./transfer.js";
 
@@ -73,17 +73,24 @@ const remove = `
   rmdir -- "$1"
 `;
 
-export function singleFile(sandbox: SandboxHandle, credential: Buffer, signal: AbortSignal) {
+export function singleFile(sandbox: SandboxHandle, credential: Buffer, text: ReturnType<typeof protectAdapterText>, signal: AbortSignal) {
   const stage = ".runfn-transfer-" + randomUUID();
   const name = randomUUID();
 
   async function command(script: string, options: { signal: AbortSignal }, ...args: string[]) {
     let stdout = "";
+    const filter = text.output();
+    function collect(chunk: string, end = false) {
+      const ready = filter(chunk, end);
+      // An oversized path or marker is invalid. Never use its prefix as a path.
+      if (stdout.length + ready.length > 4096) throw new RunFnError("TRANSFER_FAILED");
+      stdout += ready;
+    }
     options.signal.throwIfAborted();
     const { exitCode } = await sandbox.commands.run(quoteArgs(["/bin/sh", "-eu", "-c", script, "runfn", stage, name, ...args]), {
       ...options, shell: ["/bin/sh", "-c"], timeoutMs: script === extract ? 0 : 10_000,
       requestTimeoutMs: 10_000, retainOutput: false,
-      onStdout: chunk => { if (stdout.length <= 4096) stdout += chunk.slice(0, 4097); },
+      onStdout: collect,
     }).catch(error => {
       if (error instanceof CommandExitError) return { exitCode: error.exitCode };
       if (script === publish) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
@@ -92,6 +99,12 @@ export function singleFile(sandbox: SandboxHandle, credential: Buffer, signal: A
     if (exitCode === 73) throw new RunFnError("PATH_OUTSIDE");
     if (exitCode === 74) throw new RunFnError("NOT_FOUND");
     if (exitCode !== 0) throw new RunFnError("TRANSFER_FAILED");
+    try {
+      collect("", true);
+    } catch (error) {
+      if (script === publish) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
+      throw error;
+    }
     return stdout;
   }
 

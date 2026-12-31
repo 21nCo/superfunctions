@@ -43,7 +43,7 @@ export interface Work {
   sizes: [number, number];
   at: (n: number) => unknown;
   only?: "request" | "response";
-  mode?: "time" | "url-chars" | "view-chars" | "batch-ratio";
+  mode?: "time" | "url-chars" | "view-chars" | "batch-ratio" | "fastest-3";
   publicRedactor?: boolean;
   plain?: (n: number) => unknown;
   reference?: () => unknown;

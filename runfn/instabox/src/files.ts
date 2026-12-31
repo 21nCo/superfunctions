@@ -60,17 +60,19 @@ const cleanup = `
 
 async function stageCommand(api: Api, machine: string, expected: string, script: string, ...args: string[]) {
   let stdout = "";
+  let oversized = false;
   const { exitCode, timedOut } = await execute(api, machine, {
     command: ["/bin/sh", "-eu", "-c", script, "runfn", ...args],
     cwd: ".", timeoutMs: 10_000, signal: AbortSignal.timeout(10_000),
     onStdout: chunk => {
-      if (stdout.length <= expected.length) stdout += Buffer.from(chunk.subarray(0, expected.length + 1)).toString();
+      if (stdout.length + chunk.byteLength > expected.length) oversized = true;
+      if (!oversized) stdout += Buffer.from(chunk).toString();
     },
   });
   if (script === publish && timedOut) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
   if (exitCode === 73) throw new RunFnError("PATH_OUTSIDE");
   if (exitCode !== 0) throw new RunFnError("TRANSFER_FAILED");
-  if (stdout !== expected) {
+  if (oversized || stdout !== expected) {
     if (script === publish) throw new RunFnError("RESULT_UNKNOWN", { mayHaveRun: true });
     throw new RunFnError("TRANSFER_FAILED");
   }

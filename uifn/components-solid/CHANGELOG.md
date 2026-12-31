@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.50
 
 - Badge accepts the `warning` and `info` variants.

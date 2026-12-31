@@ -1,29 +1,14 @@
 import { addAbortListener } from "node:events";
 import { CommandExitError } from "e2b";
-import { quoteArgs, RunFnError, type AdapterExecOptions } from "@runfn/core";
+import { quoteArgs, RunFnError, type AdapterExecOptions, type protectAdapterText } from "@runfn/core";
 import { mapError, type GuestProcess, type SandboxHandle } from "./sdk.js";
 
-function streamOutput(apiKey: string, emit?: (data: Uint8Array) => void) {
-  let pending = "";
-  let unsafe = false;
+function streamOutput(text: ReturnType<typeof protectAdapterText>, emit?: (data: Uint8Array) => void) {
+  const filter = text.output();
   const encoder = new TextEncoder();
-  return {
-    push(chunk: string) {
-      if (unsafe) return;
-      const combined = pending + chunk;
-      if (combined.includes(apiKey)) {
-        unsafe = true;
-        throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
-      }
-      let tail = Math.min(apiKey.length - 1, combined.length);
-      while (tail && !combined.endsWith(apiKey.slice(0, tail))) tail--;
-      pending = combined.slice(combined.length - tail);
-      if (combined.length > tail) emit?.(encoder.encode(combined.slice(0, combined.length - tail)));
-    },
-    finish() {
-      if (unsafe) throw new RunFnError("PROVIDER_UNAVAILABLE", { mayHaveRun: true });
-      if (pending) emit?.(encoder.encode(pending));
-    },
+  return (chunk: string, end = false) => {
+    const ready = filter(chunk, end);
+    if (ready) emit?.(encoder.encode(ready));
   };
 }
 
@@ -31,18 +16,18 @@ function streamOutput(apiKey: string, emit?: (data: Uint8Array) => void) {
 // stream open slightly longer so its own limit does not hide that answer.
 const STREAM_GRACE = 5_000;
 
-export async function runCommand(sandbox: SandboxHandle, apiKey: string, options: AdapterExecOptions) {
+export async function runCommand(sandbox: SandboxHandle, text: ReturnType<typeof protectAdapterText>, options: AdapterExecOptions) {
   const { command, env, cwd, signal, onStart } = options;
   const args = typeof command === "string" ? [command] : command;
-  if ([...args, cwd ?? "", ...Object.entries(env ?? {}).flat()].some(value => value.includes(apiKey))) {
+  if ([...args, cwd ?? "", ...Object.entries(env ?? {}).flat()].some(text.contains)) {
     throw new RunFnError("INVALID_INPUT");
   }
   const line = typeof command === "string" ? command : `exec -- ${quoteArgs(command)}`;
-  if (line.includes(apiKey)) throw new RunFnError("INVALID_INPUT");
+  if (text.contains(line)) throw new RunFnError("INVALID_INPUT");
   if (signal.aborted) throw new RunFnError("ABORTED");
 
-  const stdout = streamOutput(apiKey, options.onStdout);
-  const stderr = streamOutput(apiKey, options.onStderr);
+  const stdout = streamOutput(text, options.onStdout);
+  const stderr = streamOutput(text, options.onStderr);
   let process: GuestProcess | undefined;
   let kill: Promise<boolean> | undefined;
   let killed!: (result: { exitCode: number }) => void;
@@ -59,7 +44,7 @@ export async function runCommand(sandbox: SandboxHandle, apiKey: string, options
   try {
     process = await sandbox.commands.run(line, {
       background: true, retainOutput: false, cwd, envs: env, signal,
-      timeoutMs: options.timeoutMs + STREAM_GRACE, onStdout: stdout.push, onStderr: stderr.push,
+      timeoutMs: options.timeoutMs + STREAM_GRACE, onStdout: stdout, onStderr: stderr,
     });
     if (signal.aborted) stop();
     onStart?.();
@@ -70,8 +55,8 @@ export async function runCommand(sandbox: SandboxHandle, apiKey: string, options
       if (!(error instanceof CommandExitError)) throw error;
       exitCode = error.exitCode;
     }
-    stdout.finish();
-    stderr.finish();
+    stdout("", true);
+    stderr("", true);
     return { exitCode };
   } catch (error) {
     if (signal.aborted) {

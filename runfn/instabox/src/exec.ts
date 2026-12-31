@@ -12,25 +12,9 @@ const encoder = new TextEncoder();
 type Terminal = { exitCode: number; timedOut: boolean };
 
 function output(api: Api, emit: AdapterExecOptions["onStdout"]) {
-  const pattern = new RegExp(api.forms.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  let pending = "";
+  const filter = api.output({ replaceKnown: true });
   return (chunk: string, terminal = false) => {
-    const text = (pending + chunk).replace(pattern, "[redacted]");
-    let hold = 0;
-    if (!terminal) {
-      for (const key of api.forms) {
-        for (let size = Math.min(text.length, key.length - 1); size > hold; size--) {
-          if (text.endsWith(key.slice(0, size))) {
-            hold = size;
-            break;
-          }
-        }
-      }
-    }
-    const lastReady = text.charCodeAt(text.length - hold - 1);
-    if (!terminal && lastReady >= 0xd800 && lastReady <= 0xdbff) hold++;
-    const ready = text.slice(0, text.length - hold);
-    pending = text.slice(text.length - hold);
+    const ready = filter(chunk, terminal);
     if (ready) emit?.(encoder.encode(ready));
   };
 }

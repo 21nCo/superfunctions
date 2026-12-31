@@ -39,6 +39,8 @@ The example copies a local `app` directory containing `server.mjs`. The applicat
 
 Supply the verified SHA-256 fingerprint or explicitly trusted `known_hosts` lines and either a local identity file or an explicit agent socket. The host requires Node 20.19 or later, cgroup v2, a lingering user manager and `flock`. The client requires OpenSSH 8.5 or later.
 
+By default `ssh` and `ssh-keyscan` are looked up by name in the `PATH` of your process. Set `sshPath` and `sshKeyscanPath` to absolute paths to name the local programs, and `searchPath` to a `PATH` value made only of absolute folders to choose what both programs and their helpers get. Each setting works on its own, and RunFn does not check who owns the files or can change them.
+
 The expiry guard retries when it cannot read the supervisor journal. A leased or fixed-end allocation is still stopped at its recorded hard deadline. For a persistent allocation, the journal may hold a later applied extension, so the guard keeps retrying until it can verify the deadline. If the journal stays unreadable, confirm cleanup with `adapter.stopByOperation(operationId)`.
 
 A machine whose stop is unconfirmed stays listed until teardown completes, and you can stop it again or let the host finish it.
