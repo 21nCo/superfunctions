@@ -60,7 +60,7 @@ export const postChecks = new Map<string, (outputs: unknown[]) => boolean>();
 const CHECK_KEYS = [
   "expected", "frozenExpected", "keeps", "absent", "unchanged", "stable", "parses", "jsonFields", "segments", "sameCount", "member",
   "complete", "parity", "echoed", "matches", "withheld", "levels", "finalUrlThrows", "eitherCompleteOrEchoed", "verified",
-  "targetCheck", "suffixCheck", "reportShape", "lifecycleCheck", "walkCapture", "bodyCapture", "headerMapCheck", "formClass",
+  "targetCheck", "suffixCheck", "reportShape", "lifecycleCheck", "walkCapture", "bodyCapture", "registryUnmutated", "headerMapCheck", "formClass",
 ] as const;
 
 export function makeRow(prefix: string, origin: Omit<CaseOrigin, "test">) {

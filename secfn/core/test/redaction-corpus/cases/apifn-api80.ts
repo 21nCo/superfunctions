@@ -7,7 +7,6 @@
  * The three existing `apifn/api80/*` cases in `cases/apifn.ts` stay untouched alongside these.
  */
 import { TOO_LARGE, WITHHELD } from "../../../../../apifn/core/src/redact-text.js";
-import { createCredentialRegistry, redactBody, redactText, walkJson, contextOf } from "../../../../../apifn/core/src/redact.js";
 import { fake, type HiddenSpec, type RedactionCase } from "../schema.js";
 import {
   AUTH, FORM, MARK, SECRET,
@@ -52,6 +51,8 @@ function walkJsonCases(): RedactionCase[] {
   let slotReads: number[] = [];
   let sharedBad = 0;
   let sharedGood = 0;
+  let walkBad = 0;
+  let walkGood = 0;
   let lateCalls = 0;
   let proxyReads: number[] = [];
   let proxySlots: number[] = [];
@@ -116,10 +117,21 @@ function walkJsonCases(): RedactionCase[] {
     }),
     api80(50, "walkjson-shared-throwing-getter-walk", "API-80 walkjson: walkJson throws on shared getter while capturing neighbor under client_secret", "apifn.redactJsonValue", {
       build: () => {
-        const shared = Object.defineProperty(failing({}, "bad", () => undefined), "plain", { enumerable: true, get: () => NEIGHBOR });
+        walkBad = 0;
+        walkGood = 0;
+        const shared = Object.defineProperty(failing({}, "bad", () => { walkBad += 1; }), "plain", { enumerable: true, get: () => ((walkGood += 1), NEIGHBOR) });
         return { auth: shared, [SECRET]: shared, note: "safe note" };
       },
-    }, [ex(NEIGHBOR)], { options: { walkCapture: { throws: "test unreadable", found: [NEIGHBOR], unparsed: true } } }),
+    }, [ex(NEIGHBOR)], {
+      options: {
+        walkCapture: {
+          throws: "test unreadable",
+          foundCalls: [[SECRET, [NEIGHBOR], "nested"]],
+          unparsed: true,
+        },
+      },
+      verify: () => walkBad === 1 && walkGood === 1,
+    }),
     api80(69, "walkjson-standalone-width-recheck-getter", "API-80 walkjson: standalone redactJsonValue withholds grown container without reading late slot", "apifn.redactJsonValue", {
       build: () => {
         lateCalls = 0;
@@ -235,7 +247,7 @@ function walkJsonCases(): RedactionCase[] {
           { item: failing({ [PASS]: fn }, "bad", () => undefined), note: "safe note" },
         ];
       },
-    }, [], {
+    }, [ex("seen q7 again"), ex("seen q again"), ex("seen 42 again")], {
       safe: ["testq7test", "testqtest", "test42test", "safe note"],
       options: {
         batchJson: true,
@@ -295,7 +307,7 @@ function walkJsonCases(): RedactionCase[] {
       safe: ["safe note"],
       options: { complete: false, echoed: [MARK, MARK], verified: true },
     }),
-    api80(204, "walkjson-budget-exhausted-and-shared-charge", "API-80 walkjson: withholds report past budget and charges shared array width under each owner", "apifn.redactJsonValue", {
+    api80(204, "walkjson-budget-exhausted", "API-80 walkjson: withholds report when no slot budget remains to check output", "apifn.redactJsonValue", {
       build: () => {
         budReads = 0;
         const item = failing({ [PASS]: MARKER }, "bad", () => { budReads += 1; });
@@ -305,13 +317,21 @@ function walkJsonCases(): RedactionCase[] {
       },
     }, [ex(MARKER), ex(NEIGHBOR)], {
       options: { expected: [WITHHELD] },
-      verify: () => {
+      verify: () => budReads === 1,
+    }),
+    api80(213, "walkjson-shared-array-width-per-owner", "API-80 walkjson: charges full width of shared array under each credential owner", "apifn.redactJsonValue", {
+      build: () => {
         const shared = [MARKER];
         shared.length = 500_001;
-        const owners: string[] = [];
-        let unparsed = 0;
-        walkJson({ [PASS]: shared, auth: shared }, { ...contextOf(), capture: { found: (k) => void owners.push(k ?? ""), unparsed: () => void (unparsed += 1) } });
-        return budReads === 1 && unparsed === 1 && owners.includes(PASS) && !owners.includes("auth");
+        return { [PASS]: shared, auth: shared };
+      },
+    }, [ex(MARKER)], {
+      options: {
+        walkCapture: {
+          unparsedCount: 1,
+          foundCalls: [[PASS, [MARKER], "nested"]],
+          notFoundCalls: [["auth", [MARKER], "nested"]],
+        },
       },
     }),
     api80(224, "walkjson-shared-getter-receivers", "API-80 walkjson: reads shared getter independently on each receiver", "apifn.redactJsonValue", {
@@ -393,6 +413,7 @@ function authAndHeaderCases(): RedactionCase[] {
   const hyphenTok = "tEst-MaRkEr";
   const genTokens = [...genOnlyTokens, ...twoDotTokens, hyphenTok];
   const shortPwds = ["x", "xy", "xyz"];
+  const shortEncoded = shortPwds.map((pw) => Buffer.from(`test-user:${pw}`).toString("base64"));
   const diagWords = ["null", "expired", "undefined", "invalid"];
   const fieldAndTabSources = [
     `basic my/token=${MARKER}`,
@@ -461,8 +482,11 @@ function authAndHeaderCases(): RedactionCase[] {
       ['Bearer resource_metadata="example"\nUnrelated note: resource_metadata='], [], {
         safe: ["Unrelated note: resource_metadata="],
         options: { expected: [`Bearer ${MARK}"example"\nUnrelated note: resource_metadata=`] },
-        verify: () => redactBody('Bearer resource_metadata="example"\nUnrelated note: resource_metadata=', { contentType: PLAIN })
-          === `Bearer ${MARK}"example"\nUnrelated note: resource_metadata=`,
+      }),
+    api80(311, "auth-scheme-challenge-param-not-registered-body", "API-80 free-text auth scheme: redactBody leaves challenge parameter name available as diagnostic text", "apifn.redactBody",
+      ['Bearer resource_metadata="example"\nUnrelated note: resource_metadata='], [], {
+        safe: ["Unrelated note: resource_metadata="],
+        options: { contentType: PLAIN, expected: [`Bearer ${MARK}"example"\nUnrelated note: resource_metadata=`] },
       }),
     api80(311, "auth-scheme-challenge-param-not-registered-collect", "API-80 free-text auth scheme: both collectors leave challenge parameter name unregistered", "apifn.collectThenScrub",
       bodyBoth(() => 'Bearer resource_metadata="example"', "Unrelated note: resource_metadata="), [], {
@@ -483,7 +507,6 @@ function authAndHeaderCases(): RedactionCase[] {
           `Bearer ${MARK}\necho ${MARK}`,
         ],
       },
-      verify: () => redactBody(`Bearer ${hyphenTok}\necho ${hyphenTok}`, { contentType: PLAIN }) === `Bearer ${MARK}\necho ${MARK}`,
     }),
     api80(320, "auth-scheme-generated-and-short-encoded-collect", "API-80 free-text auth scheme: both collectors capture generated Bearer, two-dot, capitalised, hyphenated and short encoded tokens", "apifn.collectThenScrub", [
       ...genOnlyTokens.flatMap((tok) => bodyBoth(() => `Bearer ${tok}`, `echo ${tok}`)),
@@ -507,6 +530,10 @@ function authAndHeaderCases(): RedactionCase[] {
         ],
       },
     }),
+    api80(344, "auth-scheme-hyphenated-body", "API-80 free-text auth scheme: redactBody captures mixed-case hyphenated Bearer credential", "apifn.redactBody",
+      [`Bearer ${hyphenTok}\necho ${hyphenTok}`], [ex(hyphenTok)], {
+        options: { contentType: PLAIN, expected: [`Bearer ${MARK}\necho ${MARK}`] },
+      }),
     api80(353, "auth-scheme-confirmed-vs-prose-and-metrics", "API-80 free-text auth scheme: confirmed short values, ordinary metrics, diagnostic words, nested mapping", "apifn.redactText", [
       "Unexpected token: X\necho X",
       `${PASS}: X\necho X`,
@@ -526,8 +553,6 @@ function authAndHeaderCases(): RedactionCase[] {
           `credentials:${MARK}\n    user: example`,
         ],
       },
-      verify: () => diagWords.every((w) => redactBody(JSON.stringify({ note: `Unexpected token: ${w}`, status: w }))
-        === JSON.stringify({ note: `Unexpected token: ${MARK}`, status: w }, null, 2)),
     }),
     api80(353, "auth-scheme-confirmed-vs-prose-and-metrics-collect", "API-80 free-text auth scheme: both collectors confirm short values, keep metrics, diagnostic words and nested mapping unregistered", "apifn.collectThenScrub", [
       ...bodyBoth(() => "Unexpected token: X", "X"),
@@ -549,6 +574,13 @@ function authAndHeaderCases(): RedactionCase[] {
       },
       verify: (outs) => [6, 7].every((idx) => JSON.stringify((outs[idx] as Loose).emitted) === JSON.stringify({ size: 100, note: "Batch size: 100" })),
     }),
+    api80(373, "auth-scheme-diagnostic-words-json-body", "API-80 free-text auth scheme: redactBody preserves diagnostic words in JSON after prose label", "apifn.redactBody",
+      diagWords.map((w) => JSON.stringify({ note: `Unexpected token: ${w}`, status: w })), [], {
+        safe: diagWords,
+        options: {
+          expected: diagWords.map((w) => JSON.stringify({ note: `Unexpected token: ${MARK}`, status: w }, null, 2)),
+        },
+      }),
     api80(390, "header-join-same-key", "API-80 header-join: scrubs same-key joined header value after fields are read", "apifn.redactHeaders",
       [[["x-test", "left field"], ["x-test", "right field"], ["x-note", "safe note"]]], [ex(joined)], {
         register: [joined], safe: ["safe note"],
@@ -580,22 +612,27 @@ function authAndHeaderCases(): RedactionCase[] {
       ["Basic", "bAsIc"].flatMap((label) => bodyBoth(() => `sent ${label} ${BASIC} upstream`, `echo ${MARKER} and ${BASIC}`)),
       [BASIC, ex(MARKER)], { options: { complete: true, echoed: Array(4).fill(`echo ${MARK} and ${MARK}`) } }),
     api80(421, "basic-short-password-word-boundaries", "API-80 basic-decoded-password: masks short Basic password only at word boundaries", "apifn.redactText",
-      shortPwds.map((pw) => `Basic ${Buffer.from(`test-user:${pw}`).toString("base64")}\necho ${pw} / test${pw}test`), [], {
+      shortPwds.map((pw, i) => `Basic ${shortEncoded[i]}\necho ${pw} / test${pw}test`),
+      [...shortEncoded, ...shortPwds.map((pw) => ex(`echo ${pw} /`))], {
         safe: ["testxtest", "testxytest", "testxyztest"],
         options: { expected: shortPwds.map((pw) => `Basic ${MARK}\necho ${MARK} / test${pw}test`) },
       }),
     api80(421, "basic-short-password-word-boundaries-collect", "API-80 basic-decoded-password: both collectors mask short Basic password only at word boundaries", "apifn.collectThenScrub",
-      shortPwds.flatMap((pw) => bodyBoth(
-        () => `Basic ${Buffer.from(`test-user:${pw}`).toString("base64")}\necho ${pw} / test${pw}test`,
+      shortPwds.flatMap((pw, i) => bodyBoth(
+        () => `Basic ${shortEncoded[i]}\necho ${pw} / test${pw}test`,
         `echo ${pw} / test${pw}test`,
-      )), [], {
+      )),
+      [...shortEncoded, ...shortPwds.map((pw) => ex(`echo ${pw} /`))], {
         safe: ["testxtest", "testxytest", "testxyztest"],
         options: { complete: true, echoed: shortPwds.flatMap((pw) => Array(2).fill(`echo ${MARK} / test${pw}test`)) },
       }),
     api80(429, "basic-unretainable-password", "API-80 decoded Basic - withholds source when Basic value cannot be retained", "apifn.redactText",
       [`Basic ${unretainable}\necho https:`], [unretainable], {
         options: { expected: [WITHHELD] },
-        verify: () => redactBody(JSON.stringify({ diagnostic: `Basic ${unretainable}`, echo: "https:" })) === MARK,
+      }),
+    api80(429, "basic-unretainable-password-body", "API-80 decoded Basic - redactBody withholds JSON source when Basic value cannot be retained", "apifn.redactBody",
+      [JSON.stringify({ diagnostic: `Basic ${unretainable}`, echo: "https:" })], [unretainable], {
+        options: { expected: [MARK] },
       }),
     api80(429, "basic-unretainable-password-collect", "API-80 decoded Basic - both collectors throw incomplete and capture encoded token when password unretainable", "apifn.collectThenScrub",
       bodyBoth(() => JSON.stringify({ diagnostic: `Basic ${unretainable}`, echo: "https:" }), unretainable, PLAIN),
@@ -694,35 +731,53 @@ function standaloneDerivedCases(): RedactionCase[] {
       fourPaths.flatMap(([b, ct]) => bodyBoth(() => b, echoOf(PIECE), ct)), [ex(PIECE)], {
         options: { complete: true, echoed: Array(8).fill(`echo ${MARK}`) },
       }),
-    api80(455, "standalone-derived-text-and-immutability", "API-80 standalone derived pieces: hostname behind userinfo, ==, marker-adjacent value, immutable registry, ambiguous refusal, form-decoded", "apifn.redactText", [
-      hostBody,
-      `${PASS}==${PIECE}\nseen ${PIECE} again`,
-      `${markerAdjSource}\nseen ${wordVal} again`,
-    ], [ex(hostVal), ex(PIECE), ex(wordVal)], {
-      options: {
-        expected: [
-          `https://token=${MARK}\nseen ${MARK} again`,
-          `${PASS}=${MARK}\nseen ${MARK} again`,
-          `${PASS}=${MARK}\nseen${MARK} again`,
-        ],
-      },
-      verify: () => {
-        const reg = createCredentialRegistry();
-        const textOk = redactText(`${tagged}\necho ${PIECE}`, { registry: reg }) === `${taggedOut}\necho ${MARK}` && reg.scrub(PIECE) === PIECE;
-        const jsonAdjOk = redactBody(JSON.stringify({ note: markerAdjSource, echo: wordVal }), { contentType: JSON_CT })
-          === JSON.stringify({ note: `${PASS}=${MARK}`, echo: MARK }, null, 2);
-        const refuseOk = redactBody(`note=<${PASS}>${fake("a", "b", "c")}</${PASS}>&ok=1`, { contentType: AMBIGUOUS }) === MARK;
-        const formOk = [FORM, AMBIGUOUS].every((ct) => redactBody(`ok=1&${PASS}=prefix+${PIECE}+suffix&echo=${PIECE}`, { contentType: ct }) === `ok=1&${PASS}=${MARK}&echo=${MARK}`);
-        return textOk && jsonAdjOk && refuseOk && formOk;
-      },
-    }),
-    api80(455, "standalone-derived-text-and-form-collect", "API-80 standalone derived pieces: both collectors capture hostname behind userinfo, marker-adjacent value, and form-decoded parts", "apifn.collectThenScrub", [
-      ...bodyBoth(() => hostBody, hostVal),
-      ...bodyBoth(() => markerAdjSource, wordVal),
-      ...[FORM, AMBIGUOUS].flatMap((ct) => bodyBoth(() => `ok=1&${PASS}=prefix+${PIECE}+suffix&echo=${PIECE}`, PIECE, ct)),
-    ], [ex(hostVal), ex(wordVal), ex(PIECE)], {
-      options: { complete: true, echoed: Array(8).fill(MARK) },
-    }),
+    api80(455, "standalone-derived-hostname-behind-userinfo", "API-80 standalone derived pieces: masks hostname credential behind userinfo holding another key", "apifn.redactText",
+      [hostBody], [ex(hostVal)], {
+        options: { expected: [`https://token=${MARK}\nseen ${MARK} again`] },
+      }),
+    api80(455, "standalone-derived-hostname-behind-userinfo-collect", "API-80 standalone derived pieces: both collectors capture hostname behind userinfo", "apifn.collectThenScrub",
+      bodyBoth(() => hostBody, hostVal), [ex(hostVal)], {
+        options: { complete: true, echoed: [MARK, MARK] },
+      }),
+    api80(462, "standalone-derived-double-equals", "API-80 standalone derived pieces: keeps first of two equals signs before masked value", "apifn.redactText",
+      [`${PASS}==${PIECE}\nseen ${PIECE} again`], [ex(PIECE)], {
+        options: { expected: [`${PASS}=${MARK}\nseen ${MARK} again`] },
+      }),
+    api80(466, "standalone-derived-marker-adjacent-text", "API-80 standalone derived pieces: masks copy of value written directly after a marker in text", "apifn.redactText",
+      [`${markerAdjSource}\nseen ${wordVal} again`], [ex(wordVal)], {
+        options: { expected: [`${PASS}=${MARK}\nseen${MARK} again`] },
+      }),
+    api80(466, "standalone-derived-marker-adjacent-body", "API-80 standalone derived pieces: masks copy of value written directly after a marker in JSON body", "apifn.redactBody",
+      [JSON.stringify({ note: markerAdjSource, echo: wordVal })], [ex(wordVal)], {
+        options: {
+          contentType: JSON_CT,
+          expected: [JSON.stringify({ note: `${PASS}=${MARK}`, echo: MARK }, null, 2)],
+        },
+      }),
+    api80(466, "standalone-derived-marker-adjacent-collect", "API-80 standalone derived pieces: both collectors capture value written directly after a marker", "apifn.collectThenScrub",
+      bodyBoth(() => markerAdjSource, wordVal), [ex(wordVal)], {
+        options: { complete: true, echoed: [MARK, MARK] },
+      }),
+    api80(476, "standalone-derived-registry-immutable", "API-80 standalone derived pieces: derives piece in standalone text without mutating supplied registry", "apifn.redactText",
+      [`${tagged}\necho ${PIECE}`], [ex(PIECE)], {
+        options: { expected: [`${taggedOut}\necho ${MARK}`], registryUnmutated: [PIECE] },
+      }),
+    api80(482, "standalone-derived-ambiguous-refusal", "API-80 standalone derived pieces: refuses ambiguous body with masked span registry cannot hold", "apifn.redactBody",
+      [`note=<${PASS}>${fake("a", "b", "c")}</${PASS}>&ok=1`], [ex(fake("a", "b", "c"))], {
+        options: { contentType: AMBIGUOUS, expected: [MARK] },
+      }),
+    api80(486, "standalone-derived-form-decoded", "API-80 standalone derived pieces: captures form-decoded parts of masked field across form and ambiguous types", "apifn.redactBody",
+      Array(2).fill(`ok=1&${PASS}=prefix+${PIECE}+suffix&echo=${PIECE}`), [ex(PIECE)], {
+        options: {
+          contentTypes: [FORM, AMBIGUOUS],
+          expected: Array(2).fill(`ok=1&${PASS}=${MARK}&echo=${MARK}`),
+        },
+      }),
+    api80(486, "standalone-derived-form-decoded-collect", "API-80 standalone derived pieces: both collectors capture form-decoded parts across form and ambiguous types", "apifn.collectThenScrub",
+      [FORM, AMBIGUOUS].flatMap((ct) => bodyBoth(() => `ok=1&${PASS}=prefix+${PIECE}+suffix&echo=${PIECE}`, PIECE, ct)),
+      [ex(PIECE)], {
+        options: { complete: true, echoed: Array(4).fill(MARK) },
+      }),
     api80(492, "standalone-derived-dropped-json-and-numeric", "API-80 standalone derived pieces: dropped JSON members, written numeric echoes, closing-tag part, explicit text assignment", "apifn.redactBody", [
       `{"note":${JSON.stringify(`https://[bad/?${SECRET}=${PIECE}`)},"note":"safe","echo":"${PIECE}"}`,
       `{"note":${JSON.stringify(`<${PASS}>https://example.test/cb?${SECRET}=${PIECE}<b>stub</${PASS}>`)},"note":"safe","echo":"${PIECE}"}`,
@@ -744,7 +799,6 @@ function standaloneDerivedCases(): RedactionCase[] {
           `echo ${MARK}\n${PASS}: ${MARK}\nsafe note`,
         ],
       },
-      verify: () => redactText(explicitTextBody) === `echo ${MARK}\n${PASS}: ${MARK}\nsafe note`,
     }),
     api80(492, "standalone-derived-dropped-json-and-numeric-collect", "API-80 standalone derived pieces: both collectors capture dropped JSON password, written numeric echoes, closing-tag part, and explicit text assignment", "apifn.collectThenScrub", [
       ...bodyBoth(() => droppedPwdBody, PIECE, JSON_CT),
@@ -755,6 +809,11 @@ function standaloneDerivedCases(): RedactionCase[] {
     ], [ex(PIECE), ex(written), ex(plainPass)], {
       options: { complete: true, echoed: Array(10).fill(MARK) },
     }),
+    api80(520, "standalone-derived-explicit-text", "API-80 standalone derived pieces: redactText retains plain credential value masked by explicit text assignment", "apifn.redactText",
+      [explicitTextBody], [ex(plainPass)], {
+        safe: ["safe note"],
+        options: { expected: [`echo ${MARK}\n${PASS}: ${MARK}\nsafe note`] },
+      }),
     api80(529, "standalone-derived-markup-echoes", "API-80 standalone derived pieces: scrubs credential echoed in markup across text, JSON and ambiguous form", "apifn.redactBody", [
       ...markupRows.map(([val, echo]) => `<${PASS}>${val}</${PASS}>\nrejected ${echo}`),
       ...markupRows.map(([val, echo]) => JSON.stringify({ [PASS]: val, note: `rejected ${echo}` })),

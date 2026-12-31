@@ -110,10 +110,19 @@ interface ApiFnOptions {
   internalEmitter?: boolean;
   /** Treat `apifn.redactJsonValue` array input as a batch of separate values instead of one root array. */
   batchJson?: boolean;
-  /** Run `walkJson` with a recording capture and check `unparsed`, `found`, and optional `throws` (`details.walkCapture`). */
-  walkCapture?: { unparsed?: boolean; found?: string[]; throws?: string };
-  /** Run `redactBodyIn` with a recording capture and check `unparsed` and `found` (`details.bodyCapture`). */
-  bodyCapture?: { unparsed?: boolean; found?: string[] };
+  /** Run `walkJson` with a recording capture and check `unparsed`, `unparsedCount`, `found`, `foundCalls`, `notFoundCalls`, and optional `throws` (`details.walkCapture`). */
+  walkCapture?: {
+    unparsed?: boolean;
+    unparsedCount?: number;
+    found?: string[];
+    foundCalls?: Array<[string | undefined, unknown[], string | undefined]>;
+    notFoundCalls?: Array<[string | undefined, unknown[], string | undefined]>;
+    throws?: string;
+  };
+  /** Run `redactBodyIn` with a recording capture and check `unparsed` and `found` uniformly or per row (`details.bodyCapture`). */
+  bodyCapture?: { unparsed?: boolean; found?: string[] } | Array<{ unparsed?: boolean; found?: string[] }>;
+  /** Supply a fresh registry to a direct entry and verify none of these probe strings are registered in it (`details.registryUnmutated`). */
+  registryUnmutated?: string[];
   /** Check `readHeaderMap` (and optionally `redactHeaderMap` capture `unparsed`) per row (`details.headerMapCheck`). */
   headerMapCheck?: Array<{
     complete: boolean;
@@ -1707,12 +1716,23 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     : redactDirect(testCase.entry, one, rowOptions(index), registry);
   let walkCaptureOk = true;
   let bodyCaptureOk = true;
+  let registryUnmutatedOk = true;
   const redact = (one: unknown, index: number): unknown => {
     if (testCase.entry === "apifn.redactJsonValue" && options.walkCapture) {
-      const state = { found: [] as unknown[], unparsed: 0 };
+      const state = {
+        found: [] as unknown[],
+        calls: [] as Array<[string | undefined, unknown[], string | undefined]>,
+        unparsed: 0,
+      };
       const ctx: Context = {
         ...contextOf({ redactHeaders: names, registry: rowRegistry(index) }),
-        capture: { found: (_key, values) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) },
+        capture: {
+          found: (key, values, kind) => {
+            state.found.push(...values);
+            state.calls.push([key, [...values], kind]);
+          },
+          unparsed: () => void (state.unparsed += 1),
+        },
       };
       let out: unknown;
       let caught: unknown;
@@ -1728,19 +1748,32 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
         walkCaptureOk = false;
       }
       if (spec.unparsed !== undefined && (state.unparsed > 0) !== spec.unparsed) walkCaptureOk = false;
+      if (spec.unparsedCount !== undefined && state.unparsed !== spec.unparsedCount) walkCaptureOk = false;
       if (spec.found && !spec.found.every((needle) => state.found.includes(needle))) walkCaptureOk = false;
+      if (spec.foundCalls && !spec.foundCalls.every((expected) => state.calls.some((call) => isDeepStrictEqual(call, expected)))) walkCaptureOk = false;
+      if (spec.notFoundCalls && spec.notFoundCalls.some((forbidden) => state.calls.some((call) => isDeepStrictEqual(call, forbidden)))) walkCaptureOk = false;
       return out;
     }
     if (testCase.entry === "apifn.redactBody" && options.bodyCapture) {
+      const spec = Array.isArray(options.bodyCapture) ? options.bodyCapture[index] : options.bodyCapture;
       const state = { found: [] as unknown[], unparsed: 0 };
       const ctx: Context = {
         ...contextOf({ redactHeaders: names, registry: rowRegistry(index) }),
         capture: { found: (_key, values) => void state.found.push(...values), unparsed: () => void (state.unparsed += 1) },
       };
       const out = redactBodyIn(one as string, ctx, rowOptions(index).contentType);
-      const spec = options.bodyCapture;
-      if (spec.unparsed !== undefined && (state.unparsed > 0) !== spec.unparsed) bodyCaptureOk = false;
-      if (spec.found && !spec.found.every((needle) => state.found.includes(needle))) bodyCaptureOk = false;
+      if (!spec) {
+        bodyCaptureOk = false;
+      } else {
+        if (spec.unparsed !== undefined && (state.unparsed > 0) !== spec.unparsed) bodyCaptureOk = false;
+        if (spec.found && !spec.found.every((needle) => state.found.includes(needle))) bodyCaptureOk = false;
+      }
+      return out;
+    }
+    if (options.registryUnmutated) {
+      const supplied = rowRegistry(index) ?? createCredentialRegistry(names);
+      const out = redactWith(one, index, supplied);
+      if (!options.registryUnmutated.every((probe) => supplied.scrub(probe) === probe)) registryUnmutatedOk = false;
       return out;
     }
     return redactWith(one, index, rowRegistry(index));
@@ -1763,7 +1796,11 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
     : [[one as string, (ctx) => emit(one, ctx) as string]];
   const details = facts(rows, outputs, options, hidden);
   if (options.walkCapture) details.walkCapture = walkCaptureOk;
-  if (options.bodyCapture) details.bodyCapture = bodyCaptureOk;
+  if (options.bodyCapture) {
+    if (Array.isArray(options.bodyCapture) && options.bodyCapture.length !== rows.length) bodyCaptureOk = false;
+    details.bodyCapture = bodyCaptureOk;
+  }
+  if (options.registryUnmutated) details.registryUnmutated = registryUnmutatedOk;
   if (options.headerMapCheck) {
     const freshRows = isBuilder(testCase.input) ? each<unknown>(testCase.input.build()) : rows;
     details.headerMapCheck = freshRows.length === options.headerMapCheck.length && freshRows.every((one, i) => {

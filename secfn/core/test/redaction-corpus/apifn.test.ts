@@ -937,6 +937,8 @@ describe("ApiFn corpus cases", () => {
       "apifn/api80/0079-walkjson-standalone-width-recheck-proxy",
       "apifn/api80/0098-headermap-stops-at-first-new-name",
       "apifn/api80/0183-walkjson-unreadable-descriptor-collect",
+      "apifn/api80/0204-walkjson-budget-exhausted",
+      "apifn/api80/0213-walkjson-shared-array-width-per-owner",
       "apifn/api80/0224-walkjson-shared-getter-receivers-collect",
       "apifn/api80/0252-auth-scheme-case-variants",
       "apifn/api80/0252-auth-scheme-case-variants-collect",
@@ -945,19 +947,33 @@ describe("ApiFn corpus cases", () => {
       "apifn/api80/0270-auth-scheme-label-at-token-end-collect",
       "apifn/api80/0281-auth-scheme-field-before-value-and-tab-collect",
       "apifn/api80/0300-auth-scheme-prose-not-registered-collect",
+      "apifn/api80/0311-auth-scheme-challenge-param-not-registered-body",
       "apifn/api80/0311-auth-scheme-challenge-param-not-registered-collect",
       "apifn/api80/0320-auth-scheme-generated-and-short-encoded-collect",
+      "apifn/api80/0344-auth-scheme-hyphenated-body",
       "apifn/api80/0353-auth-scheme-confirmed-vs-prose-and-metrics-collect",
+      "apifn/api80/0373-auth-scheme-diagnostic-words-json-body",
       "apifn/api80/0390-header-join-same-key",
       "apifn/api80/0390-header-join-same-key-collect",
       "apifn/api80/0414-basic-decoded-password-both-cases",
       "apifn/api80/0414-basic-decoded-password-collect",
       "apifn/api80/0421-basic-short-password-word-boundaries-collect",
+      "apifn/api80/0429-basic-unretainable-password-body",
       "apifn/api80/0429-basic-unretainable-password-collect",
       "apifn/api80/0443-standalone-derived-four-paths",
       "apifn/api80/0443-standalone-derived-four-paths-collect",
-      "apifn/api80/0455-standalone-derived-text-and-form-collect",
+      "apifn/api80/0455-standalone-derived-hostname-behind-userinfo",
+      "apifn/api80/0455-standalone-derived-hostname-behind-userinfo-collect",
+      "apifn/api80/0462-standalone-derived-double-equals",
+      "apifn/api80/0466-standalone-derived-marker-adjacent-text",
+      "apifn/api80/0466-standalone-derived-marker-adjacent-body",
+      "apifn/api80/0466-standalone-derived-marker-adjacent-collect",
+      "apifn/api80/0476-standalone-derived-registry-immutable",
+      "apifn/api80/0482-standalone-derived-ambiguous-refusal",
+      "apifn/api80/0486-standalone-derived-form-decoded",
+      "apifn/api80/0486-standalone-derived-form-decoded-collect",
       "apifn/api80/0492-standalone-derived-dropped-json-and-numeric-collect",
+      "apifn/api80/0520-standalone-derived-explicit-text",
       "apifn/api80/0529-standalone-derived-markup-echoes-collect",
       "apifn/api80/0568-standalone-derived-url-userinfo-elements-collect",
       "apifn/api80/0583-standalone-derived-nested-url-elements-collect",
@@ -986,14 +1002,31 @@ describe("ApiFn corpus cases", () => {
       ["a=1"],
     );
     expect(badForm.details?.formClass).toBe(false);
-    // Wrong walkCapture unparsed expectation must fail details.walkCapture.
+    // Wrong walkCapture unparsed, owner/kind, forbidden owner, or unparsedCount must fail details.walkCapture.
     const c3330 = replayCase("families/3330-dense-within-budget");
     const badWalk = await apifnDriver.run(
       { ...c3330, context: { options: { provenance: false, walkCapture: { unparsed: true } } } },
       { a: 1 },
     );
     expect(badWalk.details?.walkCapture).toBe(false);
-    // Wrong bodyCapture unparsed or missing found value must fail details.bodyCapture.
+    const c0213 = replayCase("api80/0213-walkjson-shared-array-width-per-owner");
+    expect((await apifnDriver.run(c0213, buildInput(c0213))).details?.walkCapture).toBe(true);
+    const wrongOwner = await apifnDriver.run(
+      { ...c0213, context: { options: { provenance: false, walkCapture: { unparsedCount: 1, foundCalls: [["auth", ["test-fixture-123"], "nested"]] } } } },
+      buildInput(c0213),
+    );
+    expect(wrongOwner.details?.walkCapture).toBe(false);
+    const wrongKind = await apifnDriver.run(
+      { ...c0213, context: { options: { provenance: false, walkCapture: { unparsedCount: 1, foundCalls: [["password", ["test-fixture-123"], "direct"]] } } } },
+      buildInput(c0213),
+    );
+    expect(wrongKind.details?.walkCapture).toBe(false);
+    const wrongCount = await apifnDriver.run(
+      { ...c0213, context: { options: { provenance: false, walkCapture: { unparsedCount: 2 } } } },
+      buildInput(c0213),
+    );
+    expect(wrongCount.details?.walkCapture).toBe(false);
+    // Wrong bodyCapture unparsed, per-row unparsed, or missing found value must fail details.bodyCapture.
     const c4170 = replayCase("families/4170-form-quoted-bare-type-both");
     const badBodyUnparsed = await apifnDriver.run(
       { ...c4170, context: { options: { provenance: false, internalEmitter: true, contentType: "text/plain", bodyCapture: { unparsed: true } } } },
@@ -1005,6 +1038,34 @@ describe("ApiFn corpus cases", () => {
       ["safe=1"],
     );
     expect(badBodyFound.details?.bodyCapture).toBe(false);
+    const c4271 = replayCase("families/4271-non-ascii-whitespace-quoted-type");
+    expect((await apifnDriver.run(c4271, buildInput(c4271))).details?.bodyCapture).toBe(true);
+    const badPerRowBody = await apifnDriver.run(
+      { ...c4271, context: { options: { provenance: false, internalEmitter: true, contentTypes: ["text/plain", "text/plain"], bodyCapture: [{ unparsed: false }, { unparsed: true }] } } },
+      ["safe=1", "safe=2"],
+    );
+    expect(badPerRowBody.details?.bodyCapture).toBe(false);
+    // registryUnmutated passes when standalone redactText leaves supplied registry untouched, and fails if mutated.
+    const c0476 = replayCase("api80/0476-standalone-derived-registry-immutable");
+    expect((await apifnDriver.run(c0476, buildInput(c0476))).details).toEqual({ expected: true, registryUnmutated: true });
+    const mutatedReg = await apifnDriver.run(
+      { ...c0476, context: { knownSecrets: ["test-fixture-12Ab3"], options: { provenance: false, registryUnmutated: ["test-fixture-12Ab3"] } } },
+      buildInput(c0476),
+    );
+    expect(mutatedReg.details?.registryUnmutated).toBe(false);
+    // Block 4384 standalone body case calls public redactBody with both coalesced Content-Types and no registry.
+    const c4384Body = replayCase("families/4384-coalesced-headers-element-body");
+    const bodySpy = vi.spyOn(redactors, "redactBody");
+    try {
+      await apifnDriver.run(c4384Body, buildInput(c4384Body));
+      expect(bodySpy).toHaveBeenCalledTimes(2);
+      expect(bodySpy.mock.calls.map(([, opts]) => opts)).toEqual([
+        { contentType: 'application/x-www-form-urlencoded; p="unfinished, text/plain; q=x"', redactHeaders: undefined, registry: undefined },
+        { contentType: 'text/plain; p="unfinished, application/x-www-form-urlencoded; q=x"', redactHeaders: undefined, registry: undefined },
+      ]);
+    } finally {
+      bodySpy.mockRestore();
+    }
     // Case 3675 requires jsonFields in testCase.expect.
     expect(replayCase("families/3675-json-number-beside-escaped-quotes").expect).toEqual({ parses: true, jsonFields: true });
     // Case 0390 collector join check verifies scrub(joined) ran during collection itself, failing if headers do not join.

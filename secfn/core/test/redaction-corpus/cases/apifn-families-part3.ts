@@ -289,6 +289,13 @@ function pr553Round2(): RedactionCase[] {
   const digits = Array.from({ length: 60 }, (_, i) => String(1000 + i));
   const paddedDigits = Array.from({ length: 120 }, (_, i) => String(i + 2).padStart(4, "0"));
   const digitBody = Object.fromEntries(digitKeys.map((k, i) => [k, `safe-${i}`]));
+  const digitSafeSorted = JSON.stringify(digitKeys.map((_, i) => `safe-${i}`).sort());
+  const checkDigitOut = (out: Loose): boolean => {
+    const keysText = Object.keys(out).join("\n");
+    return Object.keys(out).length === digitKeys.length
+      && JSON.stringify(Object.values(out).sort()) === digitSafeSorted
+      && digits.every((d) => !keysText.includes(`(${d})`));
+  };
   const replacedIterHeaders = (): Headers => {
     const h = new Headers([["x-a", "1"], [AUTH, `Bearer ${hidden}`]]);
     Object.defineProperty(h, Symbol.iterator, { value: function* () {} });
@@ -359,21 +366,12 @@ function pr553Round2(): RedactionCase[] {
     row(3544, "digit-like-registry-keys", "PR #553 r2: registry of digit-like values ends with distinct names and no registered digit", "apifn.redactJsonValue",
       [digitBody, digitBody], [ex(digitKeys[0]!), ex(digitKeys[119]!)], {
         options: { batchJson: true, registers: [[...digitKeys, ...paddedDigits], [...digitKeys, ...digits]] },
-        verify: (outs) => outs.every((raw) => {
-          const out = raw as Loose;
-          const keysText = Object.keys(out).join("\n");
-          return Object.keys(out).length === digitKeys.length
-            && JSON.stringify(Object.values(out).sort()) === JSON.stringify(digitKeys.map((_, i) => `safe-${i}`).sort())
-            && digits.every((d) => !keysText.includes(`(${d})`));
-        }),
+        verify: (outs) => outs.every((raw) => checkDigitOut(raw as Loose)),
       }),
     row(3544, "digit-like-registry-keys-body", "PR #553 r2: digit-like registry keys in redactBody JSON", "apifn.redactBody",
       [JSON.stringify(digitBody), JSON.stringify(digitBody)], [ex(digitKeys[0]!), ex(digitKeys[119]!)], {
         options: { contentType: JSON_CT, parses: true, registers: [[...digitKeys, ...paddedDigits], [...digitKeys, ...digits]] },
-        verify: (outs) => outs.every((raw) => {
-          const out = JSON.parse(raw as string) as Loose;
-          return Object.keys(out).length === digitKeys.length && digits.every((d) => !Object.keys(out).join("\n").includes(`(${d})`));
-        }),
+        verify: (outs) => outs.every((raw) => checkDigitOut(JSON.parse(raw as string) as Loose)),
       }),
     row(3564, "headers-replaced-iterator", "PR #553 r2: native Headers with replaced Symbol.iterator yields real pairs", "apifn.redactHeaders", {
       build: () => [replacedIterHeaders()],
@@ -923,6 +921,10 @@ function pr553Round5AndForm(): RedactionCase[] {
         safe: ["page=1"],
         options: {
           internalEmitter: true,
+          bodyCapture: [
+            { unparsed: false }, { unparsed: false }, { unparsed: false },
+            { unparsed: true }, { unparsed: true }, { unparsed: true },
+          ],
           contentTypes: [
             ...spaces.map((s) => `${PLAIN}; note="example,${s}${FORM}; q=x"`),
             ...spaces.map((s) => `${PLAIN}; note="example,${s}${FORM}; q="`),
@@ -1020,6 +1022,15 @@ function pr553Round5AndForm(): RedactionCase[] {
           contentTypes: [`${FORM}; profile="examples, text/plain"`, coalescedCT],
           redactHeaders: ["control-flag"],
           matches: Array(2).fill("^safe=1&.*&ok=2$"),
+        },
+      }),
+    row(4384, "coalesced-headers-element-body", "PR #553 r5 delta 2: redactBody masks element value for both coalesced Headers Content-Type pairs", "apifn.redactBody",
+      Array(2).fill(`safe=1&note=<${SECRET}>${value}</${SECRET}>&ok=2`), [ex(value)], {
+        options: {
+          contentTypes: [
+            makeHdr(`${FORM}; p="unfinished`, `${PLAIN}; q=x"`).get("content-type")!,
+            makeHdr(`${PLAIN}; p="unfinished`, `${FORM}; q=x"`).get("content-type")!,
+          ],
         },
       }),
     row(4384, "coalesced-headers-element-echo", "PR #553 r5 delta 2: coalesced Headers element value either reading masks is captured or incomplete", "apifn.collectThenScrub", {
