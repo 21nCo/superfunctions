@@ -1,4 +1,4 @@
-import { Adapter, WhereClause } from "@superfunctions/db";
+import { AdapterErrorCode, type Adapter, type WhereClause } from "@superfunctions/db";
 import {
   createChatCacheKey,
   createCompletionCacheKey,
@@ -11,6 +11,12 @@ export interface ResponseCacheOptions {
   namespace?: string;
   keyPrefix?: string;
   now?: () => number;
+}
+
+function isCacheKeyConflict(error: unknown): boolean {
+  return typeof error === "object" && error !== null
+    && "constraint" in error && error.constraint === "langfn_cache_cache_key_key"
+    && "code" in error && (error.code === "23505" || error.code === AdapterErrorCode.CONSTRAINT_VIOLATION);
 }
 
 export class ResponseCache {
@@ -113,13 +119,21 @@ export class ResponseCache {
       namespace: this.namespace
     };
 
-    await this.db.upsert({
+    const upsert = {
       model: this.tableName,
       where: this.whereForKey(key),
       create: data,
       update: data,
       namespace: this.namespace,
-    });
+    };
+
+    try {
+      await this.db.upsert(upsert);
+    } catch (error) {
+      // A concurrent insert can hit the generated single-key constraint before the composite upsert sees the row.
+      if (this.namespace === undefined || !isCacheKeyConflict(error)) throw error;
+      await this.db.upsert(upsert);
+    }
   }
 
   private whereForKey(key: string): WhereClause[] {
