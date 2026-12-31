@@ -2011,23 +2011,27 @@ function scrubChars(work: Work): boolean {
   return big < small * 1.5 && big < 10;
 }
 
+/** Counts every property read and lets native string methods run on the original text. */
+function countStringReads<T>(text: string, scan: (value: string) => T): { result: T; reads: number } {
+  let reads = 0;
+  const observed = new Proxy(new String(text), {
+    get(target, property) {
+      reads += 1;
+      const value: unknown = Reflect.get(target, property);
+      if (typeof value === "function") return (value as (...args: unknown[]) => unknown).bind(text);
+      return value;
+    },
+  });
+  const result = scan(observed as unknown as string);
+  return { result, reads };
+}
+
 /** Deterministic Proxy read count for isFormBody across sizes (L4306). */
 function formProxyReads(work: Work): boolean {
-  const measure = (text: string): { result: unknown; reads: number } => {
-    let reads = 0;
-    const value = new Proxy(new String(text), {
-      get: (target, key) => {
-        reads += 1;
-        const item = Reflect.get(target, key) as unknown;
-        return typeof item === "function" ? (item as (...args: unknown[]) => unknown).bind(text) : item;
-      },
-    }) as unknown as string;
-    return { result: isFormBody("a=1", value), reads };
-  };
   return work.sizes.every((n) => {
     const rows = work.at(n) as Array<{ contentType: string; expected: boolean | "both" | undefined }>;
     return rows.every(({ contentType, expected }) => {
-      const { result, reads } = measure(contentType);
+      const { result, reads } = countStringReads(contentType, (value) => isFormBody("a=1", value));
       return result === expected && reads <= 6 * contentType.length + 64;
     });
   });
