@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Drizzle now supports where groups in reads, counts, `updateMany` and `deleteMany`
+on Cloudflare D1. One statement allows 100 bound values, 100,000 bytes of SQL,
+50 bytes in a LIKE pattern and an expression depth of 100. Grouped statements
+that exceed these limits, or use SQL expressions in place of bound values,
+throw `SchemaValidationError` before preparation. Grouped `update`, `delete`
+and `upsert` still throw `OperationNotSupportedError`. `deleteManyReturning` is
+not available on D1.
+
 ## 0.6.2
 
 On Kysely, `contains`, `starts_with` and `ends_with` find the right rows when the
