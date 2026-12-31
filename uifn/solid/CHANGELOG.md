@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.52
+
+- Update the exact Core, DOM, and adapter-kit dependencies.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.50
 
 - Every rendered part carries `data-scope` (the primitive, such as `tabs` or `date-picker`) and `data-part` (the part, such as `trigger` or `hidden-input`), so an app can style it from any CSS.

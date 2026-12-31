@@ -32,6 +32,7 @@ import {
   commitEventsWriteMayDelete,
   publicReplayErrors,
   logRelationRefusal,
+  collectDeletePropagationSeeds,
   collectInactivePropagationSeeds,
   executeRelate,
   executeModifyRelation,
@@ -830,9 +831,7 @@ export async function executePush(
         await targetDb.delete({ model: mut.resource, where: [{ field: "id", operator: "eq", value: mut.id }], namespace });
         const propagationChanges = await collectPropagationChanges(
           targetDb,
-          relationPolicyResult.changes
-            .filter((change) => change.op === "merge")
-            .map((change) => ({ resource: change.resource, id: change.id })),
+          await collectDeletePropagationSeeds(targetDb, schema, mut, relationPolicyResult.changes, namespace),
         );
         return {
           ok: true,

@@ -12,7 +12,15 @@
 [![Status: see each function](https://img.shields.io/badge/status-see_each_function-blue.svg)](#functions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](/LICENSE)
 [![Discord](https://img.shields.io/discord/831815510563749889?logo=discord&logoColor=white)](https://discord.com/invite/9HJqKYTZKg)
- 
+
+<p>
+  Powered by
+  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
+  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
+  &nbsp;&nbsp;
+  <a href="https://latchkey.dev/open-source?utm_source=oss-badge"><img src="https://raw.githubusercontent.com/latchkey-dev/badges/main/latchkey-open-source-badge.png" alt="Latchkey Open Source Program" height="28" align="absmiddle"></a>
+</p>
+
 </div>
 
 > [!NOTE]
@@ -61,7 +69,7 @@
 | extFn | alpha | Complete extension development platform. Frontend framework agnostic, with hot-reload, automatic bundling, scanning and publishing.<br><br>**Packages:** [npm](https://www.npmjs.com/org/extfn) |
 | [apiFn](./apifn) | beta | AI native API client and testing, including the `@apifn/docsfn` OpenAPI reference plugin.<br><br>**Packages:** [npm](https://www.npmjs.com/org/apifn) |
 | [devFn](./devfn/README.md) | stable | Runs each worktree's local stack on its own ports and URLs.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@devfn/cli) |
-| runFn | alpha | Create, list, reattach to, and stop machines through provider adapters.<br><br>**Packages:** `runfn`, `@runfn/core` (unreleased) |
+| runFn | alpha | Create, list, reattach to, and stop machines through provider adapters.<br><br>**Packages:** `runfn`, `@runfn/core`, `@runfn/ssh`, `@runfn/e2b`, `@runfn/instabox` (unreleased) |
 | [probeFn](./probefn/README.md) | beta | Browser evidence for coding agents and people: drive local web apps, inspect what happens at runtime, and detect visual regressions.<br><br>**Packages:** [npm](https://www.npmjs.com/package/@probefn/cli) |
 | cliFn | alpha | Build Node.js CLIs with structured output, shell completion and update notices. |
 | catchFn | alpha | Collect console, network and error evidence in browsers and Node, with redaction. |
@@ -438,12 +446,6 @@ GitHub repository/environment policy must permit source-release creation.
 There was no root semantic version tag in the inventory; choosing/pushing one
 and creating a Swift release are separate authorization steps, not part of the
 current workflow repair.
-
-<p>
-  Powered by
-  <a href="https://e2b.dev#gh-light-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-black-s.svg#gh-light-mode-only" height="30" align="absmiddle"></a>
-  <a href="https://e2b.dev#gh-dark-mode-only"><img alt="E2B" src="https://e2b.dev/brand/e2b-logotype-white-s.svg#gh-dark-mode-only" height="30" align="absmiddle"></a>
-</p>
 
 ## Repositories
 

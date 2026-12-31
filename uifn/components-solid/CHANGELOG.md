@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.52
+
+- Declare the Core and DOM dependencies used by the published Solid types so callback inference works in strict installs.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.50
 
 - Badge accepts the `warning` and `info` variants.

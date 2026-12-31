@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.2
+
+On Kysely, `contains`, `starts_with` and `ends_with` find the right rows when the
+search text has `%`, `_` or a backslash in it. Each character now stands for
+itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
+Before, such a search could miss rows or match other rows.
+
+Kysely uses `LIKE … ESCAPE '!'` when the search text contains `%`, `_` or a
+backslash and plain `LIKE` for other text.
+
+- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the pattern
+  resolves to `bytea`. With default parameter inference, adding `ESCAPE` fails
+  with error 42883, including a search for a byte escape such as `\000`.
+- On SQLite, plain `LIKE` still calls a replaced two-argument `like` function.
+  Searches that need `ESCAPE` use SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+
 ## 0.6.1
 
 The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
@@ -24,6 +41,10 @@ A single-row `update` on Drizzle keeps its own copy of the filter. If the caller
 changes the list while the write runs, the row read back on MySQL and the filter
 in `NotFoundError` still match the write. `upsert` keeps a copy in the same way for
 the row it reads back.
+
+Add `sweepExpired({ prefix, limit })` to the PostgreSQL and SQLite/D1 SQL KV
+store. It removes a bounded batch of expired rows for a literal key prefix.
+Apply the optional `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` migration for indexed sweeps.
 
 ## 0.6.0
 
