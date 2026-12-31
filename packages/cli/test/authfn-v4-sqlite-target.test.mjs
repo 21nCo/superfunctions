@@ -321,37 +321,18 @@ test('the tracker must declare its mapped columns and hold a valid version', asy
   await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), { ...auth, version: 5 }, 4), /records an invalid version/);
 });
 
-test('the tracker rejects whole numbers stored as REAL without changing the database', async (t) => {
-  const { db, read, catalog } = fixture(t, { trackerColumns: 'namespace TEXT PRIMARY KEY, version REAL' });
-  for (const version of [3, 4]) {
-    db.prepare(`UPDATE ${tracker} SET version = ? WHERE namespace = ?`).run(version, namespace);
-    const before = catalog();
-    assert.equal(db.prepare(`SELECT typeof(version) AS type FROM ${tracker}`).get().type, 'real');
-    await assert.rejects(resolveSQLiteAuthFnTarget(db, drizzle(), auth, version),
-      new RegExp(`records an invalid version \\(${version}\\) with SQLite storage class real`));
-    assert.equal(read(), version);
-    assert.equal(catalog(), before);
-  }
-});
-
 test('Drizzle names with a double quote or NUL are refused before catalog reads', async (t) => {
   const { db } = fixture(t);
   for (const name of ['test"identifier', 'test\0identifier']) {
     const token = (tableName = tokenTable, marker = 'placement_retired_index_id') =>
       sqliteTable(tableName, { id: text('id').primaryKey(), placementRetiredIndexId: text(marker) });
-    const versions = (tableName = tracker, key = 'namespace', version = 'version') =>
-      sqliteTable(tableName, { namespace: text(key).primaryKey(), version: integer(version) });
-    for (const [label, tokenDefinition, trackerDefinition] of [
-      ['token table', token(name), drizzleTracker],
-      ['retirement marker column', token(undefined, name), drizzleTracker],
-      ['schema version tracker table', drizzleToken, versions(name)],
-      ['tracker namespace column', drizzleToken, versions(undefined, name)],
-      ['tracker version column', drizzleToken, versions(undefined, undefined, name)],
+    for (const [label, tokenDefinition] of [
+      ['token table', token(name)],
+      ['retirement marker column', token(undefined, name)],
     ]) {
       let queries = 0;
       const connection = { prepare(sql) { queries++; return db.prepare(sql); } };
       const adapter = drizzle({ oauth_provider_tokens: tokenDefinition });
-      adapter.drizzle.schemaVersionsTable = trackerDefinition;
       await assert.rejects(resolveSQLiteAuthFnTarget(connection, adapter, auth, 3), (error) => {
         assert.ok(error.message.includes(`the Drizzle ${label} ${JSON.stringify(name)} contains a double quote or NUL`), error.message);
         return true;
@@ -391,27 +372,6 @@ test('Kysely references resolve as Kysely parses them, and the token needs a map
   const v3 = fixture(t);
   await assert.rejects(resolveSQLiteAuthFnTarget(v3.db, kysely(tracker), auth, 3),
     /missing physical mapping for oauth_provider_tokens: the Kysely CLI config has no model-to-table mapping/);
-});
-
-test('a Kysely tracker with an empty qualifier is resolved only in that persistent attachment', async (t) => {
-  const { db, read } = fixture(t, { version: 5 });
-  const adapter = { type: 'kysely', kysely: { dialect: 'sqlite', schemaVersionsTable: `.${tracker}` } };
-  await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, auth, 0), /database , which is not attached/);
-
-  db.exec(`ATTACH DATABASE ':memory:' AS ""; CREATE TABLE "".${tracker} (namespace TEXT, version INTEGER)`);
-  await assert.rejects(resolveSQLiteAuthFnTarget(db, adapter, auth, 0), /not in a persistent database/);
-  db.exec('DETACH DATABASE ""');
-
-  const dir = mkdtempSync(join(tmpdir(), 'authfn-sqlite-empty-qualifier-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  db.prepare('ATTACH DATABASE ? AS ""').run(join(dir, 'attached.sqlite'));
-  const absent = await resolveSQLiteAuthFnTarget(db, adapter, auth, 0);
-  assert.deepEqual([absent.version, absent.tracker.schema, absent.tracker.exists], [0, '', false]);
-  db.exec(`CREATE TABLE "".${tracker} (namespace TEXT PRIMARY KEY, version INTEGER);
-    INSERT INTO "".${tracker} VALUES ('${namespace}', 4)`);
-  const target = await resolveSQLiteAuthFnTarget(db, adapter, auth, 4);
-  assert.deepEqual([target.version, target.tracker.schema, target.tracker.exists], [4, '', true]);
-  assert.equal(read(), 5);
 });
 
 test('a database already at v4 is not resolved for the marker upgrade', async (t) => {

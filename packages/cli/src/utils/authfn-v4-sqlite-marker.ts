@@ -3,7 +3,7 @@ import type { TableSchema } from '@superfunctions/db';
 import type { AdapterConfig } from '../index.js';
 import { drizzleRegistryKey, sqlitePhysicalModel } from './adapter-helper.js';
 import { assertPlacementId, OAUTH_TOKEN_MODEL, type PlacementIndexId } from './authfn-marker-schema.js';
-import { foldSQLite, sqliteQuery, trackerRowKey, type SQLiteAuthFnTarget } from './authfn-v4-sqlite-target.js';
+import { foldSQLite, sqliteQuery, type SQLiteAuthFnTarget } from './authfn-v4-sqlite-target.js';
 import { generateMigrationStatements, SQLITE_GUARD_PREFIX } from './generators.js';
 import { introspectSQLite, quotePostgresIdentifier as quote, sqliteCatalog } from './introspection.js';
 import {
@@ -508,27 +508,25 @@ export async function assertSQLiteFreshAuthFnClaims(
   const plannedTables = migrations.flatMap(({ plan, tables }) =>
     tables.map(({ modelName }) => foldSQLite(resolvePhysicalTableName(plan.namespace, modelName))));
   const claims = new Map<string, { plan: MigrationPlan; table: string }>();
-  const trackerRows = new Map<string, MigrationPlan>();
   for (const migration of migrations) {
     const { plan } = migration;
     const fresh = freshAuth.has(plan);
-    const row = trackerRowKey(plan.namespace);
-    const writer = trackerRows.get(row);
-    if (writer && (fresh || freshAuth.has(writer))) {
-      throw new Error(`The pending SQLite migrations for ${writer.namespace} and ${plan.namespace} would write the same tracker row. Choose distinct namespaces.`);
-    }
-    trackerRows.set(row, plan);
-
     for (const diff of plan.changes.filter(executable)) {
       const liveTable = live.get(foldSQLite(diff.tableName));
       const caseOnlyCreate = allowCaseOnlyCreates && diff.action === 'create' &&
         liveTable?.type === 'table' && liveTable.name !== diff.tableName &&
         plannedTables.filter((name) => name === foldSQLite(liveTable.name)).length === 1;
       const indexes = plannedIndexNames(migration, diff).map((name) => ({ name, type: 'index' }));
-      if (fresh && caseOnlyCreate && indexes.length) {
+      if (fresh && caseOnlyCreate) {
         const schema = diff.requiredTable ?? migration.tables.find(({ modelName }) =>
           modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
         const actual = (await introspectSQLite(db, liveTable.name, 'main')).find(({ name }) => name === liveTable.name);
+        const columns = new Set(actual?.columns.map(({ columnName }) => foldSQLite(columnName)));
+        for (const [field, { fieldName = field, required }] of Object.entries(schema?.fields ?? {})) {
+          if (required && !columns.has(foldSQLite(fieldName))) {
+            throw new Error(`Table ${liveTable.name} is missing required column ${fieldName}. The AuthFn version is not recorded.`);
+          }
+        }
         for (const { name, fields, unique = false } of schema?.indexes ?? []) {
           const index = actual?.indexes.find((index) => foldSQLite(index.name) === foldSQLite(name));
           const columns = fields.map((field) => schema?.fields[field]?.fieldName ?? field);
@@ -565,6 +563,13 @@ export async function assertSQLiteFreshAuthFnClaims(
  * upgrade creates (SQLite index names are unique per database). DDL left as comments changes nothing.
  */
 export function assertSQLiteVerifiedSiblings(migrations: SQLitePendingMigration[]): void {
+  // SQLite's NOCASE folds ASCII letters, RTRIM ignores trailing spaces and numeric affinity compares numbers;
+  // refuse whatever any of them would match.
+  // Only decimal literals convert under numeric affinity; words such as Infinity, hex and binary stay text.
+  const key = (namespace: string) => {
+    const text = namespace.trim();
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text) ? `number:${Number(text)}` : foldSQLite(namespace).trimEnd();
+  };
   for (const { plan } of migrations) {
     const verification = plan.sqliteVerification;
     if (!verification) continue;
@@ -575,7 +580,7 @@ export function assertSQLiteVerifiedSiblings(migrations: SQLitePendingMigration[
     for (const migration of migrations) {
       const sibling = migration.plan;
       if (sibling === plan) continue;
-      if (trackerRowKey(sibling.namespace) === trackerRowKey(plan.namespace)) refuse(sibling, 'writes the same tracker row');
+      if (key(sibling.namespace) === key(plan.namespace)) refuse(sibling, 'writes the same tracker row');
       const tables = new Set([...verification.affectedTables, ...verification.children]);
       const overlap = sibling.changes.find((diff) => executable(diff) && tables.has(foldSQLite(diff.tableName)));
       if (overlap) refuse(sibling, `also changes ${overlap.tableName}`);

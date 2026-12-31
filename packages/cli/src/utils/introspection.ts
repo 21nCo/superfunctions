@@ -295,7 +295,10 @@ async function postgresTrackerDefinition(config: AdapterConfig, required: boolea
     if (required && isDrizzleTableAlias(definition)) {
       throw new Error('Cannot verify PostgreSQL Drizzle schema version tracker: expected an unaliased table in adapter.drizzle.schemaVersionsTable.');
     }
-    ({ schema, name: table } = getTableConfig(definition));
+    const config = getTableConfig(definition);
+    schema = config.schema;
+    // Optional resolution still checks batch receipts on the relation Drizzle reads.
+    table = isDrizzleTableAlias(definition) ? definition[Symbol.for('drizzle:OriginalName')] : config.name;
     namespace = definition.namespace.name;
     version = definition.version.name;
     if (definition.appliedAt) timestamps = [definition.appliedAt.name];
