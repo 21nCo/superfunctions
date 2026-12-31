@@ -41,10 +41,12 @@
   their indexes, and the `checkoutSessions.providerProductId` column, and update
   your ORM mappings, even if you use only the legacy quota provider. Existing
   rows need no backfill.
-- A checkout session records the provider product it sold. A webhook that names
-  its session only through metadata now links to it when it pays for that
-  product, also after the catalog price moved to another provider product.
-  Sessions created before this version compare only the current product.
+- A checkout session records the product it sold. A webhook naming it through metadata must confirm
+  that product, and any plan the notice resolves in the current catalog must agree with the checkout.
+  Older sessions compare against the current product. Adapters include the provider's product in
+  `billingState.raw` because after the price moves to another product, missing evidence drops the
+  checkout reference and emits `billfn.webhook.checkout_reference.dropped`, leaving the payment waiting
+  if it cannot link or apply independently.
 - A plan limit can refill on the first of each calendar month (UTC): list it in
   the plan's `limitRefills`, for example `{ api_requests: 'calendar_month' }`.
   Other limits keep their running total. Upgrade every process that runs
