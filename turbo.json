@@ -44,7 +44,6 @@
     },
     "test": {
       "dependsOn": ["^build"],
-      "env": ["SUPERFUNCTIONS_TEST_MYSQL_URL", "SUPERFUNCTIONS_TEST_POSTGRES_URL", "SUPERFUNCTIONS_TEST_PRISMA_CLI"],
       "outputs": ["coverage/**"]
     },
     "test:watch": {
