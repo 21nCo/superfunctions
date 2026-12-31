@@ -120,10 +120,11 @@ export function likeSql(
       case 'mysql': {
         // MySQL's LIKE escapes with a backslash by default, and some SQL modes refuse an empty ESCAPE.
         const escaped = pattern.replaceAll('!', '!!');
-        // BINARY compares bytes, so `_` is one byte there. Plain LIKE follows the column's collation.
+        // The default collations ignore accents and case, and BINARY makes `_` one byte. utf8mb4_bin compares exact characters.
+        const [text, value] = [column, escaped].map((side) => sql`CONVERT(${side} USING utf8mb4) COLLATE utf8mb4_bin`);
         return ignoreCase
-          ? sql`${column} LIKE ${escaped} ESCAPE '!'`
-          : sql`${column} LIKE BINARY ${escaped} ESCAPE '!'`;
+          ? sql`lower(${text}) LIKE lower(${value}) ESCAPE '!'`
+          : sql`${text} LIKE ${value} ESCAPE '!'`;
       }
     }
   };

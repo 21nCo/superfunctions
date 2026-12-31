@@ -223,9 +223,9 @@ export interface WhereClause {
      * Match the whole text of a field against a pattern: `%` is any sequence, `_`
      * is one UTF-16 code unit, and there is no escape character. `like` is
      * case-sensitive and `ilike` is not; parity between databases covers ASCII
-     * letters. On MySQL, `_` in `like` is one byte and `ilike` follows the column's
-     * collation. A value that is not read as a string, such as `NULL`, matches none
-     * of them, negated or not.
+     * letters. On MySQL, `_` is one whole character, also outside the basic range.
+     * A value that is not read as a string, such as `NULL`, matches none of them,
+     * negated or not.
      * Subject to the adapter's likePatterns capability.
      */
     | 'like'

@@ -293,14 +293,15 @@ const drafts = await adapter.findMany({
   There is no escape character: `\`, `*`, `?`, `[` and `!` match literally, and a
   pattern cannot match a literal `%` or `_` alone. Use `icontains` for that.
 - `like` is case-sensitive on every database, and `ilike` ignores case. Results
-  agree between memory, PostgreSQL and SQLite for ASCII letters. Other letters fold
-  as the database folds them, and SQLite folds ASCII only.
-- MySQL runs `LIKE BINARY` for `like` and plain `LIKE` for `ilike`. `BINARY` compares
-  bytes, so `_` in `like` matches one byte of a character outside ASCII. In `ilike`,
-  `_` matches one whole character, and the column's collation decides about case and
-  accents, so a case-sensitive collation keeps `ilike` case-sensitive.
+  agree between databases for ASCII letters. Other letters fold as the database
+  folds them, and SQLite folds ASCII only. Accents always count, whatever the
+  column's collation: `e` does not match `é`.
+- On MySQL, `_` matches a whole character, so an emoji such as `😀` takes one `_`
+  there, not two.
 - On PostgreSQL, every column that Drizzle returns as a string can be searched, such
-  as `uuid`, `numeric` or a `date` in string mode, in the form a read returns.
+  as `uuid`, `numeric` or a `date` in string mode, in the form a read returns. The
+  adapter cannot see a parser that your application sets on the database driver: if
+  one turns `numeric` into a number, `not_like` and `not_ilike` can still match it.
 - On SQLite, the whole text counts, also after a NUL character.
 - `NULL` and values that are not read as a string match none of the four operators, so
   `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
