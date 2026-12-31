@@ -18,7 +18,7 @@ LangFn is a TypeScript SDK for model workflows that run inside your own applicat
 
 ## Server pattern
 
-LangFn does not follow [the common pattern](/docs/common-pattern) yet. You construct a client directly with `langfn({ model })` rather than declaring an app and calling `createServer({ database })`, and its storage helpers do not yet expose a `getSchema()` export.
+LangFn does not follow [the common pattern](/docs/common-pattern) for server declarations. Construct a client directly with `langfn({ model })`. Starting with LangFn 0.3.0, use the root `getSchema()` export in your app's migration configuration to provision tables for the optional storage helpers.
 
 ## Install
 

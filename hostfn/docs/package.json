@@ -3,14 +3,20 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
+    "predev": "node ../../scripts/build-outside-turbo.mjs --task=sync:injected --filter=@superfunctions/docs-theme",
     "dev": "next dev -p 6003",
-    "prebuild": "node ../../scripts/build-outside-turbo.mjs --filter=@superfunctions/docs-theme && node ./scripts/ensure-docs-deps.mjs && node ../../scripts/fumadocs-static-seo.mjs --name HostFn --origin https://hostfn.com --llms",
+    "prebuild": "node ../../scripts/build-outside-turbo.mjs --task=sync:injected --filter=@superfunctions/docs-theme && node ./scripts/ensure-docs-deps.mjs && node ../../scripts/fumadocs-static-seo.mjs --name HostFn --origin https://hostfn.com --llms",
     "build": "next build",
     "start": "next start"
   },
+  "dependenciesMeta": {
+    "@superfunctions/docs-theme": {
+      "injected": true
+    }
+  },
   "dependencies": {
     "@21n/fonts": "^1.0.1",
-    "@superfunctions/docs-theme": "*",
+    "@superfunctions/docs-theme": "workspace:*",
     "@tailwindcss/postcss": "^4",
     "fumadocs-core": "^15",
     "fumadocs-mdx": "^11",
