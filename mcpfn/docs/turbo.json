@@ -7,14 +7,14 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/package-lock.json",
+        "$TURBO_ROOT$/pnpm-lock.yaml",
         "$TURBO_ROOT$/scripts/docs-site/**"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/package-lock.json",
+        "$TURBO_ROOT$/scripts/workspace-lock.mjs",
         "$TURBO_ROOT$/scripts/docs-site/**"
       ]
     }

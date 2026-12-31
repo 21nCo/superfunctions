@@ -128,3 +128,18 @@ test("script fails if a nested lock such as packages/db is re-added", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a pnpm workspace must track its own lockfile and may not keep the old root npm lock", () => {
+  const { root, git } = gitRepo();
+  try {
+    writeFileSync(path.join(root, "package.json"), '{"packageManager":"pnpm@12.18.0"}\n');
+    assert.throws(() => run(root), /root pnpm-lock\.yaml must stay tracked/);
+    writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    git("add", "pnpm-lock.yaml");
+    assert.throws(() => run(root), /remove the former root package-lock\.json/);
+    git("rm", "--quiet", "package-lock.json");
+    run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
