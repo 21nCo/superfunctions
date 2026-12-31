@@ -184,21 +184,11 @@ function walkJsonCases(): RedactionCase[] {
       build: () => sharedMutShapes.map(([make, write]) => makeMut(make, write)()),
     }, [ex(MARKER)], { options: { batchJson: true } }),
     api80(109, "walkjson-sibling-writes-between-names-collect", "API-80 walkjson: collectors capture sibling writes between names (complete and incomplete)", "apifn.collectThenScrub", {
-      build: () => [
-        ...sharedMutShapes.filter(([, , , inc]) => !inc).flatMap(([make, write, first]) => bodyBoth(makeMut(make, write), `echo ${MARKER} / ${NEIGHBOR}`, JSON_CT).map((e) => ({ ...e, _first: first }))),
-        ...bodyBoth(() => {
-          let listed = 0;
-          const shared = new Proxy({ note: NEIGHBOR }, { ownKeys: (t) => ((listed += 1) === 3 && (t.note = MARKER), Reflect.ownKeys(t)) });
-          return { plain: shared, [PASS]: shared };
-        }, echoOf(MARKER), JSON_CT),
-      ],
+      build: () => sharedMutShapes.filter(([, , , inc]) => !inc).flatMap(([make, write]) => bodyBoth(makeMut(make, write), `echo ${MARKER} / ${NEIGHBOR}`, JSON_CT)),
     }, [ex(MARKER)], {
       options: {
         complete: true,
-        echoed: [
-          ...sharedMutShapes.filter(([, , , inc]) => !inc).flatMap(([, , first]) => [`echo ${MARK} / ${first}`, `echo ${MARK} / ${first}`]),
-          `echo ${MARK}`, `echo ${MARK}`,
-        ],
+        echoed: sharedMutShapes.filter(([, , , inc]) => !inc).flatMap(([, , first]) => [`echo ${MARK} / ${first}`, `echo ${MARK} / ${first}`]),
       },
     }),
     api80(109, "walkjson-sibling-writes-incomplete-collect", "API-80 walkjson: incomplete sibling writes still capture written secret", "apifn.collectThenScrub", {
@@ -209,6 +199,13 @@ function walkJsonCases(): RedactionCase[] {
         echoed: sharedMutShapes.filter(([, , , inc]) => inc).flatMap(([, , first]) => [`echo ${MARK} / ${first}`, `echo ${MARK} / ${first}`]),
       },
     }),
+    api80(128, "walkjson-write-during-credential-read-collect", "API-80 walkjson: collectors capture a value written in the middle of reading under a credential name", "apifn.collectThenScrub", {
+      build: () => bodyBoth(() => {
+        let listed = 0;
+        const shared = new Proxy({ note: NEIGHBOR }, { ownKeys: (target) => ((listed += 1) === 3 && (target.note = MARKER), Reflect.ownKeys(target)) });
+        return { plain: shared, [PASS]: shared };
+      }, echoOf(MARKER), JSON_CT),
+    }, [ex(MARKER)], { options: { complete: true, echoed: [`echo ${MARK}`, `echo ${MARK}`] } }),
     api80(137, "walkjson-masked-name-numbering-unreadable", "API-80 walkjson: masked name numbering never reveals registered number beside unreadable slot", "apifn.redactJsonValue", {
       build: () => {
         const names = Array.from({ length: 1_240 }, (_, i) => `test-name-${i + 5_000}-end`);
@@ -420,7 +417,7 @@ function authAndHeaderCases(): RedactionCase[] {
   const twoDotTokens = ["test.sample.value", "test.sample1.value"];
   const capWords = [fake("Test", "Marker."), fake("Test", "fixture.")];
   const hyphenTok = "tEst-MaRkEr";
-  const genTokens = [...genOnlyTokens, ...twoDotTokens, hyphenTok];
+  const encodedShort = encodeURIComponent("?/=");
   const shortPwds = ["x", "xy", "xyz"];
   const shortEncoded = shortPwds.map((pw) => Buffer.from(`test-user:${pw}`).toString("base64"));
   const diagWords = ["null", "expired", "undefined", "invalid"];
@@ -436,6 +433,10 @@ function authAndHeaderCases(): RedactionCase[] {
     `basic my/token=${MARK}`,
     `BEARER my/token=${MARK}`,
     ...tabRows.map(([, masked]) => `<${PASS}>${MARK}</${PASS}>${masked}`),
+  ];
+  const tabHidden = (suffix: string): HiddenSpec[] => [
+    ...tabRows.map((_, index): HiddenSpec => ({ path: `${index + 2}${suffix}`, text: "x", scoped: true })),
+    { path: `4${suffix}`, text: `${PASS}=`, scoped: true, exact: true },
   ];
   const unretainable = Buffer.from("test-user:https:").toString("base64");
   const joined = "left field, right field";
@@ -471,9 +472,9 @@ function authAndHeaderCases(): RedactionCase[] {
       tokenEndRows.flatMap(([labels, token]) => bodyBoth(() => `sent ${labels} ${token} upstream\nseen ${token} again`, `seen ${token} again`)),
       [ex(MARKER), BASIC], { options: { complete: true, echoed: Array(12).fill(`seen ${MARK} again`) } }),
     api80(281, "auth-scheme-field-before-value-and-tab", "API-80 free-text auth scheme: leaves value to field name before it and handles element+label+tab", "apifn.redactText",
-      fieldAndTabSources, [ex(MARKER)], { options: { expected: fieldAndTabExpected } }),
+      fieldAndTabSources, [ex(MARKER), ...tabHidden("")], { options: { expected: fieldAndTabExpected } }),
     api80(281, "auth-scheme-field-before-value-and-tab-json", "API-80 free-text auth scheme: redactJsonValue handles field name before value and element+label+tab", "apifn.redactJsonValue",
-      fieldAndTabSources.map((note) => ({ note })), [ex(MARKER)], {
+      fieldAndTabSources.map((note) => ({ note })), [ex(MARKER), ...tabHidden(".note")], {
         options: { batchJson: true, expected: fieldAndTabExpected.map((note) => JSON.stringify({ note })) },
       }),
     api80(281, "auth-scheme-field-before-value-and-tab-collect", "API-80 free-text auth scheme: both collectors capture value after field name and element+label+tab", "apifn.collectThenScrub",
@@ -505,42 +506,46 @@ function authAndHeaderCases(): RedactionCase[] {
         safe: ["Unrelated note: resource_metadata="],
         options: { complete: true, echoed: Array(2).fill("Unrelated note: resource_metadata=") },
       }),
-    api80(320, "auth-scheme-generated-and-short-encoded", "API-80 free-text auth scheme: captures generated-looking Bearer tokens and encoded short credentials", "apifn.redactText", [
-      ...genOnlyTokens.map((tok) => `Bearer ${tok}\necho ${tok}`),
-      ...twoDotTokens.map((tok) => `sent Bearer ${tok} upstream\nseen ${tok} again`),
-      ...capWords.map((val) => `Login failed for ${PASS}: ${val} Try again.`),
-      `Bearer ${hyphenTok}\necho ${hyphenTok}`,
-    ], [...genTokens.map(ex), ...capWords.map(ex)], {
-      options: {
-        expected: [
-          ...genOnlyTokens.map(() => `Bearer ${MARK}\necho ${MARK}`),
-          ...twoDotTokens.map(() => `sent Bearer ${MARK} upstream\nseen ${MARK} again`),
-          ...capWords.map(() => `Login failed for ${PASS}: ${MARK}`),
-          `Bearer ${MARK}\necho ${MARK}`,
-        ],
-      },
-    }),
-    api80(320, "auth-scheme-generated-and-short-encoded-collect", "API-80 free-text auth scheme: both collectors capture generated Bearer, two-dot, capitalised, hyphenated and short encoded tokens", "apifn.collectThenScrub", [
-      ...genOnlyTokens.flatMap((tok) => bodyBoth(() => `Bearer ${tok}`, `echo ${tok}`)),
-      ...twoDotTokens.flatMap((tok) => bodyBoth(() => `sent Bearer ${tok} upstream\nseen ${tok} again`, `seen ${tok} again`)),
-      ...capWords.flatMap((val) => {
+    api80(320, "auth-scheme-generated-and-short-encoded", "API-80 free-text auth scheme: captures Bearer tokens that look generated only as written", "apifn.redactText",
+      genOnlyTokens.map((tok) => `Bearer ${tok}\necho ${tok}`), genOnlyTokens.map(ex), {
+        options: { expected: genOnlyTokens.map(() => `Bearer ${MARK}\necho ${MARK}`) },
+      }),
+    api80(320, "auth-scheme-generated-and-short-encoded-collect", "API-80 free-text auth scheme: both collectors capture Bearer tokens that look generated only as written", "apifn.collectThenScrub",
+      genOnlyTokens.flatMap((tok) => bodyBoth(() => `Bearer ${tok}`, `echo ${tok}`)), genOnlyTokens.map(ex), {
+        options: { complete: true, echoed: Array(genOnlyTokens.length * 2).fill(`echo ${MARK}`) },
+      }),
+    api80(326, "auth-scheme-two-dot-token", "API-80 free-text auth scheme: captures lowercase Bearer tokens with two inner dots", "apifn.redactText",
+      twoDotTokens.map((tok) => `sent Bearer ${tok} upstream\nseen ${tok} again`), twoDotTokens.map(ex), {
+        options: { expected: twoDotTokens.map(() => `sent Bearer ${MARK} upstream\nseen ${MARK} again`) },
+      }),
+    api80(326, "auth-scheme-two-dot-token-collect", "API-80 free-text auth scheme: both collectors capture lowercase Bearer tokens with two inner dots", "apifn.collectThenScrub",
+      twoDotTokens.flatMap((tok) => bodyBoth(() => `sent Bearer ${tok} upstream\nseen ${tok} again`, `seen ${tok} again`)), twoDotTokens.map(ex), {
+        options: { complete: true, echoed: Array(twoDotTokens.length * 2).fill(`seen ${MARK} again`) },
+      }),
+    api80(332, "auth-scheme-capitalised-prose", "API-80 free-text auth scheme: captures a capitalised value before a full stop in masked prose", "apifn.redactText",
+      capWords.map((val) => `Login failed for ${PASS}: ${val} Try again.`), capWords.map(ex), {
+        options: { expected: capWords.map(() => `Login failed for ${PASS}: ${MARK}`) },
+      }),
+    api80(332, "auth-scheme-capitalised-prose-collect", "API-80 free-text auth scheme: both collectors capture a capitalised value before a full stop in masked prose", "apifn.collectThenScrub",
+      capWords.flatMap((val) => {
         const line = `Login failed for ${PASS}: ${val} Try again.`;
         return [...bodyBoth(() => line, `rejected ${val}`), ...bodyBoth(() => `Bearer ${val} ${line}`, `rejected ${val}`)];
+      }), capWords.map(ex), {
+        options: { complete: true, echoed: Array(capWords.length * 4).fill(`rejected ${MARK}`) },
       }),
-      { request: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodeURIComponent("?/=")}right` },
-      { response: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodeURIComponent("?/=")}right` },
-      ...bodyBoth(() => `Bearer ${hyphenTok}\necho ${hyphenTok}`, hyphenTok),
-    ], [...genTokens.map(ex), ...capWords.map(ex), ex(encodeURIComponent("?/="))], {
-      options: {
-        complete: true,
-        echoed: [
-          ...genOnlyTokens.flatMap(() => Array(2).fill(`echo ${MARK}`)),
-          ...twoDotTokens.flatMap(() => Array(2).fill(`seen ${MARK} again`)),
-          ...capWords.flatMap(() => Array(4).fill(`rejected ${MARK}`)),
-          `left${MARK}right`, `left${MARK}right`,
-          MARK, MARK,
-        ],
-      },
+    api80(339, "auth-scheme-short-encoded-collect", "API-80 free-text auth scheme: both collectors mask an encoded short credential beside word characters", "apifn.collectThenScrub", [
+      { request: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodedShort}right` },
+      { response: { headers: { [AUTH]: "Bearer ?/=" } }, echo: `left${encodedShort}right` },
+    ], [ex(encodedShort)], {
+      options: { complete: true, echoed: [`left${MARK}right`, `left${MARK}right`] },
+    }),
+    api80(344, "auth-scheme-hyphenated-text", "API-80 free-text auth scheme: redactText captures mixed-case hyphenated Bearer credential", "apifn.redactText",
+      [`Bearer ${hyphenTok}\necho ${hyphenTok}`], [ex(hyphenTok)], {
+        options: { expected: [`Bearer ${MARK}\necho ${MARK}`] },
+      }),
+    api80(344, "auth-scheme-hyphenated-collect", "API-80 free-text auth scheme: both collectors capture mixed-case hyphenated Bearer credential", "apifn.collectThenScrub",
+      bodyBoth(() => `Bearer ${hyphenTok}\necho ${hyphenTok}`, hyphenTok), [ex(hyphenTok)], {
+        options: { complete: true, echoed: [MARK, MARK] },
     }),
     api80(344, "auth-scheme-hyphenated-body", "API-80 free-text auth scheme: redactBody captures mixed-case hyphenated Bearer credential", "apifn.redactBody",
       [`Bearer ${hyphenTok}\necho ${hyphenTok}`], [ex(hyphenTok)], {
@@ -570,7 +575,7 @@ function authAndHeaderCases(): RedactionCase[] {
       ...bodyBoth(() => "Unexpected token: X", "X"),
       ...bodyBoth(() => `${PASS}: X`, "X"),
       ...bodyBoth(() => `<${PASS}>X</${PASS}>`, "X"),
-    ], [], {
+    ], ["2.echo", "3.echo", "4.echo", "5.echo"].map((path): HiddenSpec => ({ path, scoped: true })), {
       safe: [{ path: "0.echo" }, { path: "1.echo" }],
       options: { complete: true, echoed: ["X", "X", MARK, MARK, MARK, MARK] },
     }),
