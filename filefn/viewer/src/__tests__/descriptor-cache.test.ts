@@ -190,6 +190,46 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  describe.each(['thumbnail', 'full'] as const)('uncached %s delivery', (intent) => {
+    const input = { ...request, intent };
+    const url = '/files/example.png';
+    const descriptor: RenderDescriptor = { ...render(request), intent, source: { mode: 'original', url } };
+    const otherScope = { principalId: 'principal_other', sessionGeneration: 1 };
+
+    it.each([
+      { transition: 'account switch', guest: false, nextScope: otherScope },
+      { transition: 'sign-in', guest: true, nextScope: otherScope },
+      { transition: 'sign-out', guest: false, nextScope: null },
+    ])('rejects pending results after $transition', async ({ guest, nextScope }) => {
+      const { cache, client, resolver } = setup();
+      if (guest) cache.setScope(null);
+      let deliver!: (result: RenderDescriptor) => void;
+      client.resolveRenderable.mockReturnValue(new Promise<RenderDescriptor>((done) => { deliver = done; }));
+
+      const pending = [resolver.resolve(input), resolveViewerSource({ resolver, ...input })];
+      expect(client.resolveRenderable).toHaveBeenCalledTimes(2);
+      cache.setScope(nextScope);
+      deliver(descriptor);
+
+      await Promise.all(pending.map((result) => expect(result).rejects.toMatchObject({
+        code: 'FILEFN_DESCRIPTOR_CACHE_STALE_RESPONSE',
+      })));
+      expect(cache.resolve).not.toHaveBeenCalled();
+      resolver.dispose();
+    });
+
+    it('delivers client results when the scope stays the same', async () => {
+      const { cache, client, resolver } = setup();
+      client.resolveRenderable.mockResolvedValue(descriptor);
+
+      await expect(resolver.resolve(input)).resolves.toBe(descriptor);
+      await expect(resolveViewerSource({ resolver, ...input })).resolves.toMatchObject({ intent, url });
+      expect(client.resolveRenderable.mock.calls).toEqual([[input], [input]]);
+      expect(cache.resolve).not.toHaveBeenCalled();
+      resolver.dispose();
+    });
+  });
+
   it.each([
     { intent: 'preview', initialScope: null },
     { intent: 'download', initialScope: { principalId: 'principal_test', sessionGeneration: 1 } },

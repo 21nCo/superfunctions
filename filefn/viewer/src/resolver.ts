@@ -221,7 +221,7 @@ export function createViewerResolver(
     assertActive();
     const direct = { fileId, versionId, intent, preferLocal };
     const activeCache = cache;
-    if (!activeCache || (intent !== 'preview' && intent !== 'download')) {
+    if (!activeCache) {
       return { descriptor: client.resolveRenderable(direct), checkDelivery: assertActive };
     }
 
@@ -230,7 +230,8 @@ export function createViewerResolver(
     assertActive();
     const generation = activeCache.generation;
     // The client can fall back to a remote descriptor even when it prefers a local file.
-    const request = hasScope && !preferLocal ? { fileId, versionId, intent } : null;
+    const cacheableIntent = intent === 'preview' || intent === 'download';
+    const request = hasScope && cacheableIntent && !preferLocal ? { fileId, versionId, intent } : null;
     return {
       descriptor: request ? activeCache.resolve(request) : client.resolveRenderable(direct),
       checkDelivery(descriptor) {
