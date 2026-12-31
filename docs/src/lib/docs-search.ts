@@ -106,12 +106,15 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
         // Promote a bare name or explicit identifier, while retaining prose relevance for phrases.
         const preciseTerms = terms.length === 1 ? terms : [...identifiers];
         const singleTerm = terms.length === 1 ? terms[0] : undefined;
+        // Title credit distinguishes pages that share an indexed API or product name.
+        const promoteTitles = singleTerm !== undefined && Array.from(idsByIdentifier.get(singleTerm) ?? [])
+          .some((id) => inScope(id) && documents.get(id)!.tags.includes(singleTerm));
         let scores = intersectMatches(indexed).map(([id, score]) => {
           const { tags, title } = documents.get(id)!;
           const exactNames = preciseTerms.filter((term) => identifiers.has(term)
             ? idsByIdentifier.get(term)?.has(id)
             : tags.includes(term)).length;
-          const titleMatch = singleTerm !== undefined && pipeline.run("title", title).some(({ value }) => value === singleTerm);
+          const titleMatch = promoteTitles && pipeline.run("title", title).some(({ value }) => value === singleTerm);
           const lexical = ranked.get(id);
           // Keep the lexical order within each tier of exact name matches.
           const relevance = lexical ?? score;

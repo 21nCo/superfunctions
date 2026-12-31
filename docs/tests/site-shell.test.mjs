@@ -62,6 +62,7 @@ test("central search keeps lexical matches and a small typo, and rejects partial
     ["file upload", "@superfunctions/files"],
     ["rate limit", "@superfunctions/middleware"],
     ["@superfunctions/db", "@superfunctions/db"],
+    ["oauth", "Requests, sign-in and errors"],
     ["errors createErrorRegistry", "@superfunctions/errors"],
     ["how do I verify a webhook", "@superfunctions/webhooks"],
     ["how do we verify a webhook", "@superfunctions/webhooks"],
