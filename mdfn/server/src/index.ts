@@ -498,7 +498,8 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     if (!options.trustedEditorial && input.sidecar && protectedSidecar(input.sidecar) !== protectedSidecar(current.sidecar)) {
       throw new MdfnServerError("MDFN_EDITORIAL_MUTATION_FORBIDDEN", 403);
     }
-    const mappedSidecar = mapForMarkdownChange(current.sidecar, current.markdown, markdown);
+    // SQL returns null for a document created without a sidecar.
+    const mappedSidecar = mapForMarkdownChange(current.sidecar ?? undefined, current.markdown, markdown);
     const sidecar = options.restoreSnapshot
       ? options.restoreSnapshot.sidecar
       : options.trustedEditorial

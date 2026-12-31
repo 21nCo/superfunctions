@@ -42,8 +42,11 @@ for (const entry of liveSqlCases) {
 
     const create = (title: string) => service.create(author, { title, markdown: "# Before", sidecar: {} });
 
-    it("saves a document at its current version and refuses the same version again", async () => {
-      const { id } = await create("versions");
+    it.each([
+      { label: "with a sidecar", sidecar: {} },
+      { label: "without a sidecar", sidecar: undefined },
+    ])("saves a document $label at its current version and refuses the same version again", async ({ sidecar }) => {
+      const { id } = await service.create(author, { title: "versions", markdown: "# Before", sidecar });
       const edit = { expectedVersion: 1, markdown: "# After", idempotencyKey: "test-edit" };
       const saved = await service.update(author, id, edit);
       expect(saved).toMatchObject({ id, markdown: "# After", version: 2 });
@@ -173,7 +176,9 @@ for (const entry of liveSqlCases) {
         const edit = { expectedVersion: 1, markdown: "# Saved", idempotencyKey: "test-before-delete" };
         await writer.update(author, id, edit);
         await live.db.schema.createTable("mdfn_delete_guard")
-          .addColumn("documentId", "varchar(191)", (column) => column.references("mdfn_documents.id"))
+          .addColumn("documentId", "varchar(191)")
+          .addForeignKeyConstraint("mdfn_delete_guard_document_fk", ["documentId"], "mdfn_documents", ["id"],
+            (constraint) => constraint.onDelete("restrict"))
           .execute();
         await live.db.insertInto("mdfn_delete_guard").values({ documentId: id }).execute();
         await expect(writer.delete(author, id)).rejects.toMatchObject({ code: "P2003" });
