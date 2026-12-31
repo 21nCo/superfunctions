@@ -40,6 +40,7 @@ Keep the memory adapter for tests or temporary process-local state. In a service
 
 - `Adapter` describes the record operations available to callers.
 - `AdapterCapabilities` describes support for operations such as transactions and joins. Check the chosen adapter before relying on an optional feature.
+- `WhereGroup` combines filter clauses. On Cloudflare D1, Drizzle reports `capabilities.operations.whereGroups` for reads, counts, `updateMany`, and `deleteMany`. A grouped statement that exceeds a D1 limit raises `SchemaValidationError` before it is sent.
 - `OrderBy` sorts `findMany` results by a field. Its optional `nulls` setting, `"first"` or `"last"`, places `NULL` values explicitly on adapters that report `capabilities.operations.orderNullPlacement`.
 - `createAdapterFactory` helps adapter authors implement the shared contract.
 - `wrapWithRowLevelNamespace` scopes operations by a namespace field in the same table.
