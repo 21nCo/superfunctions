@@ -288,20 +288,29 @@ const drafts = await adapter.findMany({
 });
 ```
 
-- `%` matches any sequence, also an empty one, and `_` exactly one character.
+- `%` matches any sequence, also an empty one, and `_` exactly one character,
+  counted as JavaScript counts a string's `length`: an emoji such as `😀` takes two.
   There is no escape character: `\`, `*`, `?`, `[` and `!` match literally, and a
   pattern cannot match a literal `%` or `_` alone. Use `icontains` for that.
 - `like` is case-sensitive on every database, and `ilike` ignores case. Results
-  agree between databases for ASCII letters. Other letters fold as the database
-  folds them, and SQLite folds ASCII only.
-- `NULL` and fields that hold no text match none of the four operators, so
+  agree between memory, PostgreSQL and SQLite for ASCII letters. Other letters fold
+  as the database folds them, and SQLite folds ASCII only.
+- MySQL runs `LIKE BINARY` for `like` and plain `LIKE` for `ilike`. `BINARY` compares
+  bytes, so `_` in `like` matches one byte of a character outside ASCII. In `ilike`,
+  `_` matches one whole character, and the column's collation decides about case and
+  accents, so a case-sensitive collation keeps `ilike` case-sensitive.
+- On PostgreSQL, every column that Drizzle returns as a string can be searched, such
+  as `uuid`, `numeric` or a `date` in string mode, in the form a read returns.
+- On SQLite, the whole text counts, also after a NUL character. The database has to
+  use UTF-8, SQLite's default, for `_` to count an emoji as two.
+- `NULL` and values that are not read as a string match none of the four operators, so
   `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
   `connector: 'OR'` to include `NULL`.
 - What `icontains` says above about declared fields, `customType` columns, invalid
   values, `upsert`, `deleteManyReturning` and the namespace column applies here too.
 - Cloudflare D1 limits the pattern it runs to 50 bytes, and Drizzle rejects a longer
   one with `SchemaValidationError`. Each `*`, `?` and `[` takes two more bytes in
-  `like` and `not_like`.
+  `like` and `not_like`. In a pattern with `_`, each emoji takes one more.
 
 Check `adapter.capabilities.operations.likePatterns === true` before using these
 operators. Memory and Drizzle support them on every dialect. Kysely and Prisma

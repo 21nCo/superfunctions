@@ -39,7 +39,7 @@ import { exactTextSql } from '../exact-text-sql.js';
 import { likeSql } from './like-sql.js';
 import { assertD1IcontainsValue, assertD1LikePattern, escapeLikeWildcards, icontainsSql } from '../icontains-sql.js';
 import { createAdapterFactory, wrapDeleteManyReturning } from '../../adapter/factory.js';
-import { MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
+import { isLikeOperator, MATCHES_NOTHING, storedFormError } from '../../adapter/icontains.js';
 import { assertNoWhereGroups, isUnfilteredWhere, isWhereGroup, mapWhereClauses } from '../../adapter/where-groups.js';
 import { NotFoundError, OperationNotSupportedError, SchemaValidationError } from '../../adapter/errors.js';
 import { assertJsonArrayMembershipValue, JSON_ARRAY_CONTAINS_ANY, postgresTextArrayLiteral } from '../../adapter/json-array-membership.js';
@@ -111,6 +111,8 @@ const D1_MAX_STATEMENT_BYTES = 100_000;
 const D1_MAX_EXPRESSION_DEPTH = 100;
 /** The deepest SQL of a single clause: `icontains` and `eq_exact` nest a qualified column in a call, a comparison and AND. */
 const CLAUSE_DEPTH = 5;
+/** A LIKE pattern operator also rewrites the stored text in nested calls. */
+const LIKE_CLAUSE_DEPTH = 18;
 
 function refuseOnD1(problem: string): never {
   throw new SchemaValidationError(problem, [problem]);
@@ -249,7 +251,9 @@ function buildWhere(
     limited ? joinEvenly(join, members) : { condition: join(...members.map(({ condition }) => condition))!, depth: 0 };
   // The factory has already checked group shapes and limits.
   const compile = (node: WhereNode): Compiled => {
-    if (!isWhereGroup(node)) return { condition: compileClause(node), depth: CLAUSE_DEPTH };
+    if (!isWhereGroup(node)) {
+      return { condition: compileClause(node), depth: isLikeOperator(node.operator) ? LIKE_CLAUSE_DEPTH : CLAUSE_DEPTH };
+    }
     const members = node.clauses.map(compile);
     const joined = members.length > 0
       ? joinAll(node.group === 'or' ? or : and, members)

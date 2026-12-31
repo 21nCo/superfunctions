@@ -7,7 +7,8 @@ export const ICONTAINS = 'icontains';
 const LIKE_OPERATORS = ['like', 'ilike', 'not_like', 'not_ilike'] as const;
 export type LikeOperator = (typeof LIKE_OPERATORS)[number];
 
-function isLikeOperator(operator: string): operator is LikeOperator {
+/** Operators that match a whole text against a pattern of `%` and `_`. */
+export function isLikeOperator(operator: string): operator is LikeOperator {
   return (LIKE_OPERATORS as readonly string[]).includes(operator);
 }
 
