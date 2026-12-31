@@ -42,7 +42,6 @@ interface Installed {
   version?: string;
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
-  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   optionalDependencies?: Record<string, string>;
 }
 
@@ -182,7 +181,6 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
   sourcePaths: () => Promise<string[]>) {
   const findings: SupplyFinding[] = [];
   const versionCandidates: VersionLagCandidate[] = [];
-  const missingPackages = new Set<string>();
   const versions = new Map<string, {
     fn: string; declared: VersionFiles; installed: VersionFiles;
   }>();
@@ -205,17 +203,6 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
       lookups.set(key, result);
     }
     return result;
-  }
-
-  async function resolveDependency(cwd: string, name: string, source: ProjectDependency['source'],
-    required: boolean, checkRange: boolean) {
-    const installed = await lookup(cwd, name);
-    if (!required) return installed;
-    const rawVersion = installed?.manifest.version;
-    const version = versionCore(rawVersion) && exactVersion(rawVersion);
-    const match = checkRange && 'range' in source ? matchesRange(version || '0.0.0', source.range, true) : undefined;
-    if (!installed || (match !== undefined && (!version || !match))) missingPackages.add(name);
-    return installed;
   }
 
   function recordVersion(name: string, fn: string, file: string, kind: 'declared' | 'installed', version?: string) {
@@ -266,15 +253,13 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const file = manifestAt(cwd);
     const functions = new Set<string>();
     installedByScope.set(cwd, functions);
-    const optionalNames = new Set(dependencies.filter(({ section }) => section === 'optionalDependencies').map(({ name }) => name));
 
     for (const dependency of dependencies) {
       // Resolve identity one declaration at a time, using the project package's
       // metadata and fallback mapping even when the lint policy declines a fn.
       const source = resolvedSource(dependency);
-      const { name, section, optionalPeer } = dependency;
-      const optional = Boolean(optionalPeer) || (section !== 'devDependencies' && section !== 'peerDependencies' && optionalNames.has(name));
-      const installed = await resolveDependency(cwd, name, source, !optional, section !== 'peerDependencies');
+      const { name, section } = dependency;
+      const installed = await lookup(cwd, name);
       const target = source.kind === 'alias' ? source.packageName : name;
       if (installed) visit(installed, target, cwd);
       const { adoption: identities } = await inferAdoption({ cwd, dependencies: [{ ...dependency, source }] });
@@ -324,16 +309,13 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     const edges = { ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.optionalDependencies };
     for (const [name, spec] of Object.entries(edges)) {
       if (typeof spec !== 'string') continue;
-      const source = classifySpec(spec);
-      const optionalDependency = Object.hasOwn(manifest.optionalDependencies ?? {}, name);
-      const requiredPeer = Object.hasOwn(manifest.peerDependencies ?? {}, name) &&
-        manifest.peerDependenciesMeta?.[name]?.optional !== true;
-      const checkRange = !optionalDependency && Object.hasOwn(manifest.dependencies ?? {}, name);
-      const installed = await resolveDependency(root, name, source, checkRange || requiredPeer, checkRange);
+      const installed = await lookup(root, name);
       if (!installed) continue;
+      const source = classifySpec(spec);
       const target = source.kind === 'alias' ? source.packageName : name;
       visit(installed, target, cwd);
       const version = exactVersion(installed.manifest.version);
+      if (!version) continue;
       const key = JSON.stringify([root, name]);
       let identity = transitiveIdentities.get(key);
       if (!identity) {
@@ -418,8 +400,7 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
         findings.push({ rule: SUPPLY_RULES.dependencyAdoption, file, match: fn, fn, severity: 'info',
           message: `Confirm ${fn} in lint.adopt or lint.decline. Adoption currently comes only from a dependency field or package name.` });
       }
-      const explicit = sources.includes('lint.adopt');
-      const missingExplicit = explicit && await missingExplicitInstall(cwd, fn, paths, scopePaths);
+      const missingExplicit = sources.includes('lint.adopt') && await missingExplicitInstall(cwd, fn, paths, scopePaths);
       if (missingExplicit || missingLibraries.get(cwd)?.has(fn)) {
         findings.push({ rule: SUPPLY_RULES.declaredNotInstalled, file: configPath ?? file, match: fn, fn,
           severity: pnp ? 'info' : 'error',
@@ -442,5 +423,5 @@ export async function checkSupply(project: LintProject, includeAdoptionNotes: bo
     findings.push({ rule: mixedRule, ...match, fn, severityResolved: true, match: `${name}: ${list}`,
       message: `Align ${name} versions across the project (${list}).` });
   }
-  return { findings, versionCandidates, missingPackages };
+  return { findings, versionCandidates };
 }

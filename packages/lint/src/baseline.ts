@@ -24,7 +24,7 @@ interface Count {
   count: number;
   issue?: string;
   at?: string;
-  /** Registry package identity for version-lag entries. */
+  /** Registry package identity for lag diagnostics. */
   dependency?: string;
 }
 
@@ -142,13 +142,13 @@ async function writeBaseline(file: string, entries: Iterable<BaselineEntry>, at:
 
 function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scanLint>>) {
   const counts = new Map<string, BaselineEntry & { fn?: string }>();
-  const inconclusive = new Map<string, Set<string>>();
+  const inconclusive = new Map<string, Map<string, boolean>>();
   for (const finding of findings) {
     const { file, rule, fn, severity } = finding;
     const evidence = lagEvidence.get(finding);
     if (rule === UNKNOWN_VERSION_LAG_RULE && evidence) {
-      const dependencies = inconclusive.get(file) ?? new Set<string>();
-      dependencies.add(evidence.dependency);
+      const dependencies = inconclusive.get(file) ?? new Map<string, boolean>();
+      dependencies.set(evidence.dependency, Boolean(evidence.registryUnavailable));
       inconclusive.set(file, dependencies);
       if (evidence.registryUnavailable) {
         if (severity !== 'off') finding.severity = 'warn';
@@ -160,9 +160,7 @@ function countFindings({ findings, lagEvidence }: Awaited<ReturnType<typeof scan
     const id = key(identity);
     const entry = counts.get(id);
     if (entry) entry.count++;
-    else counts.set(id, { ...identity, count: 1, fn,
-      ...(rule === VERSION_LAG_RULE && evidence && { dependency: evidence.dependency }),
-    });
+    else counts.set(id, { ...identity, count: 1, fn, ...(evidence && { dependency: evidence.dependency }) });
   }
   return { counts, inconclusive };
 }
@@ -191,13 +189,13 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const scan = await scanLint(options, registry, changed?.files);
   const { counts, inconclusive } = countFindings(scan);
   const missing = new Map<string, Promise<boolean>>();
-  const keepPackageEntry = (rule: string) => scan.missingPackages.size > 0 && PACKAGE_RULES.has(rule);
-  async function canDecrease({ file, rule, dependency }: BaselineEntry) {
-    if (keepPackageEntry(rule)) return false;
+  async function wasChecked({ file, rule, dependency }: BaselineEntry) {
     const absolute = resolve(cwd, file);
     if (rule === VERSION_LAG_RULE || rule === UNKNOWN_VERSION_LAG_RULE) {
-      const unavailable = inconclusive.get(file);
-      if (rule === VERSION_LAG_RULE && (dependency ? unavailable?.has(dependency) : unavailable)) return false;
+      if (registry?.offline) return false;
+      for (const [name, unavailable] of inconclusive.get(file) ?? []) {
+        if ((!dependency || name === dependency) && (rule === VERSION_LAG_RULE || unavailable)) return false;
+      }
       const settings = policy.versionLagForFile(absolute, dependency ?? '');
       return !settings.ignored && (settings.configured || registry !== undefined);
     }
@@ -212,11 +210,17 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   const increases: BaselineIncrease[] = [];
   const blocking = new Set<BaselineIncrease>();
   const updated = new Map(previous);
+  const lowerCounts: string[] = [];
   let shrinkBy = 0;
   for (const [id, entry] of previous) {
     if (changed && !changed.files.has(entry.file)) continue;
     const count = counts.get(id)?.count ?? 0;
-    if (count >= entry.count || !await canDecrease(entry)) continue;
+    if (count >= entry.count || !await wasChecked(entry)) continue;
+    if (PACKAGE_RULES.has(entry.rule) || scan.installDependentRules.has(entry.rule)) {
+      if (flags.updateBaseline && policy.forFile(resolve(cwd, entry.file))(entry.rule) !== 'off') lowerCounts.push(
+        `  ${JSON.stringify(entry.file)}  ${entry.rule}  ${entry.fingerprint}  saved ${entry.count}, found ${count}`);
+      continue;
+    }
     shrinkBy += entry.count - count;
     if (count > 0) updated.set(id, { ...entry, count });
     else updated.delete(id);
@@ -242,7 +246,7 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
     if (raised.has(id) || mode === 'all' ||
         (fn && policy.isAdopted(resolve(cwd, file), fn, { ignoreAdoptionPaths }))) blocking.add(increase);
     if (!flags.updateBaseline) continue;
-    if (!approvedIssue || (keepPackageEntry(rule) && previous.has(id))) {
+    if (!approvedIssue) {
       refused.push(increase);
       continue;
     }
@@ -257,9 +261,9 @@ export async function runLintRatchet(options: LintOptions, flags: RatchetOptions
   }
   const didUpdate = Boolean(flags.updateBaseline && (shrinkBy > 0 || increases.length > refused.length));
   if (didUpdate) await writeBaseline(file, updated.values(), at);
-  const missingPackages = [...scan.missingPackages].sort();
-  const updateNotice = flags.updateBaseline && missingPackages.length
-    ? `${missingPackages.length} required packages missing or incompatible (${missingPackages.slice(0, 5).join(', ')}${missingPackages.length > 5 ? ', …' : ''}). Saved package entries were kept.`
+  const updateNotice = lowerCounts.length
+    ? ['This run found fewer occurrences than saved for the entries below. You can remove an entry after checking it.',
+      ...lowerCounts].join('\n')
     : undefined;
   const uncovered = [...blocking];
   const exitCode = refused.length || (uncovered.length && !(flags.updateBaseline && approvedIssue)) ? 1 : 0;

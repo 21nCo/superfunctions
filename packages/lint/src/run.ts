@@ -114,6 +114,9 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
+  // Custom checks can use installed adoption, and implicit adapter packs can gain path suppression.
+  const installDependentRules = new Set(rules.filter(({ pack, rule }) =>
+    rule.check || (!pack.fn && (pack.id === 'db' || pack.id === 'filefn'))).map(({ rule }) => rule.id));
   const projectRules = new Set<string>([STALE_EXCEPTION_RULE, ...Object.values(SUPPLY_RULES)]);
   if (!notes) projectRules.delete(SUPPLY_RULES.dependencyAdoption);
   const supply = await checkSupply(project, notes, policy, root, installPaths);
@@ -203,5 +206,5 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     .sort((a, b) => order(a.file, b.file) || a.line - b.line || a.column - b.column ||
     order(a.rule, b.rule) || order(a.match, b.match));
   if (packs.length === 0 || packFunctions.size > 0 || notes || versionLag.checked) markClassified(result);
-  return { findings: result, scannedSources, sourceRules, projectRules, lagEvidence, missingPackages: supply.missingPackages };
+  return { findings: result, scannedSources, sourceRules, installDependentRules, projectRules, lagEvidence };
 }

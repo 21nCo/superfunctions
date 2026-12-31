@@ -197,17 +197,19 @@ describe('baseline counts', () => {
     expect(await readFile(baselinePath, 'utf8')).toBe(saved);
     await write('package.json', '{"workspaces":["apps/*"],"dependencies":{"authfn":"^0.4.0"}}');
     await write('node_modules/authfn/package.json', '{"name":"authfn","version":"0.4.0"}');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ findings: [{ fn: 'uifn' }], didUpdate: true, shrinkBy: 1 });
+    expect(await lint({ updateBaseline: true })).toMatchObject({
+      findings: [{ fn: 'uifn' }], didUpdate: false, shrinkBy: 0, updateNotice: expect.stringContaining(installRule),
+    });
     const full = await withTests({});
     expect(full).toMatchObject({ findings: [{ fn: 'uifn' }], increases: [] });
-    const fingerprint = full.findings[0].fingerprint;
     const debt = JSON.parse(await readFile(baselinePath, 'utf8')).counts[config][installRule];
-    expect(debt).toEqual({ [fingerprint]: JSON.parse(saved).counts[config][installRule][fingerprint] });
+    expect(debt).toEqual(JSON.parse(saved).counts[config][installRule]);
     await rm(join(cwd, testFile));
-    expect(await withTests({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: true, shrinkBy: 1 });
+    expect(await withTests({ updateBaseline: true })).toMatchObject({ findings: [], didUpdate: false, shrinkBy: 0 });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 
-  it('keeps mixed-version debt from an incomplete install and removes it after aligned versions are installed', async () => {
+  it('keeps mixed-version debt during an incomplete install and after aligning versions', async () => {
     const manifest = 'package.json';
     const mixed = 'superfunctions/mixed-versions';
     const wrapper = 'node_modules/test-wrapper';
@@ -229,8 +231,8 @@ describe('baseline counts', () => {
 
     await write(`${wrapper}/package.json`, wrapperManifest);
     await write(nested, '{"name":"@mcpfn/core","version":"0.0.7"}');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: true, shrinkBy: 1, increases: [] });
-    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({});
+    expect(await lint({ updateBaseline: true })).toMatchObject({ didUpdate: false, shrinkBy: 0, increases: [] });
+    expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({ [manifest]: previous[manifest] });
   });
 
   it('sorts file, rule and fingerprint keys and preserves bytes when counts are unchanged', async () => {
@@ -301,7 +303,7 @@ describe('version lag in the ratchet', () => {
     await write(source, 'modern();');
     expect(await lint({ ratchet: 'all' }, [pack], cwd, unavailable)).toMatchObject(advisory);
     expect(await lint({ updateBaseline: true }, [pack], cwd, unavailable))
-      .toMatchObject({ ...advisory, shrinkBy: 1, didUpdate: true });
+      .toMatchObject({ ...advisory, shrinkBy: 1, didUpdate: true, updateNotice: undefined });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before.counts['package.json'],
     });
@@ -364,7 +366,7 @@ describe('version lag in the ratchet', () => {
     const before = JSON.parse(await readFile(baselinePath, 'utf8')).counts;
     await write('superfunctions.config.json', JSON.stringify({ lint: { adopt: ['authfn', 'uifn'] } }));
     await write(source, 'modern();');
-    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 1, didUpdate: true });
+    expect(await lint({ updateBaseline: true })).toMatchObject({ shrinkBy: 1, didUpdate: true, updateNotice: undefined });
     expect(JSON.parse(await readFile(baselinePath, 'utf8')).counts).toEqual({
       'package.json': before['package.json'],
     });
@@ -390,11 +392,14 @@ describe('version lag in the ratchet', () => {
     expect(await readFile(baselinePath, 'utf8')).toBe(saved);
 
     await write(manifest, JSON.stringify({ dependencies: uifn }));
-    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({ didUpdate: true, shrinkBy: 2, increases: [] });
+    expect(await lint({ updateBaseline: true }, [pack], cwd, latest)).toMatchObject({
+      didUpdate: false, shrinkBy: 0, increases: [], updateNotice: expect.stringContaining(lagRule),
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 });
 
-describe('baseline updates and installation completeness', () => {
+describe('saved package entries', () => {
   const manifest = 'package.json';
   const wrapper = 'node_modules/test-wrapper';
   const workspace = 'apps/web';
@@ -519,12 +524,14 @@ describe('baseline updates and installation completeness', () => {
     ['a project workspace optional peer', workspace, {
       peerDependencies: { 'test-optional': '*' }, peerDependenciesMeta: { 'test-optional': { optional: true } },
     }],
-  ] as const)('writes a mixed-version decrease with %s absent', async (_label, directory, extra) => {
+  ] as const)('keeps and lists a mixed-version decrease with %s absent', async (_label, directory, extra) => {
     await mixedFixture(directory, '>=0.1.0 <0.3.0', extra);
-    await saveMixed();
+    const saved = await saveMixed();
     await installCore(directory, '0.2.0');
-    expect(await lint(update)).toMatchObject({ didUpdate: true, shrinkBy: 1 });
-    expect(await savedCounts()).toEqual({});
+    expect(await lint(update)).toMatchObject({
+      didUpdate: false, shrinkBy: 0, updateNotice: expect.stringContaining('saved 1, found 0'),
+    });
+    expect(await savedCounts()).toEqual(saved);
   });
 
   it('keeps installed-identity adoption, local-source and project-unknown debt while source debt shrinks', async () => {
@@ -551,13 +558,66 @@ describe('baseline updates and installation completeness', () => {
     const result = await lint(update, [pack], cwd, registry);
     expect(await savedCounts()).toEqual({ [manifest]: saved[manifest] });
     expect(result).toMatchObject({ didUpdate: true, shrinkBy: 1,
-      updateNotice: expect.stringMatching(/2 required packages.*@example\/local.*@example\/tagged.*package entries were kept/),
+      updateNotice: expect.stringContaining(unknown),
     });
+    expect(result.updateNotice?.split('\n').slice(1).map(line => line.split('  ')[2])).toEqual([
+      adoption, adoption, local, unknown,
+    ]);
+  });
+});
+
+describe('install-dependent source counts', () => {
+  it('keeps and lists debt suppressed by an implicitly recognized adapter pack', async () => {
+    const adapterPack = { ...pack, id: 'db', fn: undefined };
+    await write('superfunctions.config.json', '{"lint":{"adapterDirs":["src"]}}');
+    await write(source, 'legacy();');
+    await lint(allow, [adapterPack]);
+    const saved = await readFile(baselinePath, 'utf8');
+    await write('node_modules/db/package.json', '{"name":"db","version":"1.0.0","superfunctions":{"fn":"db"}}');
+    expect(await lint({ updateBaseline: true }, [adapterPack])).toMatchObject({
+      findings: [{ rule, severity: 'off' }], didUpdate: false, updateNotice: expect.stringContaining(rule),
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
+
+  it('keeps and lists debt from a custom check that reads installed adoption', async () => {
+    const custom: Pack = { id: 'custom', engine: '^0.1', rules: [{
+      id: 'custom/identity', message: 'Uses an installed function.',
+      check(file, { project, report }) {
+        if (project.scopes.some(scope => Object.hasOwn(scope.adoption, 'custom'))) report({ match: file.source, index: 0 });
+      },
+    }] };
+    await write('package.json', '{"dependencies":{"test-custom":"1.0.0"}}');
+    await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0","superfunctions":{"fn":"custom"}}');
+    await write(source, 'legacy();');
+    await lint(allow, [custom]);
+    const saved = await readFile(baselinePath, 'utf8');
+    await rm(join(cwd, 'node_modules/test-custom'), { recursive: true });
+    expect(await lint({ updateBaseline: true }, [custom])).toMatchObject({
+      findings: [], didUpdate: false, updateNotice: expect.stringContaining('custom/identity'),
+    });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
   });
 });
 
 describe('changed files and exception evidence', () => {
   beforeEach(() => { git('init', '-q', '-b', 'main'); });
+
+  it('omits cleanup notices for unchanged files and rules that did not run', async () => {
+    const manifest = 'package.json';
+    await write(manifest, '{"dependencies":{"test-custom":"1.0.0"}}');
+    await write('node_modules/test-custom/package.json', '{"name":"test-custom","version":"1.0.0","superfunctions":{"fn":"custom"}}');
+    await lint(allow);
+    const base = commit('Save an adoption allowance');
+    const saved = await readFile(baselinePath, 'utf8');
+    await rm(join(cwd, 'node_modules/test-custom'), { recursive: true });
+    const update = { updateBaseline: true };
+    expect(await lint({ ...update, changedSince: base })).toMatchObject({ updateNotice: undefined });
+    expect(await lint(update, [{ ...pack, id: 'generic', fn: undefined }])).toMatchObject({ updateNotice: undefined });
+    await write(manifest, '{}');
+    expect(await lint({ ...update, changedSince: base })).toMatchObject({ updateNotice: expect.stringContaining(manifest) });
+    expect(await readFile(baselinePath, 'utf8')).toBe(saved);
+  });
 
   it.each(['.', 'app'])('checks the merge-base baseline before a raised count in %s', async directory => {
     const root = join(cwd, directory);
