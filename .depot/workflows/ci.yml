@@ -873,7 +873,21 @@ jobs:
           npm run build --workspace @mcpfn/client
 
       - name: Require supported CommonJS entry points
-        run: node -e 'for (const name of ["@superfunctions/oauth-core", "@mcpfn/core", "@mcpfn/client"]) { const loaded = require(name); if (!Object.keys(loaded).length) throw new Error(name + " has no CommonJS exports"); }'
+        run: |
+          node <<'NODE'
+          const { createRequire } = require("node:module");
+          const { resolve } = require("node:path");
+          const packages = {
+            "@superfunctions/oauth-core": "packages/oauth-core",
+            "@mcpfn/core": "mcpfn/core",
+            "@mcpfn/client": "mcpfn/client",
+          };
+          for (const [name, directory] of Object.entries(packages)) {
+            const requireFromPackage = createRequire(resolve(directory, "package.json"));
+            const loaded = requireFromPackage(name);
+            if (!Object.keys(loaded).length) throw new Error(name + " has no CommonJS exports");
+          }
+          NODE
 
   release-ci-passed:
     name: Release CI passed
