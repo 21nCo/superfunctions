@@ -1,8 +1,36 @@
 import { getDefaultDocsSearchEngineAdapter, type DocsSearchEngineAdapter } from "@docsfn/core/search-adapter";
+import { callSignature, endOfCall } from "./search-call.ts";
 
 const questionWords = new Set([
   "about", "can", "could", "did", "do", "does", "how", "i", "me", "my", "our", "should", "tell", "us", "use", "we", "what", "when", "where", "which", "who", "why", "would", "you", "your",
 ]);
+
+function splitQuery(query: string, idsByIdentifier: Map<string, Set<string>>) {
+  const identifiers = new Set<string>();
+  const signatures = new Set<string>();
+  let prose = "";
+  let cursor = 0;
+  for (const { 0: name, index } of query.matchAll(/\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\b/gi)) {
+    if (index < cursor) continue;
+    const end = index + name.length;
+    const identifier = name.toLowerCase();
+    const known = idsByIdentifier.has(identifier);
+    const allowsCallSpace = known && /[_.]|^[a-z][a-z0-9]*[A-Z]/.test(name);
+    const callStart = allowsCallSpace ? query.length - query.slice(end).trimStart().length : end;
+    const callEnd = endOfCall(query, callStart);
+    const keepWhole = known && (callEnd !== undefined || /[_.]|[a-z][A-Z]/.test(name));
+    if (!keepWhole && callEnd === undefined) continue;
+    if (keepWhole) {
+      identifiers.add(identifier);
+      const signature = callEnd === undefined ? undefined : callSignature(identifier, query.slice(callStart, callEnd));
+      if (signature) signatures.add(signature);
+    }
+    const before = query.slice(cursor, index).replace(/\b(?:(?:await|new|return)\s+)+$/, "");
+    prose += `${before} ${keepWhole ? "" : name} `;
+    cursor = callEnd ?? end;
+  }
+  return { prose: prose + query.slice(cursor), identifiers, signatures };
+}
 
 function intersectMatches(exact: Map<string, number>[], candidates = exact) {
   return Array.from(candidates[0].keys()).flatMap((id) => {
@@ -31,26 +59,21 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
 
     const search = (query: string, fuzzy?: number) =>
       engine.searchDetailed(query, { limit: documents.size, fuzzy });
-    const idsByIdentifier = new Map<string, string[]>();
+    const idsByIdentifier = new Map<string, Set<string>>();
     for (const { id, tags } of documents.values()) {
       for (const identifier of tags) {
-        const ids = idsByIdentifier.get(identifier) ?? [];
-        ids.push(id);
-        idsByIdentifier.set(identifier, ids);
+        const bareName = identifier.includes("(") ? identifier : identifier.slice(identifier.lastIndexOf(".") + 1);
+        for (const name of new Set([identifier, bareName])) {
+          const ids = idsByIdentifier.get(name) ?? new Set<string>();
+          ids.add(id);
+          idsByIdentifier.set(name, ids);
+        }
       }
     }
 
     return {
       async query({ query, scope }) {
-        const identifiers = new Set<string>();
-        // Keep known syntax such as app.createServer() and snake_case names whole.
-        const prose = query.replace(/\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\b(?:\(\))?/gi, (word) => {
-          if (!/[_.()]|[a-z][A-Z]/.test(word)) return word;
-          const identifier = word.replace(/\(\)$/, "").toLowerCase();
-          if (!idsByIdentifier.has(identifier)) return word;
-          identifiers.add(identifier);
-          return " ";
-        });
+        const { prose, identifiers, signatures } = splitQuery(query, idsByIdentifier);
         const topic = prose.replace(/^\s*how (?:does|do) (.+?) work[?\s]*$/i, "$1");
         const tokens = pipeline.run("body", topic).map(({ value }) => value);
         const significant = tokens.filter((term) => !questionWords.has(term));
@@ -63,38 +86,66 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
           return document && (scope === "all" || document.scope === scope);
         };
         const indexed = terms.map((term) => new Map(
-          (identifiers.has(term) ? [] : search(term))
+          (identifiers.has(term) && /[_.]/.test(term) ? [] : search(term))
             .filter(({ docId }) => inScope(docId))
             .map(({ docId, score }) => [String(docId), score]),
         ));
-        const ranked = identifiers.size ? [] : search(words.join(" "))
-          .filter(({ docId }) => indexed.every((hits) => hits.has(String(docId))));
-        let scores = ranked.map(({ docId, score }) => [String(docId), score] as const);
-
-        if (!scores.length) {
-          // DocsFn strips code spans before indexing. Use exact identifiers to fill those gaps.
-          for (const [index, hits] of indexed.entries()) {
-            for (const id of idsByIdentifier.get(terms[index]) ?? []) {
-              if (!hits.has(id) && inScope(id)) hits.set(id, 1);
-            }
-          }
-          scores = intersectMatches(indexed);
-          if (!scores.length) {
-            // A term can have exact matches elsewhere but still need a correction
-            // on the page that matches the rest of the query.
-            const candidates = indexed.map((hits, index) => {
-              const term = terms[index];
-              if (term.length < 4 || identifiers.has(term)) return hits;
-              const expanded = new Map(hits);
-              for (const { docId, score } of search(term, 1)) {
-                const id = String(docId);
-                if (!expanded.has(id) && inScope(id)) expanded.set(id, score);
-              }
-              return expanded;
-            });
-            scores = intersectMatches(indexed, candidates);
+        const ranked = new Map((identifiers.size ? [] : search(words.join(" ")))
+          .filter(({ docId }) => indexed.every((hits) => hits.has(String(docId))))
+          .map(({ docId, score }) => [String(docId), score]));
+        // A page can match some words in prose and others in code.
+        for (const [index, hits] of indexed.entries()) {
+          for (const id of idsByIdentifier.get(terms[index]) ?? []) {
+            if (!hits.has(id) && inScope(id)) hits.set(id, 1);
           }
         }
+        const identifierTerms = [...identifiers];
+        const matchesIdentifiers = (id: string) =>
+          identifierTerms.every((term) => idsByIdentifier.get(term)?.has(id));
+        let matches = intersectMatches(indexed);
+        if (!matches.length || (identifiers.size && !matches.some(([id]) => matchesIdentifiers(id)))) {
+          // An exact prose hit can still miss the page that documents the name.
+          const candidates = indexed.map((hits, index) => {
+            const term = terms[index];
+            if (term.length < 4 || identifiers.has(term)) return hits;
+            const expanded = new Map(hits);
+            for (const { docId, score } of search(term, 1)) {
+              const id = String(docId);
+              if (!expanded.has(id) && inScope(id)) expanded.set(id, score);
+            }
+            return expanded;
+          });
+          const corrected = intersectMatches(indexed, candidates);
+          if (matches.length) {
+            const exactIds = new Set(matches.map(([id]) => id));
+            matches.push(...corrected.filter(([id]) => !exactIds.has(id) && matchesIdentifiers(id)));
+          } else {
+            matches = corrected;
+          }
+        }
+
+        // Promote a bare name or explicit identifier, while retaining prose relevance for phrases.
+        const singleTerm = terms.length === 1 ? terms[0] : undefined;
+        // A bare search for these ordinary words should not be led by Error or console.log examples.
+        const ordinaryBuiltinName = !identifiers.size && (singleTerm === "error" || singleTerm === "log");
+        const preciseTerms = singleTerm !== undefined && !ordinaryBuiltinName ? terms : identifierTerms;
+        const preciseCalls = [...signatures];
+        const promoteTitles = singleTerm !== undefined && !ordinaryBuiltinName && Array.from(idsByIdentifier.get(singleTerm) ?? [])
+          .some((id) => inScope(id) && documents.get(id)!.tags.includes(singleTerm));
+        const scores = matches.map(([id, score]) => {
+          const { tags, title } = documents.get(id)!;
+          const exactNames = preciseTerms.filter((term) => identifiers.has(term)
+            ? idsByIdentifier.get(term)?.has(id)
+            : tags.includes(term)).length;
+          const exactCalls = preciseCalls.filter((signature) => idsByIdentifier.get(signature)?.has(id)).length;
+          const titleMatch = promoteTitles && pipeline.run("title", title).some(({ value }) => value === singleTerm);
+          const exactTitle = singleTerm !== undefined && title.toLowerCase() === singleTerm;
+          const lexical = ranked.get(id);
+          // An exact title leads partial matches. Use lexical relevance within each tier.
+          const relevance = lexical ?? score;
+          return [id, exactNames + exactCalls + Number(titleMatch) + 2 * Number(exactTitle)
+            + (Number(lexical !== undefined) + relevance / (1 + relevance)) / 2] as const;
+        });
 
         return scores.flatMap(([docId, score]) => {
           const document = documents.get(docId);

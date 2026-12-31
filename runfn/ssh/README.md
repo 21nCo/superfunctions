@@ -2,6 +2,10 @@
 
 `@runfn/ssh` places a RunFn machine in a private workspace under a dedicated Linux login. It uses OpenSSH and a lingering systemd user manager. The folder mode runs trusted programs under that login. It has no sandbox boundary between programs under the same account.
 
+RunFn SSH 0.0.1 can stop a healthy app if another user's program listens on the same port at a different IPv4 address. This can happen on E2B machines that mirror loopback ports to another address. When Devroll retried the failed launch, the app stopped and started again about every two seconds.
+
+Update to `@runfn/ssh@0.0.2`, then create a fresh allocation to use the fix. Existing allocations keep the supervisor from their original version. Save any files you need before stopping an old allocation. The SSH adapter still uses `@runfn/core@0.0.1`.
+
 ## Connect
 
 Use Node.js 20.19 or later and OpenSSH 8.5 or later on your computer. Install the SDK and the SSH adapter with `npm install @runfn/core @runfn/ssh`.

@@ -1,7 +1,9 @@
 import type { ConditionalKVStoreAdapter } from '@superfunctions/db';
+import { assertAuthRequestBodyLimit } from '../http/body-limit.js';
 import {
   AuthFnConfigError,
   AuthFnConflictError,
+  AuthFnError,
   AuthFnPlacementDirectoryUnavailableError,
   AuthFnValidationError
 } from './errors.js';
@@ -36,6 +38,8 @@ export interface AuthFnCredentialPlacementWrite {
   credentialHash: string;
   identityKey: string;
   expiresAt: Date | string;
+  /** Writes a retired entry atomically, even after expiry. Only `locate` can read it. */
+  locateOnly?: boolean;
 }
 
 export interface AuthFnCredentialPlacementWriteResult {
@@ -53,9 +57,15 @@ export interface AuthFnCredentialPlacementIndex {
   /** Returns the routable entry, or null when it is absent, expired, retired or unreadable. */
   resolve(credentialHash: string): Promise<AuthFnCredentialPlacementEntry | null>;
   /**
+   * Returns the entry of a hash, also when it is expired or retired. Only for
+   * requests that end a credential's life; required by
+   * `createAuthFnOAuthRequestIdentityResolver`.
+   */
+  locate?(credentialHash: string): Promise<AuthFnCredentialPlacementEntry | null>;
+  /**
    * Indexes a credential once. Repeating an identical write is idempotent, even
    * after the entry has expired (it stays unroutable); a first write with an
-   * elapsed expiry is refused. Any other write for an indexed hash, including
+   * elapsed expiry is refused on ordinary writes. Any other write for an indexed hash, including
    * one after retirement, throws `AuthFnConflictError` and leaves the stored
    * identity unchanged.
    */
@@ -76,6 +86,12 @@ export function hashAuthFnCredential(credential: string): string {
   return hashSecret(credential);
 }
 
+/** Derives an OAuth code's placement key from its stored hash. */
+export function hashAuthFnOAuthCodePlacement(codeHash: string): string {
+  // The separator is outside the bearer credential alphabet.
+  return hashAuthFnCredential(`oauth-code:${codeHash}`);
+}
+
 /** Fixture and single-process index with the same semantics as the store-backed index. */
 export function createInMemoryAuthFnCredentialPlacementIndex(
   options: AuthFnCredentialPlacementIndexOptions & { entries?: AuthFnCredentialPlacementWrite[] } = {}
@@ -83,7 +99,7 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
   const now = options.now ?? (() => new Date());
   const entries = new Map<string, AuthFnCredentialPlacementEntry>();
   for (const input of options.entries ?? []) {
-    const entry = requireUnexpired(normalizeWrite(input), now);
+    const entry = requireUnexpired(normalizeWrite(input, now), now);
     if (entries.has(entry.credentialHash)) throw conflict();
     entries.set(entry.credentialHash, entry);
   }
@@ -92,8 +108,12 @@ export function createInMemoryAuthFnCredentialPlacementIndex(
       const entry = entries.get(credentialHash);
       return entry && isRoutable(entry, credentialHash, now) ? { ...entry } : null;
     },
+    async locate(credentialHash) {
+      const entry = entries.get(credentialHash);
+      return entry ? { ...entry } : null;
+    },
     async put(input) {
-      const entry = normalizeWrite(input);
+      const entry = normalizeWrite(input, now);
       const existing = entries.get(entry.credentialHash);
       if (existing) return { status: compareWrite(existing, entry), entry: { ...existing } };
       entries.set(entry.credentialHash, requireUnexpired(entry, now));
@@ -142,11 +162,22 @@ export function createStoreBackedAuthFnCredentialPlacementIndex(
       const entry = parseEntry(await store.get(credentialKey(credentialHash)));
       return entry && isRoutable(entry, credentialHash, now) ? entry : null;
     },
+    async locate(credentialHash) {
+      if (!CREDENTIAL_HASH_PATTERN.test(credentialHash)) return null;
+      const raw = await store.get(credentialKey(credentialHash));
+      if (raw === null) return null;
+      const entry = parseEntry(raw);
+      // A damaged record is no proof that the credential is unknown, so a revocation must not report success.
+      if (entry?.credentialHash !== credentialHash) {
+        throw new AuthFnPlacementDirectoryUnavailableError('Credential placement record is unreadable');
+      }
+      return entry;
+    },
     async put(input) {
-      const entry = normalizeWrite(input);
+      const entry = normalizeWrite(input, now);
       const key = credentialKey(entry.credentialHash);
       let raw: string | null | undefined;
-      if (isExpired(entry, now)) {
+      if (!entry.retiredAt && isExpired(entry, now)) {
         // An elapsed expiry may only confirm an accepted write; it never inserts.
         raw = await store.get(key);
         if (raw === null) requireUnexpired(entry, now);
@@ -198,17 +229,101 @@ export function createAuthFnBearerIdentityResolver(
   const { index } = options;
   return async (request) => {
     const credential = readBearerCredential(request.headers.get('authorization'));
-    if (!credential) return null;
-    const credentialHash = hashAuthFnCredential(credential);
-    let entry: AuthFnCredentialPlacementEntry | null;
-    try {
-      entry = await index.resolve(credentialHash);
-    } catch {
-      throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
-    }
-    if (!entry || entry.credentialHash !== credentialHash || !isValidIdentityKey(entry.identityKey)) return null;
-    return { identityKey: entry.identityKey, allowInitialPlacement: false };
+    return credential ? lookUpIdentity(hashAuthFnCredential(credential), (hash) => index.resolve(hash)) : null;
   };
+}
+
+async function lookUpIdentity(
+  credentialHash: string,
+  read: (credentialHash: string) => Promise<AuthFnCredentialPlacementEntry | null>
+): Promise<AuthFnGatewayIdentity | null> {
+  let entry: AuthFnCredentialPlacementEntry | null;
+  try {
+    entry = await read(credentialHash);
+  } catch {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement index is unavailable');
+  }
+  if (entry === null) return null;
+  if (entry?.credentialHash !== credentialHash || !isValidIdentityKey(entry.identityKey)) {
+    throw new AuthFnPlacementDirectoryUnavailableError('Credential placement record is unreadable');
+  }
+  return { identityKey: entry.identityKey, allowInitialPlacement: false };
+}
+
+export interface AuthFnOAuthRequestIdentityResolverOptions {
+  /** Must implement `locate`, as both indexes of this package do. */
+  index: AuthFnCredentialPlacementIndex;
+  /** The gateway's `basePath`. Defaults to `/auth`. */
+  basePath?: string;
+}
+
+/**
+ * Resolves a gateway routing identity from the code or token in the form body
+ * of `POST /oauth/token` and `POST /oauth/revoke`, also a used or expired one,
+ * so its home region can end the grant. It returns null for any other request
+ * and for an unknown credential, and throws for a body without a readable one.
+ * As with a bearer token, only the regional cell verifies the credential.
+ */
+export function createAuthFnOAuthRequestIdentityResolver(
+  options: AuthFnOAuthRequestIdentityResolverOptions
+): (request: Request, classification?: AuthFnRouteClassification) => Promise<AuthFnGatewayIdentity | null> {
+  const { index, basePath } = options;
+  if (typeof index.locate !== 'function') {
+    // Falling back to `resolve` would silently stop a replayed credential from ending its grant.
+    throw new AuthFnConfigError('AuthFn OAuth request routing requires a credential placement index with locate');
+  }
+  return async (request) => {
+    const endpoint = matchOAuthCredentialEndpoint(request, basePath);
+    if (!endpoint) return null;
+    const { credential, parameter } = await readOAuthCredential(request, endpoint);
+    const hash = hashAuthFnCredential(credential);
+    return lookUpIdentity(parameter === 'code' ? hashAuthFnOAuthCodePlacement(hash) : hash, (key) => index.locate!(key));
+  };
+}
+
+const OAUTH_CREDENTIAL_ENDPOINTS = ['/oauth/token', '/oauth/revoke'] as const;
+export type OAuthCredentialEndpoint = typeof OAUTH_CREDENTIAL_ENDPOINTS[number];
+
+/** The OAuth provider endpoint whose form body carries the routed credential, or null. */
+export function matchOAuthCredentialEndpoint(request: Request, basePath = '/auth'): OAuthCredentialEndpoint | null {
+  if (request.method !== 'POST') return null;
+  const path = new URL(request.url).pathname.replace(/\/$/, '');
+  const base = basePath.replace(/\/$/, '');
+  return OAUTH_CREDENTIAL_ENDPOINTS.find((endpoint) => path === `${base}${endpoint}`) ?? null;
+}
+
+/** Reads the credential of a token or revocation request. An error never names a submitted value. */
+export async function readOAuthCredential(
+  request: Request,
+  endpoint: OAuthCredentialEndpoint
+): Promise<{ parameter: 'code' | 'refresh_token' | 'token'; credential: string }> {
+  const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  if (contentType !== 'application/x-www-form-urlencoded') {
+    throw new AuthFnValidationError('Request body must be application/x-www-form-urlencoded');
+  }
+  let body: string;
+  try {
+    await assertAuthRequestBodyLimit(request);
+    body = await request.text();
+  } catch (error) {
+    throw error instanceof AuthFnError ? error : new AuthFnValidationError('Request body could not be read');
+  }
+  const params = new Map<string, string>();
+  for (const [name, value] of new URLSearchParams(body)) {
+    if (params.has(name)) throw new AuthFnValidationError('A request parameter must not be repeated');
+    params.set(name, value);
+  }
+  const parameter = endpoint === '/oauth/revoke' ? 'token' : grantParameter(params.get('grant_type'));
+  const credential = params.get(parameter);
+  if (!credential) throw new AuthFnValidationError(`Parameter ${parameter} is required`);
+  return { parameter, credential };
+}
+
+function grantParameter(grantType: string | undefined): 'code' | 'refresh_token' {
+  if (grantType === 'authorization_code') return 'code';
+  if (grantType === 'refresh_token') return 'refresh_token';
+  if (!grantType) throw new AuthFnValidationError('Parameter grant_type is required');
+  throw new AuthFnValidationError('This grant type is not supported', { reason: 'unsupported_grant_type' });
 }
 
 function readBearerCredential(header: string | null): string | null {
@@ -219,14 +334,15 @@ function readBearerCredential(header: string | null): string | null {
 }
 
 /** Validates a write's shape; first-time writes also go through `requireUnexpired`. */
-function normalizeWrite(input: AuthFnCredentialPlacementWrite): AuthFnCredentialPlacementEntry {
+function normalizeWrite(input: AuthFnCredentialPlacementWrite, now: () => Date): AuthFnCredentialPlacementEntry {
   const { credentialHash, identityKey } = normalizeRetire(input);
   const expiresAt = input.expiresAt instanceof Date ? input.expiresAt : new Date(input.expiresAt);
   const expiresAtMs = expiresAt.getTime();
   if (!Number.isFinite(expiresAtMs)) {
     throw new AuthFnValidationError('Credential placement expiry is invalid');
   }
-  return { credentialHash, identityKey, expiresAt: expiresAt.toISOString() };
+  const entry = { credentialHash, identityKey, expiresAt: expiresAt.toISOString() };
+  return input.locateOnly ? { ...entry, retiredAt: now().toISOString() } : entry;
 }
 
 function isExpired(entry: AuthFnCredentialPlacementEntry, now: () => Date): boolean {
@@ -237,7 +353,7 @@ function requireUnexpired(
   entry: AuthFnCredentialPlacementEntry,
   now: () => Date
 ): AuthFnCredentialPlacementEntry {
-  if (isExpired(entry, now)) {
+  if (!entry.retiredAt && isExpired(entry, now)) {
     throw new AuthFnValidationError('Credential placement expiry must be in the future', { reason: 'expired' });
   }
   return entry;
@@ -266,7 +382,7 @@ function compareWrite(
   entry: AuthFnCredentialPlacementEntry
 ): 'unchanged' {
   if (
-    existing.retiredAt !== undefined
+    (existing.retiredAt === undefined) !== (entry.retiredAt === undefined)
     || existing.identityKey !== entry.identityKey
     || existing.expiresAt !== entry.expiresAt
   ) {

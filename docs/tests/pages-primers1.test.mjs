@@ -20,7 +20,7 @@ const PRIMERS = [
   { slug: "billfn", title: "BillFn", commonPattern: false },
   { slug: "plugfn", title: "PlugFn", commonPattern: false },
   { slug: "sendfn", title: "SendFn", commonPattern: false },
-  { slug: "secfn", title: "SecFn", commonPattern: false },
+  { slug: "secfn", title: "SecFn", commonPattern: "source" },
   { slug: "mailfn", title: "MailFn", commonPattern: false },
   { slug: "mdfn", title: "MdFn", commonPattern: false },
 ];
@@ -84,7 +84,11 @@ test("all ten data and application function primers render, link from the index,
     assert.match(parsed.content, /```js\n[\s\S]+?\n```/, `${file} must include a runnable JS example`);
 
     const setupSection = parsed.content.split("## Server setup")[1]?.split("## What it works with")[0] ?? "";
-    if (commonPattern) {
+    if (commonPattern === "source") {
+      assert.match(setupSection, /npm example.*`createSecFnServer\(/, `${file} must show the published setup`);
+      assert.match(setupSection, /current source.*\[common pattern\].*`secfn\(\)`/, `${file} must show the source declaration`);
+      assert.match(setupSection, /up to 0\.0\.6 do not export `secfn\(\)`/, `${file} must qualify the declaration by version`);
+    } else if (commonPattern) {
       assert.match(setupSection, /follows the \[common pattern\]/i, `${file} should state it follows the common pattern`);
     } else {
       assert.match(setupSection, /does not (?:yet )?follow/i, `${file} should state it does not follow the common pattern`);
