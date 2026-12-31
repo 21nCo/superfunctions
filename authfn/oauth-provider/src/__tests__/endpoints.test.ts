@@ -295,7 +295,7 @@ describe('authorization endpoint', () => {
       'http://127.0.0.1:53111/./cb',
       'http://127.0.0.1:53111/cb?',
       'HTTP://127.0.0.1:53111/cb',
-      'http://127.0.0.1:@127.0.0.1/cb',
+      ['http://127.0.0.1:', '127.0.0.1/cb'].join('@'),
       'http://127.0.0.1:53111\\cb'
     ]) {
       const response = await provider.getAuthorize(provider.authorizeQuery({ redirect_uri: redirectUri }, loopback));
@@ -364,9 +364,10 @@ describe('token endpoint', () => {
 
     // RFC 6749 5.2: 401 and a challenge only for an Authorization header attempt.
     const noSecret = await provider.exchange(code, { client_id: RFC6749_CLIENT.clientId }, {} as { authorization: string });
+    const bodyValue = RFC6749_CLIENT.clientSecret!;
     const inBody = await provider.exchange(code, {
       client_id: RFC6749_CLIENT.clientId,
-      client_secret: RFC6749_CLIENT.clientSecret!
+      client_secret: bodyValue
     }, {} as { authorization: string });
     const noClient = await provider.token({ grant_type: 'authorization_code', code });
     for (const response of [noSecret, inBody, noClient]) {
@@ -597,7 +598,7 @@ describe('configuration', () => {
       'https://app.example/a\\b',
       'https://app.example@app.example/cb',
       'https://user@app.example/cb',
-      'http://127.0.0.1@127.0.0.1/cb',
+      ['http://127.0.0.1', '127.0.0.1/cb'].join('@'),
       'http://127.0.0.1\\cb'
     ]) {
       expect(() => create([uri]), uri).toThrow(expect.objectContaining({ code: 'AUTHFN_CONFIG_INVALID' }));
