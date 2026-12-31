@@ -109,15 +109,23 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     }
     return payment;
   };
-  /** A recurring charge can be the first one to take money after a trial or a free period. */
-  const isFirstPositiveDodoCharge = async (subscriptionId: string, paymentId: string, paid: boolean) => {
+  /**
+   * Whether a recurring charge is the first one to take money after a trial or a free period or, for a charge of zero,
+   * whether no charge took money before it. One may have since: the notice of a free charge can arrive late.
+   */
+  const isBeforeOtherDodoCharges = async (subscriptionId: string, charge: Record<string, unknown>, paid: boolean) => {
     const payments = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments'], {
       subscription_id: subscriptionId, status: 'succeeded', total_amount_gte: '1', page_size: '2'
     }), { method: 'GET', headers: createHeaders(config.apiKey) });
-    if (!Array.isArray(payments.items) || payments.items.length !== (paid ? 1 : 0)) return false;
-    if (!paid) return true;
+    // Two charges fill the page, so an earlier one could be missing from it.
+    if (!Array.isArray(payments.items) || payments.items.length > 1) return false;
+    if (payments.items.length === 0) return !paid;
     const payment = asPlainRecord(payments.items[0]);
-    return Boolean(payment && payment.payment_id === paymentId && isDodoPaymentPaid(payment));
+    if (!payment || !isDodoPaymentPaid(payment)) return false;
+    // A missing or unreadable date makes the comparison false.
+    return paid
+      ? payment.payment_id === charge.payment_id
+      : Date.parse(readString(payment, ['created_at']) ?? '') > Date.parse(readString(charge, ['created_at']) ?? '');
   };
   const readWebhookPaymentEvidence = async (
     payment: Record<string, unknown>,
@@ -147,7 +155,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       return state;
     }
     const paid = isDodoPaymentPaid(payment);
-    if (!fromStart && !await isFirstPositiveDodoCharge(providerSubscriptionId, providerChargeId, paid)) {
+    if (!fromStart && !await isBeforeOtherDodoCharges(providerSubscriptionId, verified, paid)) {
       return state;
     }
     return {
@@ -580,6 +588,21 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       }
       // A Dodo subscription does not name its payment; the payment that started it is BillFn's refundable charge.
       const state = mapDodoSubscriptionState(response);
+      if (input.checkoutSession.providerSubscriptionId && !recordedChargeId && providerCheckoutId && state.paymentConfirmed === false) {
+        // An event linked the subscription before its first payment was known. The checkout session names that payment
+        // now; only its proof adds anything, and only in the first period, before a renewal can be the current charge.
+        try {
+          const paymentId = await readSessionPaymentId();
+          const payment = await get('payments', paymentId);
+          assertDodoPaymentOwnership(input, paymentId, providerCheckoutId, payment);
+          if (readDodoStartingPaymentProof(payment, response, state.paymentConfirmed, providerCheckoutId) === true) {
+            return { ...state, providerChargeId: paymentId, paymentConfirmed: true };
+          }
+        } catch {
+          // The subscription is verified without its payment; a later verification or the payment event brings the proof.
+        }
+        return state;
+      }
       if (!chargeVerified || !chargeId) {
         return state;
       }
@@ -590,7 +613,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         ...state,
         providerChargeId: chargeId,
         paymentConfirmed,
-        ...(paymentConfirmed === true && failedPayment && providerCheckoutId &&
+        ...(paymentConfirmed !== undefined && failedPayment && providerCheckoutId &&
             readDodoStartingPaymentProof(failedPayment, response, false, providerCheckoutId) === 'nothing_charged'
           ? { replacedUnpaidChargeId: readString(failedPayment, ['payment_id']) }
           : {})

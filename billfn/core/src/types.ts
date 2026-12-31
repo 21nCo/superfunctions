@@ -602,7 +602,7 @@ export interface BillFnVerifiedBillingState {
   paymentConfirmed?: boolean | 'nothing_charged';
   /** The provider checkout named by subscription payment evidence, when the adapter cannot match it to the local checkout. */
   paymentProviderCheckoutId?: string;
-  /** An attempted charge the provider verified took nothing and was replaced by this payment in the same checkout. */
+  /** An attempted charge the provider verified took nothing and was replaced in the same checkout by the named charge, paid or not yet. */
   replacedUnpaidChargeId?: string;
   /** A verified one-time checkout for this purchase completed, including a checkout with no amount due. */
   accessTermConfirmed?: boolean;

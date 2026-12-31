@@ -5822,6 +5822,8 @@ async function readPurchaseMark(deps: ServiceDeps, subscription: BillFnSubscript
   if (attestation.payload?.priceKind === undefined) {
     const binding = await readSubscriptionFact(deps, subscription, PURCHASE_TIME_ATTESTATION, [mark.purchasedAt, 'legacy_charge']);
     if (binding?.payload?.providerChargeId === null) return undefined;
+    // Without a binding a BILL-109 writer may have moved the row to another charge, which it records as a replaced one.
+    if (!binding && await replacedReferenceSince(deps, subscription, mark.purchasedAt)) return undefined;
     const providerChargeId = readString(binding?.payload ?? {}, 'providerChargeId') ?? undefined;
     return { purchasedAt: mark.purchasedAt, priceKind, providerChargeId, legacy: true };
   }
@@ -5965,9 +5967,7 @@ function subscriptionPurchaseMark(
     return sameCharge ? mark : undefined;
   }
   // The marked charge may have been paid unseen, so another charge can be a renewal.
-  if (mark?.chargeOpen && !sameCharge && (
-    paymentConfirmed !== true || !replacedUnpaidChargeId || replacedUnpaidChargeId !== mark.providerChargeId
-  )) return undefined;
+  if (mark?.chargeOpen && !sameCharge && (!replacedUnpaidChargeId || replacedUnpaidChargeId !== mark.providerChargeId)) return undefined;
   if (paymentConfirmed === true) {
     if (providerSubscriptionId && providerChargeId) {
       return { purchasedAt: toIsoString(now), priceKind: 'subscription', providerChargeId };
@@ -9230,9 +9230,8 @@ async function recordReplacedProviderReferences(
   );
 }
 
-/** The references a subscription replaced: the ones its writes recorded and the ones it saved pending, without any it holds. */
-async function replacedReferencesOf(deps: ServiceDeps, subscription: BillFnSubscription) {
-  const recorded = await deps.db.findMany<BillFnReplacedProviderReference>({
+function recordedReplacementsOf(deps: ServiceDeps, subscription: BillFnSubscription) {
+  return deps.db.findMany<BillFnReplacedProviderReference>({
     model: TABLES.replacedProviderReferences,
     where: [
       { field: 'provider', operator: 'eq', value: subscription.provider },
@@ -9240,9 +9239,21 @@ async function replacedReferencesOf(deps: ServiceDeps, subscription: BillFnSubsc
     ],
     namespace: deps.namespace
   });
+}
+
+/** The references a subscription replaced: the ones its writes recorded and the ones it saved pending, without any it holds. */
+async function replacedReferencesOf(deps: ServiceDeps, subscription: BillFnSubscription) {
+  const recorded = await recordedReplacementsOf(deps, subscription);
   const held = new Set(providerReferencesOf(subscription));
   return [...new Set([...recorded.map((row) => row.providerReference), ...pendingReplacedReferencesOf(subscription)])]
     .filter((reference) => !held.has(reference));
+}
+
+/** Whether the subscription dropped a provider reference at or after `since`; one saved pending has no time and counts. */
+async function replacedReferenceSince(deps: ServiceDeps, subscription: BillFnSubscription, since: string) {
+  if (pendingReplacedReferencesOf(subscription).length > 0) return true;
+  const recorded = await recordedReplacementsOf(deps, subscription);
+  return recorded.some(({ replacedAt }) => !(Date.parse(replacedAt) < Date.parse(since)));
 }
 
 /** The references a subscription's write saved pending, without any it holds again. */

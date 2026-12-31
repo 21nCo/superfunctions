@@ -18,7 +18,7 @@ const subscriptionPath = `/subscriptions/${subscription.subscription_id}`;
 
 function adapter(
   payment: Record<string, unknown> = startingPayment,
-  history: Array<Pick<typeof startingPayment, 'payment_id' | 'status' | 'total_amount'>> = [],
+  history: Array<Pick<typeof startingPayment, 'payment_id' | 'status' | 'total_amount' | 'created_at'>> = [],
   read?: (path: string) => Response | undefined
 ) {
   return createDodoProvider({
@@ -116,8 +116,41 @@ describe('subscription payment evidence', () => {
     expect(verified.providerChargeId).toBeUndefined();
   });
 
-  it('reports the declined charge a successful retry replaced in the same checkout', async () => {
-    const retry = { ...startingPayment, payment_id: 'test-replacement-payment' };
+  it('finds the first payment of a checkout that knows its subscription and no charge', async () => {
+    const input = checkoutInput();
+    input.checkoutSession.providerChargeId = undefined;
+    const checkoutPath = `/checkouts/${startingPayment.checkout_session_id}`;
+    const verify = (payment: Record<string, unknown>, overrides: Record<string, () => Response> = {}) =>
+      adapter({ ...startingPayment, ...payment }, [], (path) => overrides[path]?.() ?? (path === checkoutPath
+        ? Response.json({ id: startingPayment.checkout_session_id, payment_id: startingPayment.payment_id })
+        : undefined)).verifyCheckout!(input);
+
+    expect(await verify({})).toMatchObject({
+      subscriptionStatus: 'active', providerChargeId: startingPayment.payment_id, paymentConfirmed: true
+    });
+    const unavailable = () => new Response(null, { status: 503 });
+    const renewed = { ...subscription, previous_billing_date: subscription.next_billing_date, next_billing_date: '2027-01-17T09:01:00Z' };
+    for (const [state, paymentConfirmed] of [
+      [await verify({ status: 'processing' }), false],
+      [await verify({ customer: { ...subscription.customer, customer_id: 'test-other-customer' } }), false],
+      [await verify({ checkout_session_id: 'test-wrong-checkout' }), false],
+      [await verify({}, { [checkoutPath]: unavailable }), false],
+      [await verify({}, { [paymentPath]: unavailable }), false],
+      // The row can hold the charge of a renewal by now, which the first payment must not replace.
+      [await verify({}, { [subscriptionPath]: () => Response.json(renewed) }), undefined]
+    ] as const) {
+      expect(state.subscriptionStatus).toBe('active');
+      expect(state.paymentConfirmed).toBe(paymentConfirmed);
+      expect(state.providerChargeId).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['succeeded', true],
+    ['processing', false],
+    ['failed', 'nothing_charged']
+  ] as const)('reports the declined charge a retry that is %s replaced in the same checkout', async (status, paymentConfirmed) => {
+    const retry = { ...startingPayment, payment_id: 'test-replacement-payment', status };
     const declined = { ...startingPayment, status: 'failed' };
     const provider = adapter(declined, [], (path) => {
       if (path === `/checkouts/${startingPayment.checkout_session_id}`) {
@@ -126,7 +159,7 @@ describe('subscription payment evidence', () => {
       return path === `/payments/${retry.payment_id}` ? Response.json(retry) : undefined;
     });
     expect(await provider.verifyCheckout!(checkoutInput())).toMatchObject({
-      providerChargeId: retry.payment_id, paymentConfirmed: true, replacedUnpaidChargeId: declined.payment_id
+      providerChargeId: retry.payment_id, paymentConfirmed, replacedUnpaidChargeId: declined.payment_id
     });
   });
 
@@ -192,6 +225,18 @@ describe('subscription payment evidence', () => {
   it('keeps a zero recurring payment unpaid when the history has no positive charge', async () => {
     const payment = { ...incomingPayment, total_amount: 0, charge_type: 'renewal', checkout_session_id: null };
     expect((await paymentWebhook(adapter(), payment))?.paymentConfirmed).toBe('nothing_charged');
+  });
+
+  it.each([
+    ['after', '2026-12-17T09:01:00Z', 'nothing_charged'],
+    ['before', '2026-11-17T09:01:00Z', undefined],
+    ['at an unknown time from', '', undefined]
+  ])('reads a late notice of a zero recurring payment with a positive charge %s it', async (_name, created_at, paymentConfirmed) => {
+    const payment = { ...incomingPayment, total_amount: 0, charge_type: 'renewal', checkout_session_id: null, created_at: '2026-12-01T09:01:00Z' };
+    const positive = { ...startingPayment, payment_id: 'test-first-positive-payment', created_at };
+    expect((await paymentWebhook(adapter(startingPayment, [positive]), payment))?.paymentConfirmed).toBe(paymentConfirmed);
+    const next = { ...payment, ...positive, charge_type: 'renewal', checkout_session_id: null };
+    expect((await paymentWebhook(adapter(startingPayment, [positive]), next))?.paymentConfirmed).toBe(true);
   });
 
   it.each([undefined, null, '7', -1, Number.POSITIVE_INFINITY])('requires a valid trial length to identify the first period (%s)', async (trial_period_days) => {
