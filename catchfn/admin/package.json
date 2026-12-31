@@ -37,7 +37,7 @@
     "@catchfn/server": "0.0.3"
   },
   "devDependencies": {
-    "@superfunctions/db": "0.5.0",
+    "@superfunctions/db": "0.6.2",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   }

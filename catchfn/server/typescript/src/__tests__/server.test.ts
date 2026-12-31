@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { createCatchFnServer, type BugReportEvent } from '../index.js';
+import { catchfn, createCatchFnServer, type BugReportEvent, type CatchFnServerConfig } from '../index.js';
 
 const report: BugReportEvent = {
   id: 'bug_1',
@@ -11,7 +11,40 @@ const report: BugReportEvent = {
   breadcrumbs: [{ type: 'navigation', timestamp: 0, message: '/checkout' }],
 };
 
-describe('createCatchFnServer', () => {
+it('declares every report field the service stores', async () => {
+  const app = catchfn();
+  const database = memoryAdapter({ debug: false });
+  const completeReport: Required<BugReportEvent> = {
+    ...report,
+    tags: ['checkout'],
+    breadcrumbs: [],
+    description: 'Checkout returned an error',
+    consoleLogs: [],
+    networkRequests: [],
+    deviceInfo: { platform: 'test' },
+    user: { id: 'test-user' },
+    environment: 'test',
+    release: 'test-release',
+    attachments: [],
+    integration: { issueId: 'test-issue' },
+    metadata: { source: 'test' },
+  };
+  await app.createServer({ database }).service.createBug(completeReport);
+  const [stored] = await database.findMany({ model: 'catchfn_bugs', where: [] });
+  const { version, schemas } = app.getSchema();
+
+  expect(version).toBe(1);
+  expect(schemas).toHaveLength(1);
+  expect(schemas[0].modelName).toBe('catchfn_bugs');
+  expect(Object.keys(schemas[0].fields).sort()).toEqual(Object.keys(stored).sort());
+  expect(catchfn({ tableName: 'bugs' }).getSchema().schemas[0].modelName).toBe('bugs');
+});
+
+describe.each([
+  ['createCatchFnServer', createCatchFnServer],
+  ['catchfn().createServer', ({ db, tableName }: CatchFnServerConfig) =>
+    catchfn({ tableName }).createServer({ database: db })],
+] as const)('%s', (_name, startServer) => {
   let router: ReturnType<typeof createCatchFnServer>['router'];
 
   const get = (path: string) => router.handle(new Request(`http://localhost${path}`));
@@ -25,7 +58,7 @@ describe('createCatchFnServer', () => {
     );
 
   beforeEach(() => {
-    router = createCatchFnServer({ db: memoryAdapter({ debug: false }) }).router;
+    router = startServer({ db: memoryAdapter({ debug: false }) }).router;
   });
 
   it('creates a report and reads it back', async () => {
@@ -61,7 +94,7 @@ describe('createCatchFnServer', () => {
 
   it('stores reports in the configured table', async () => {
     const db = memoryAdapter({ debug: false });
-    await createCatchFnServer({ db, tableName: 'bugs' }).service.createBug(report);
+    await startServer({ db, tableName: 'bugs' }).service.createBug(report);
     expect(await db.findMany({ model: 'bugs', where: [] })).toHaveLength(1);
   });
 });

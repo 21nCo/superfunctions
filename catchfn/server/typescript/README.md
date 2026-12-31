@@ -19,7 +19,7 @@ npm install @catchfn/server @superfunctions/http @superfunctions/db
 ### Basic Setup
 
 ```typescript
-import { createCatchFnServer } from '@catchfn/server';
+import { catchfn } from '@catchfn/server';
 import { toExpress } from '@superfunctions/http-express'; // or other adapter
 import express from 'express';
 
@@ -27,10 +27,8 @@ import express from 'express';
 const db = ...;
 
 // 2. Initialize CatchFn Server
-const { router } = createCatchFnServer({
-  db,
-  tableName: 'bugs' // optional
-});
+const catchFn = catchfn({ tableName: 'bugs' }); // defaults to catchfn_bugs
+const { router } = catchFn.createServer({ database: db });
 
 // 3. Mount in your app
 const app = express();

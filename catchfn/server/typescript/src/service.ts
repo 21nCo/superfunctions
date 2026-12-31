@@ -1,6 +1,8 @@
 import type { Adapter } from '@superfunctions/db';
 import type { BugReportEvent } from './types.js';
 
+export const DEFAULT_REPORT_TABLE = 'catchfn_bugs';
+
 export interface CatchFnServiceConfig {
   db: Adapter;
   tableName?: string;
@@ -12,7 +14,7 @@ export class CatchFnService {
 
   constructor(config: CatchFnServiceConfig) {
     this.db = config.db;
-    this.tableName = config.tableName || 'catchfn_bugs';
+    this.tableName = config.tableName || DEFAULT_REPORT_TABLE;
   }
 
   async createBug(report: BugReportEvent): Promise<BugReportEvent> {
