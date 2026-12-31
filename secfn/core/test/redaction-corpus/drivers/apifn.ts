@@ -82,6 +82,8 @@ interface ApiFnOptions {
   registerBatches?: Array<Array<Array<string | number>>>;
   /** A response body the registry collects before the run. */
   collected?: string;
+  /** A body collected into a fresh registry before a direct replay. */
+  collectBefore?: { method: "collectRequest" | "collectResponse"; body: string; contentType: string };
   /** Report whether each output holds this text as often as its input (`details.sameCount`). */
   sameCount?: string;
   /** Frozen report boundary's UTF-8 byte cap on a redacted response body. */
@@ -1700,8 +1702,12 @@ function execute(testCase: RedactionCase, input: unknown, options: ApiFnOptions)
   const captureOnly = testCase.origin.file === "apifn/core/__tests__/redact-capture.test.ts";
   const useInternal = captureOnly || options.internalEmitter === true;
   const emit = emitter(testCase.entry, options);
-  const shared = known.length || options.collected !== undefined ? registryOf(names, known) : undefined;
+  const shared = known.length || options.collected !== undefined || options.collectBefore ? registryOf(names, known) : undefined;
   if (options.collected !== undefined) shared!.collectResponse({ headers: { "content-type": "application/json" }, body: options.collected });
+  if (options.collectBefore) {
+    const { method, body, contentType } = options.collectBefore;
+    shared![method]({ headers: { "content-type": contentType }, body });
+  }
   const rowRegistry = (index: number): CredentialRegistry | undefined => (
     options.registerBatches
       ? registryFromBatches(names, options.registerBatches[index])

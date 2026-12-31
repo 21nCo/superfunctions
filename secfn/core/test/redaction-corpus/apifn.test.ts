@@ -983,6 +983,27 @@ describe("ApiFn corpus cases", () => {
     }
   });
 
+  it.each([["request", "collectRequest"], ["response", "collectResponse"]] as const)("replays the API-80 metrics probe through public redactJsonValue after %s collection", async (side, method) => {
+    const registry = redactors.createCredentialRegistry();
+    const collector = vi.spyOn(registry, method);
+    const createRegistry = vi.spyOn(redactors, "createCredentialRegistry").mockReturnValue(registry);
+    const redactJson = vi.spyOn(redactors, "redactJsonValue");
+    try {
+      const testCase = replayCase(`api80/0362-auth-scheme-ordinary-metrics-after-${side}-collection`);
+      const input = buildInput(testCase);
+      expect((await apifnDriver.run(testCase, input)).details).toEqual({ expected: true });
+      expect(collector).toHaveBeenCalledTimes(1);
+      expect(collector).toHaveBeenCalledWith({ headers: { "content-type": "text/plain" }, body: "max_tokens: 100\nstatus: ok" });
+      expect(redactJson).toHaveBeenCalledTimes(1);
+      expect(redactJson).toHaveBeenCalledWith(input, { registry, redactHeaders: undefined });
+      expect(collector.mock.invocationCallOrder[0]).toBeLessThan(redactJson.mock.invocationCallOrder[0]!);
+    } finally {
+      redactJson.mockRestore();
+      createRegistry.mockRestore();
+      collector.mockRestore();
+    }
+  });
+
   it("detects regressions in walkCapture, bodyCapture, headerMapCheck, formClass, jsonFields expect, collector join scrub, public redactJsonValue, and Node 18 Headers.prototype.forEach iterator behavior", async () => {
     // Block 3564: native Headers still reads real entries even when Headers.prototype.forEach delegates to `this[Symbol.iterator]`.
     const c3564 = replayCase("families/3564-headers-replaced-iterator");

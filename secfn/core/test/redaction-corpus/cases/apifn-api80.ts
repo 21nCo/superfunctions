@@ -398,6 +398,15 @@ function authAndHeaderCases(): RedactionCase[] {
     ["bearer prefix/Bearer", MARKER], ["Bearer prefix/Bearer", MARKER], ["Bearer prefix/bearer", MARKER],
     ["basic prefix/Bearer", MARKER], ["BEARER prefix.Basic", BASIC], ["Basic prefix/basic", BASIC],
   ];
+  const tokenEndHidden = tokenEndRows.flatMap(([labels, token], index): HiddenSpec[] => {
+    const path = String(index);
+    const candidate = labels.slice(labels.indexOf(" ") + 1);
+    return [
+      { path, text: candidate, scoped: true, exact: true },
+      { path, text: token, scoped: true },
+      { path, text: token, scoped: true, occurrence: 1 },
+    ];
+  });
   const tabRows: Array<[string, string]> = [
     [`basic\t${PASS}=`, `basic\t${PASS}=${MARK}`],
     [`BASIC\t${PASS}==`, `BASIC\t${PASS}=${MARK}`],
@@ -415,6 +424,9 @@ function authAndHeaderCases(): RedactionCase[] {
   const shortPwds = ["x", "xy", "xyz"];
   const shortEncoded = shortPwds.map((pw) => Buffer.from(`test-user:${pw}`).toString("base64"));
   const diagWords = ["null", "expired", "undefined", "invalid"];
+  const metricsBody = "max_tokens: 100\nstatus: ok";
+  const metricsProbe = { size: 100, note: "Batch size: 100" };
+  const nestedMapping = "credentials:\n  service:\n    user: example";
   const fieldAndTabSources = [
     `basic my/token=${MARKER}`,
     `BEARER my/token=${MARKER}`,
@@ -448,11 +460,11 @@ function authAndHeaderCases(): RedactionCase[] {
       ...bodyBoth(() => "basic instructions and bearer of ordinary news", "echo ordinary"),
     ], [BASIC, ex(MARKER)], { safe: ["ordinary"], options: { complete: true, echoed: [`echo ${MARK}`, `echo ${MARK}`, `echo ${MARK}`, `echo ${MARK}`, "echo ordinary", "echo ordinary"] } }),
     api80(270, "auth-scheme-label-at-token-end", "API-80 free-text auth scheme: reads label at end of masked token", "apifn.redactText",
-      tokenEndRows.map(([labels, token]) => `sent ${labels} ${token} upstream\nseen ${token} again`), [ex(MARKER), BASIC], {
+      tokenEndRows.map(([labels, token]) => `sent ${labels} ${token} upstream\nseen ${token} again`), tokenEndHidden, {
         options: { expected: tokenEndRows.map(([labels]) => `sent ${labels.split(" ")[0]} ${MARK} ${MARK} upstream\nseen ${MARK} again`) },
       }),
     api80(270, "auth-scheme-label-at-token-end-body", "API-80 free-text auth scheme: redactBody reads label at end of masked token", "apifn.redactBody",
-      tokenEndRows.map(([labels, token]) => `sent ${labels} ${token} upstream\nseen ${token} again`), [ex(MARKER), BASIC], {
+      tokenEndRows.map(([labels, token]) => `sent ${labels} ${token} upstream\nseen ${token} again`), tokenEndHidden, {
         options: { contentType: PLAIN, expected: tokenEndRows.map(([labels]) => `sent ${labels.split(" ")[0]} ${MARK} ${MARK} upstream\nseen ${MARK} again`) },
       }),
     api80(270, "auth-scheme-label-at-token-end-collect", "API-80 free-text auth scheme: both collectors capture token after label at masked token end", "apifn.collectThenScrub",
@@ -534,52 +546,72 @@ function authAndHeaderCases(): RedactionCase[] {
       [`Bearer ${hyphenTok}\necho ${hyphenTok}`], [ex(hyphenTok)], {
         options: { contentType: PLAIN, expected: [`Bearer ${MARK}\necho ${MARK}`] },
       }),
-    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics", "API-80 free-text auth scheme: confirmed short values, ordinary metrics, diagnostic words, nested mapping", "apifn.redactText", [
+    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics", "API-80 free-text auth scheme: confirmed short values versus prose", "apifn.redactText", [
       "Unexpected token: X\necho X",
       `${PASS}: X\necho X`,
       `<${PASS}>X</${PASS}>\necho X`,
-      "max_tokens: 100\nstatus: ok\nBatch size: 100",
-      ...diagWords.map((w) => `Unexpected token: ${w}\necho ${w}`),
-      "credentials:\n  service:\n    user: example",
-    ], [], {
-      safe: ["echo X", "Batch size: 100", "echo null", "echo expired", "user: example"],
+    ], [
+      { path: "0", text: " X\n", scoped: true },
+      ...["1", "2"].flatMap((path): HiddenSpec[] => [
+        { path, text: "X", scoped: true },
+        { path, text: "X", scoped: true, occurrence: 1 },
+      ]),
+    ], {
+      safe: [{ path: "0", text: "echo X" }],
       options: {
         expected: [
           `Unexpected token: ${MARK}\necho X`,
           `${PASS}: ${MARK}\necho ${MARK}`,
           `<${PASS}>${MARK}</${PASS}>\necho ${MARK}`,
-          `max_tokens: ${MARK}\nstatus: ok\nBatch size: 100`,
-          ...diagWords.map((w) => `Unexpected token: ${MARK}\necho ${w}`),
-          `credentials:${MARK}\n    user: example`,
         ],
       },
     }),
-    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics-collect", "API-80 free-text auth scheme: both collectors confirm short values, keep metrics, diagnostic words and nested mapping unregistered", "apifn.collectThenScrub", [
+    api80(353, "auth-scheme-confirmed-vs-prose-and-metrics-collect", "API-80 free-text auth scheme: both collectors register short values only from confirmed fields", "apifn.collectThenScrub", [
       ...bodyBoth(() => "Unexpected token: X", "X"),
       ...bodyBoth(() => `${PASS}: X`, "X"),
       ...bodyBoth(() => `<${PASS}>X</${PASS}>`, "X"),
-      ...bodyBoth(() => "max_tokens: 100\nstatus: ok", "Batch size: 100").map((e) => ({ ...e, emitValue: { size: 100, note: "Batch size: 100" } })),
-      ...diagWords.flatMap((w) => bodyBoth(() => JSON.stringify({ note: `Unexpected token: ${w}`, status: w }), w, JSON_CT)),
-      ...bodyBoth(() => "credentials:\n  service:\n    user: example", "service:"),
     ], [], {
-      safe: ["Batch size: 100", "null", "expired", "undefined", "invalid", "service:"],
-      options: {
-        complete: true,
-        echoed: [
-          "X", "X", MARK, MARK, MARK, MARK,
-          "Batch size: 100", "Batch size: 100",
-          ...diagWords.flatMap((w) => [w, w]),
-          "service:", "service:",
-        ],
-      },
-      verify: (outs) => [6, 7].every((idx) => JSON.stringify((outs[idx] as Loose).emitted) === JSON.stringify({ size: 100, note: "Batch size: 100" })),
+      safe: [{ path: "0.echo" }, { path: "1.echo" }],
+      options: { complete: true, echoed: ["X", "X", MARK, MARK, MARK, MARK] },
     }),
+    api80(362, "auth-scheme-ordinary-metrics-text", "API-80 free-text auth scheme: masks locally while keeping ordinary metrics", "apifn.redactText",
+      [`${metricsBody}\n${metricsProbe.note}`], [{ path: "0", text: " 100\n", scoped: true, exact: true }], {
+        safe: [metricsProbe.note],
+        options: { expected: [`max_tokens: ${MARK}\nstatus: ok\n${metricsProbe.note}`] },
+      }),
+    ...(["request", "response"] as const).map((side) =>
+      api80(362, `auth-scheme-ordinary-metrics-after-${side}-collection`, `API-80 free-text auth scheme: public JSON redaction preserves ordinary metrics after ${side} collection`, "apifn.redactJsonValue",
+        metricsProbe, [], {
+          safe: [{ path: "size" }, { path: "note" }],
+          options: {
+            collectBefore: { method: side === "request" ? "collectRequest" : "collectResponse", body: metricsBody, contentType: PLAIN },
+            expected: [JSON.stringify(metricsProbe)],
+          },
+        })),
+    api80(373, "auth-scheme-diagnostic-words-text", "API-80 free-text auth scheme: preserves diagnostic echoes after a prose label", "apifn.redactText",
+      diagWords.map((word) => `Unexpected token: ${word}\necho ${word}`),
+      diagWords.map((word, index) => ({ path: String(index), text: `: ${word}\n`, scoped: true, exact: true })), {
+        safe: diagWords.map((word) => `echo ${word}`),
+        options: { expected: diagWords.map((word) => `Unexpected token: ${MARK}\necho ${word}`) },
+      }),
     api80(373, "auth-scheme-diagnostic-words-json-body", "API-80 free-text auth scheme: redactBody preserves diagnostic words in JSON after prose label", "apifn.redactBody",
       diagWords.map((w) => JSON.stringify({ note: `Unexpected token: ${w}`, status: w })), [], {
         safe: diagWords,
         options: {
           expected: diagWords.map((w) => JSON.stringify({ note: `Unexpected token: ${MARK}`, status: w }, null, 2)),
         },
+      }),
+    api80(373, "auth-scheme-diagnostic-words-collect", "API-80 free-text auth scheme: both collectors leave diagnostic words unregistered", "apifn.collectThenScrub",
+      diagWords.flatMap((word) => bodyBoth(() => JSON.stringify({ note: `Unexpected token: ${word}`, status: word }), word, JSON_CT)), [], {
+        safe: diagWords, options: { complete: true, echoed: diagWords.flatMap((word) => [word, word]) },
+      }),
+    api80(382, "auth-scheme-nested-mapping-text", "API-80 free-text auth scheme: masks a nested mapping heading and preserves the user line", "apifn.redactText",
+      [nestedMapping], [ex("\n  service:")], {
+        safe: ["user: example"], options: { expected: [`credentials:${MARK}\n    user: example`] },
+      }),
+    api80(382, "auth-scheme-nested-mapping-collect", "API-80 free-text auth scheme: both collectors leave the nested heading unregistered", "apifn.collectThenScrub",
+      bodyBoth(() => nestedMapping, "service:"), [], {
+        safe: ["service:"], options: { complete: true, echoed: ["service:", "service:"] },
       }),
     api80(390, "header-join-same-key", "API-80 header-join: scrubs same-key joined header value after fields are read", "apifn.redactHeaders",
       [[["x-test", "left field"], ["x-test", "right field"], ["x-note", "safe note"]]], [ex(joined)], {
