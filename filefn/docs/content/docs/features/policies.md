@@ -5,7 +5,7 @@ description: Named upload contracts that gate content type, size, visibility, st
 
 # Policies
 
-See [Core Concepts › Policies](../core-concepts/policies) for the conceptual model. This page is the operator-facing reference.
+See [Core Concepts › Policies](https://filefn.com/docs/core-concepts/policies) for the conceptual model. This page is the operator-facing reference.
 
 ## Routes
 
@@ -81,6 +81,6 @@ Use these when implementing custom processors or background jobs that need to de
 
 ## See also
 
-- [Storage targets](../core-concepts/storage-targets).
-- [Visibility](../core-concepts/visibility).
-- [Recipes › Tenant isolation](../recipes/tenant-isolation) — per-tenant policy + storage path.
+- [Storage targets](https://filefn.com/docs/core-concepts/storage-targets).
+- [Visibility](https://filefn.com/docs/core-concepts/visibility).
+- [Recipes › Tenant isolation](https://filefn.com/docs/recipes/tenant-isolation) — per-tenant policy + storage path.

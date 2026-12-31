@@ -136,7 +136,7 @@ except FileFnError as error:
 
 ## Mounting
 
-See [Quickstart › FastAPI](../quickstart/fastapi) and [Quickstart › Flask](../quickstart/flask).
+See [Quickstart › FastAPI](https://filefn.com/docs/quickstart/fastapi) and [Quickstart › Flask](https://filefn.com/docs/quickstart/flask).
 
 ## When to pick Python over Node
 

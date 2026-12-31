@@ -6,23 +6,23 @@
 // It imports nothing but Node.js built-ins. A bare package that also exports a core never depends on its CLI, so an
 // importer of the core installs, loads and bundles none of the CLI; this command makes the CLI available only when it
 // runs. A copy of the CLI at this exact version that Node.js can find from here (a CLI-only bare package depends on
-// it) runs with Node.js; otherwise npm fetches and runs that exact version, as `npx <cli>@<version>` would. Either way
+// it) runs with Node.js; otherwise npm installs that exact version in a temporary directory. Either way
 // the CLI runs as a child process with this terminal, and this command exits as it did. The CLI is told the exact
 // version expected (BARE_EXPECTED_CLI) and refuses to run as any other.
 //
 // Nothing here goes through a shell. The CLI or npm starts with an argument array (shell: false), the program is
 // either this Node.js or npm, and the names and version that make up the npm command come from this package's own
 // manifest and are checked before use: package names must be valid npm names and the version strict semver, so none
-// can carry an option or a path. The command's own arguments go to the installed CLI unchanged, or to npm unchanged
-// after its `--`; npm exec then starts the CLI's bin itself, with its own argument escaping.
+// can carry an option or a path. The command's own arguments go directly to the CLI unchanged.
 //
 // The release gate keeps this file byte-for-byte identical to the shared template in every bare package.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { constants } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { debuglog } from 'node:util';
 
 const manifestUrl = new URL('../package.json', import.meta.url);
 const own = JSON.parse(readFileSync(manifestUrl, 'utf8'));
@@ -104,38 +104,55 @@ function npmCommand() {
   return [process.execPath, [bundled]];
 }
 
-// Runs the command with this terminal and exits as it did: with its exit code, or by the signal that ended it (with
-// 128 + its number should this process survive it). The terminal sends Ctrl+C (SIGINT) and Ctrl+\ (SIGQUIT) to the
+// Node prints the full spawn options to stderr synchronously when child-process debugging is enabled. Suppress
+// those diagnostics during spawn while leaving the environment and the child's own stderr intact.
+const debugSpawn = debuglog('child_process').enabled;
+function spawnQuietly(command, args, options) {
+  const stderr = process.stderr;
+  const write = stderr.write;
+  if (debugSpawn) stderr.write = function (chunk, ...rest) {
+    if (typeof chunk === 'string' && chunk.startsWith('CHILD_PROCESS ')) return true;
+    return write.call(this, chunk, ...rest);
+  };
+  try {
+    return spawn(command, args, options);
+  } finally {
+    if (debugSpawn) stderr.write = write;
+  }
+}
+
+// Runs the command with this terminal. The terminal sends Ctrl+C (SIGINT) and Ctrl+\ (SIGQUIT) to the
 // whole foreground process group, the command included, so they are not passed on again (a second Ctrl+C means
-// "force quit" to many CLIs); this process only waits for the command to finish. (Through npm exec, npm itself relays
-// SIGINT to the CLI it runs, as it does under npx.) SIGTERM and SIGHUP, which a supervisor may send to this process
-// alone, reach the command as SIGTERM (npm relays only SIGINT and SIGTERM).
-function runAndExit(command, args, startFailure, { env = process.env } = {}) {
-  // Only this Node.js, or npm from PATH where npm is an executable script, ever starts; never through a shell.
-  if (command !== process.execPath && !(command === 'npm' && process.platform !== 'win32')) fail(`refusing to run ${command}`);
-  const child = spawn(command, args, { stdio: 'inherit', env, shell: false });
-  const wait = () => {};
-  const terminate = () => child.kill('SIGTERM');
+// "force quit" to many CLIs); this process only waits for the command to finish. SIGTERM and SIGHUP, which a
+// supervisor may send to this process alone, reach the command as SIGTERM.
+async function run(command, args, startFailure, env, { stdout = 'inherit', stderr = 'inherit', cancelOnSignal = false } = {}) {
+  const child = spawnQuietly(command, args, { stdio: ['inherit', stdout, stderr], env, shell: false });
+  let output = '';
+  let errors = '';
+  child.stdout?.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  child.stderr?.setEncoding('utf8').on('data', (chunk) => { errors += chunk; });
+  // npm can exit successfully after handling a signal. Keep the cancellation so no CLI starts afterward.
+  let interrupted = null;
+  const wait = (signal) => { if (cancelOnSignal) interrupted ??= signal; };
+  const terminate = (signal) => {
+    wait(signal);
+    child.kill('SIGTERM');
+  };
   const handlers = [['SIGINT', wait], ['SIGTERM', terminate], ['SIGHUP', terminate]];
   // Windows has no SIGQUIT to listen for.
   if (process.platform !== 'win32') handlers.push(['SIGQUIT', wait]);
   for (const [signal, handler] of handlers) process.on(signal, handler);
-  child.on('error', (error) => fail(`${startFailure}: ${error.message}`));
-  child.on('exit', (code, signal) => {
+  try {
+    return await new Promise((resolve, reject) => {
+      child.once('error', (error) => reject(new Error(`${startFailure}: ${error.message}`)));
+      child.once('close', (code, signal) => resolve({ code: interrupted ? null : code, signal: interrupted ?? signal, output, errors }));
+    });
+  } finally {
     for (const [name, handler] of handlers) process.off(name, handler);
-    if (signal === null) {
-      process.exitCode = code ?? 1;
-      return;
-    }
-    process.exitCode = 128 + (constants.signals[signal] ?? 0);
-    process.kill(process.pid, signal);
-  });
+  }
 }
 
-// The CLI this command expects, as "<package>@<version>", for the CLI it starts. npm exec may reuse a copy of the CLI
-// that is not on the PATH it runs the command with, so the command name can reach another version of the CLI, or this
-// command again. A CLI behind a bare package compares this with its own name and version at startup and exits non-zero
-// on a mismatch (see the README's "Bare packages"); this command refuses to start again under its own expectation.
+// A CLI behind a bare package checks this expectation against its own name and version at startup.
 const EXPECTED = 'BARE_EXPECTED_CLI';
 
 if (!validName(own.name, BARE_NAME)) fail('package.json has no valid unscoped npm package name.');
@@ -143,17 +160,75 @@ if (typeof cli !== 'string' || cli === '') fail('package.json names no CLI packa
 if (!validName(cli, SCOPED_NAME)) fail(`frontDoor.cli ${JSON.stringify(cli)} is not a valid scoped npm package name.`);
 if (typeof own.version !== 'string' || !SEMVER.test(own.version)) fail(`version ${JSON.stringify(own.version)} is not a valid semver version.`);
 if (process.env[EXPECTED] === spec) {
-  fail(`npm ran this command again instead of ${spec}'s ${own.name} bin. Install ${spec} in this project, or run npx ${spec} from another folder.`);
+  fail(`already launching ${spec}. Install it in this project, or run npx ${spec} from another folder.`);
 }
 const args = process.argv.slice(2);
 const env = { ...process.env, [EXPECTED]: spec };
-const installed = installedBin();
-if (installed !== undefined) {
-  runAndExit(process.execPath, [installed, ...args], `could not start ${installed}`, { env });
-} else if (process.env.BARE_CLI_NO_NPM === '1') {
-  // The front-door test proves the installed CLI; npm must not stand in for it.
-  fail(`${spec} is not installed here, and BARE_CLI_NO_NPM=1 forbids fetching it with npm.`);
-} else {
+const runCli = (file) => run(process.execPath, [file, ...args], `could not start ${file}`, env);
+
+// npm prefix reports ENOWORKSPACES for an explicit .npmrc selector outside an implicit workspace.
+// In that case its local prefix is the nearest package.json or node_modules, or cwd if neither exists.
+function localProjectDirectory() {
+  const cwd = process.cwd();
+  for (let directory = cwd; ; directory = path.dirname(directory)) {
+    if (statSync(path.join(directory, 'package.json'), { throwIfNoEntry: false })?.isFile() ||
+        statSync(path.join(directory, 'node_modules'), { throwIfNoEntry: false })?.isDirectory()) return directory;
+    if (directory === path.dirname(directory)) return cwd;
+  }
+}
+
+async function launch() {
+  const installed = installedBin();
+  if (installed !== undefined) return runCli(installed);
+  if (process.env.BARE_CLI_NO_NPM === '1') {
+    throw new Error(`${spec} is not installed here, and BARE_CLI_NO_NPM=1 forbids fetching it with npm.`);
+  }
+
   const [command, prefix] = npmCommand();
-  runAndExit(command, [...prefix, 'exec', '--yes', `--package=${spec}`, '--', own.name, ...args], 'could not start npm', { env });
+  const directory = mkdtempSync(path.join(tmpdir(), 'bare-cli-'));
+  try {
+    const npmEnv = { ...env };
+    // npm may start its own child processes while installing the package.
+    for (const key of Object.keys(npmEnv)) {
+      if (/^npm_config_workspaces?$/i.test(key) || (debugSpawn && key.toUpperCase() === 'NODE_DEBUG')) delete npmEnv[key];
+    }
+    const localMode = ['--global=false', '--location=project'];
+    // Keep npm's implicit workspace root discovery while ignoring workspaces=true from npmrc.
+    const project = await run(command, [...prefix, 'prefix', ...localMode, '--workspaces=null', '--json', '--loglevel=error'],
+      'could not start npm', npmEnv, { stdout: 'pipe', stderr: 'pipe', cancelOnSignal: true });
+    const configuredWorkspace = project.signal === null && project.code !== 0 && /"code"\s*:\s*"ENOWORKSPACES"/.test(project.output);
+    if (!configuredWorkspace && project.errors) process.stderr.write(project.errors);
+    if (project.code !== 0 && !configuredWorkspace) return project;
+    const projectDirectory = configuredWorkspace ? localProjectDirectory() : project.output.replace(/\r?\n$/, '');
+    if (!path.isAbsolute(projectDirectory)) throw new Error('npm did not return an absolute project directory.');
+    // npm reads project settings from the install prefix. Preserve them in a private file for this install.
+    const projectConfig = path.join(projectDirectory, '.npmrc');
+    if (existsSync(projectConfig)) {
+      const config = readFileSync(projectConfig, 'utf8').replace(/^[\t \uFEFF]*(['"]?)(?:workspaces?|prefix)(?:\[\])?\1[\t ]*(?:[=;#].*)?\r?$(?:\n|$)/gim, '');
+      writeFileSync(path.join(directory, '.npmrc'), config, { mode: 0o600, flag: 'wx' });
+    }
+    const result = await run(command, [...prefix, 'install', '--prefix', directory, '--no-save', '--package-lock=false', '--package-lock-only=false',
+      '--dry-run=false',
+      ...localMode, '--workspaces=false', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error', '--', spec],
+    'could not start npm', npmEnv, { stdout: 'ignore', cancelOnSignal: true });
+    if (result.code !== 0) return result;
+    rmSync(path.join(directory, '.npmrc'), { force: true, maxRetries: 3 });
+    const file = binIn(path.join(directory, 'node_modules', ...cli.split('/')));
+    if (file === undefined) throw new Error(`npm did not install ${spec} with a valid ${own.name} bin.`);
+    return await runCli(file);
+  } finally {
+    try {
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      console.error(`${own.name}: could not remove temporary install: ${error.message}`);
+    }
+  }
+}
+
+try {
+  const { code, signal } = await launch();
+  process.exitCode = signal === null ? (code ?? 1) : 128 + (constants.signals[signal] ?? 0);
+  if (signal !== null) process.kill(process.pid, signal);
+} catch (error) {
+  fail(error.message);
 }

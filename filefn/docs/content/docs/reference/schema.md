@@ -66,7 +66,19 @@ On the move to `publishing`, the `completionPublication` journal also records th
 
 `@filefn/server` 0.10.0 needs one additive migration before it serves traffic: the nullable `scopedIdempotencyKey` column and its unique index, the nullable `completionStitchBuckets` column, and a nullable `generationId` column on `filefn_files`, `filefn_file_versions` and `filefn_file_artifacts`. Leave the new columns null for existing rows and set no defaults. No row is rewritten. Generate it with `superfunctions generate-migration filefn` (`@superfunctions/cli` 0.2.5 or later; earlier versions add the column unquoted, which PostgreSQL folds to lowercase), or apply it by hand. On SQLite and D1 the generated migration fails (SQLite cannot add a column declared `UNIQUE`), so apply the SQLite statements below there.
 
-The migration also adds nullable `storageTarget` on `filefn_file_versions` and nullable `uploadtarget` on `filefn_upload_sessions`. FileFn describes the schema but does not migrate it. Pause uploads and stop older servers before applying the migration. If you already applied schema version 3 from an earlier development build, apply just the statements for the columns your database lacks and update the adapter bindings before starting the new server.
+The migration also adds nullable `storageTarget` on `filefn_file_versions` and nullable `uploadtarget` on `filefn_upload_sessions`. The host applies the migration in this order:
+
+1. Pause uploads, let in-flight requests finish, and stop every server running the older version.
+2. Back up the database. For a local SQLite file, run `sqlite3 -bail filefn.sqlite ".backup filefn-before-0.10.0.sqlite"`.
+3. Apply the SQL below for your database. On local SQLite, save the SQLite block as `filefn-v3.sql` and run `sqlite3 -bail filefn.sqlite < filefn-v3.sql`. If you already applied schema version 3 from a development build, apply only the statements for columns and indexes your database lacks.
+4. Install the 0.10.0 server and regenerate the runtime schema. For an existing SQLite Drizzle file using the [schema config](https://filefn.com/docs/adapters/db#schema-and-migrations), run:
+
+   ```sh
+   npx superfunctions generate-schema --config superfunctions.schema.config.mjs --library filefn --adapter drizzle --dialect sqlite --force
+   ```
+
+   Without `--force`, the CLI skips the existing file and the old definitions stay in place. Review the new definitions before starting FileFn. For Drizzle on another database, use its dialect in the same command. If your app owns custom bindings, keep your mappings and add the nullable columns to them. With Prisma, update the schema and regenerate the client.
+5. Start the 0.10.0 server with the migrated database and updated bindings. Reopen an existing file before resuming uploads.
 
 The statements are for the default namespace, with columns named as FileFn declares them. The index makes `scopedIdempotencyKey` unique. On PostgreSQL:
 
@@ -109,7 +121,7 @@ ALTER TABLE filefn_file_versions ADD COLUMN storageTarget TEXT NULL;
 ALTER TABLE filefn_file_artifacts ADD COLUMN generationId VARCHAR(80) NULL;
 ```
 
-Before starting 0.10.0, also regenerate the Drizzle table definitions or the Prisma schema and client the host passes to its adapter, or add the columns there by hand. The SQL alone does not update them, and uploads can fail while they lack `scopedIdempotencyKey`, `completionStitchBuckets`, or the three `generationId` columns. Use the same JSON storage mapping as `completionPublication`.
+The runtime bindings need `scopedIdempotencyKey`, `completionStitchBuckets`, and the three `generationId` columns for uploads. Use the same JSON storage mapping for `completionStitchBuckets` as for `completionPublication`.
 
 Include `storageTarget` in the regenerated definitions. A version with a null target follows the file policy and its proxy downloads send no `ETag`, even if the version has a stored checksum. An `If-Match` header that lists entity tags gets `412 Precondition Failed` for that version. With a verified target recorded, FileFn can send an `ETag` when the version also has a valid stored SHA-256 checksum.
 
@@ -121,7 +133,7 @@ After the migration is applied, record schema version 3 for the namespace if the
 - **Uploads begun before server 0.4.1:** Before updating, finish or cancel the sessions created before 0.4.1 whose storage key holds no version ID of their own. If a later server already recorded a shared copy for one of these uploads and 0.10.0 finishes it, the upload's own unused object can remain in storage. The published file keeps its bytes. An equal copy by itself no longer causes reuse in 0.10.0.
 - **Existing sessions** keep their key in `idempotencyKey`. A retry by the same owner and tenant still gets its session, whichever server stored it.
 - **Expired completed sessions** whose key is in `idempotencyKey` lose that key: `cleanupExpiredSessions()` sets it and `idempotencyPayloadHash` to null, for up to 900 sessions per call, after its other work. The sweep skips unreadable rows and logs why it kept them. The session rows, files and versions stay. After that, a retry with such a key starts a new upload.
-- **Stop older servers first:** do not run 0.10.0 beside an earlier version. Pause uploads, stop every older server and let its running requests end, apply the migration, and only then let the first 0.10.0 server take uploads. If both versions run at the same time, a file can end up pointing to a version that no longer exists and cannot be read. An older server also does not read `scopedIdempotencyKey`, so a retry can start a second session, and it stores file versions without a `generationId`, which can then be missing from reads.
+- **Version overlap:** If 0.10.0 and an earlier server run together, a file can end up pointing to a version that no longer exists and cannot be read. An earlier server can start a second session on retry because it cannot read `scopedIdempotencyKey`, and it can store file versions without a `generationId`, which can then be missing from reads.
 
   For a rollback, pause uploads and let running requests finish. Use 0.10.0 to finish or abort outstanding multipart uploads whose policies moved, and to sweep their sessions. Keep 0.10.0 available to run `cleanupExpiredSessions()` until a sweep reports `deletedSessions: 0` and `abortedMultipart: 0`. These counts cover removed sessions and successful multipart aborts. Check the cleanup warnings and any remaining uploads before stopping all 0.10.0 servers and starting the earlier version. A zero count can coincide with work on completed publications or with unexpired sessions and sessions that are still held for later cleanup.
 
@@ -289,7 +301,7 @@ INSERT INTO _superfunctions_schema_versions (namespace, version, updated_at)
 
 ### List indexes
 
-Schema version 2 also adds the indexes that bounded listing reads (see [Listing](/docs/core-concepts/visibility#listing)). Add them to an existing PostgreSQL database with the same transaction style, before the version record above:
+Schema version 2 also adds the indexes that bounded listing reads (see [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing)). Add them to an existing PostgreSQL database with the same transaction style, before the version record above:
 
 ```sql
 CREATE INDEX IF NOT EXISTS filefn_files_tenant_list_idx ON filefn_files ("tenantId", visibility, "updatedAt", "fileId");
@@ -424,4 +436,4 @@ This only reads schema descriptors; it does not apply a migration. Provision the
 
 ## See also
 
-- [Adapters › DB](../adapters/db).
+- [Adapters › DB](https://filefn.com/docs/adapters/db).

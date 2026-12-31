@@ -5,10 +5,10 @@ Use a dedicated key file and an otherwise idle free-plan slot. The ordinary live
 Run the live suite first. Start the manual script only after it passes.
 
 ```sh
-npm run build --workspace @runfn/core
-npm exec --no -- tsc -p runfn/instabox/tsconfig.live.json
+pnpm --filter @runfn/core run build
+pnpm exec tsc -p runfn/instabox/tsconfig.live.json
 RUNFN_INSTABOX_LIVE=1 RUNFN_INSTABOX_DEFAULT_SIZE=1 RUNFN_INSTABOX_TEMPLATE=agent-browser \
-  RUNFN_INSTABOX_KEY_FILE='<key file>' npm test --workspace @runfn/instabox -- src/__tests__/live.test.ts
+  RUNFN_INSTABOX_KEY_FILE='<key file>' pnpm --filter @runfn/instabox test src/__tests__/live.test.ts
 RUNFN_INSTABOX_KEY_FILE='<key file>' node runfn/instabox/build/live/scripts/live.js \
   --vault-name '<vault entry name>' --vault-value '<vault entry value>' \
   --secret-name '<Secret name>' --secret-value '<Secret value>'

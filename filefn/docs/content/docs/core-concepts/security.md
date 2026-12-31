@@ -23,8 +23,8 @@ filefn is a kernel; it inherits some risks from the host stack and adds a small 
 - **Network-level attacks** — DDoS, TLS termination, load shedding. Use a CDN / WAF in front of filefn.
 - **Compromised storage** — if your S3 bucket is publicly writable, filefn can't help.
 - **Compromised auth** — filefn calls `auth.resolveSession`. If your session resolver is broken, every protected route is broken.
-- **Malicious uploads** — filefn doesn't run virus scans. Pair it with a `Processor` that does — see [Recipes › Virus scanning](../recipes/virus-scanning).
-- **DoS through cost** — large uploads hit your storage egress / processing costs even if rate-limited at the request layer. Use [Quotas](../features/quota) to cap per-tenant storage.
+- **Malicious uploads** — filefn doesn't run virus scans. Pair it with a `Processor` that does — see [Recipes › Virus scanning](https://filefn.com/docs/recipes/virus-scanning).
+- **DoS through cost** — large uploads hit your storage egress / processing costs even if rate-limited at the request layer. Use [Quotas](https://filefn.com/docs/features/quota) to cap per-tenant storage.
 
 ## Hardening checklist
 
@@ -59,7 +59,7 @@ The principal ID `anonymous` is reserved for this: never return it from `auth.re
 
 Always configure `rateLimit.limits` in production. Each category is opt-in: one you omit is not limited. The unrestricted defaults are intentional (the kernel doesn't pretend to know your traffic), but they're not safe in the wild.
 
-A public upload deployment (`auth.required: false`) must also set `rateLimit.clientKey` from an address the edge proxy overwrites, such as `cf-connecting-ip` after the proxy strips any client-supplied value. Without it, every guest shares one bucket per category. See [Rate limiting](../features/rate-limiting).
+A public upload deployment (`auth.required: false`) must also set `rateLimit.clientKey` from an address the edge proxy overwrites, such as `cf-connecting-ip` after the proxy strips any client-supplied value. Without it, every guest shares one bucket per category. See [Rate limiting](https://filefn.com/docs/features/rate-limiting).
 
 ### 3. CORS
 

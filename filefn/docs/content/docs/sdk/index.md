@@ -21,9 +21,9 @@ Every filefn SDK is generated from the same canonical contract — you can mix t
 
 ## Pages in this section
 
-- [@filefn/server](./server) — the kernel API: `createFileFn`, `FileProvider`, `Authorizer`, `QuotaProvider`, processor authoring.
-- [@filefn/client](./client) — `createFileFnClient`, `uploadFile`, `resumeUpload`, `resolveRenderable`, OPFS offline.
-- [filefn (Python)](./python) — `create_file_fn`, `FileFnConfig`, the same shape in Python.
-- [Swift](./swift) — `FileFnClient`, foreground / background uploaders, SwiftUI helpers.
-- [@filefn/viewer](./viewer) — render-intent resolver utilities.
-- [Swift bridge](./swift-bridge) — `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` for native-backed WebView apps.
+- [@filefn/server](https://filefn.com/docs/sdk/server) — the kernel API: `createFileFn`, `FileProvider`, `Authorizer`, `QuotaProvider`, processor authoring.
+- [@filefn/client](https://filefn.com/docs/sdk/client) — `createFileFnClient`, `uploadFile`, `resumeUpload`, `resolveRenderable`, OPFS offline.
+- [filefn (Python)](https://filefn.com/docs/sdk/python) — `create_file_fn`, `FileFnConfig`, the same shape in Python.
+- [Swift](https://filefn.com/docs/sdk/swift) — `FileFnClient`, foreground / background uploaders, SwiftUI helpers.
+- [@filefn/viewer](https://filefn.com/docs/sdk/viewer) — render-intent resolver utilities.
+- [Swift bridge](https://filefn.com/docs/sdk/swift-bridge) — `FileFnWebViewBridgeHost` + `@filefn/swift-bridge` for native-backed WebView apps.

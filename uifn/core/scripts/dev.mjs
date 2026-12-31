@@ -12,7 +12,7 @@ const build = spawn(process.execPath, ['./scripts/build.mjs'], {
 
 build.once('exit', (status) => {
   if (status !== 0) process.exit(status ?? 1);
-  const tsup = path.resolve(packageRoot, '../..', 'node_modules', '.bin', process.platform === 'win32' ? 'tsup.cmd' : 'tsup');
+  const tsup = path.resolve(packageRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'tsup.cmd' : 'tsup');
   const watch = spawn(tsup, ['--watch'], {
     cwd: packageRoot,
     env: { ...process.env, UIFN_CORE_DEV_WATCH: '1' },

@@ -119,13 +119,45 @@ export class KnownValues {
     return (level.lower ??= buildAutomaton([...level.values].reduce((folded, [value, bounded]) => folded.set(normalize(value), (folded.get(normalize(value)) ?? true) && bounded), new Map<string, boolean>())));
   }
 
+  /** Keep the path part of a registered match when a separate match masks its host. */
+  private hostPathSpans(text: string, found: readonly UrlRange[]): UrlRange[] {
+    if (!text.includes("://")) return [];
+    const spans: UrlRange[] = [];
+    const addresses = [...text.matchAll(/(?<![a-z\d+.-])(https?|wss?|ftp):\/\/([^/\\?#\s<>"']+)(?=\/)/gi)];
+    let first = 0;
+    for (const [i, match] of addresses.entries()) {
+      const [lead, scheme, authority] = match;
+      const pathAt = match.index + lead.length;
+      const hostAt = pathAt - authority.length + authority.lastIndexOf("@") + 1;
+      const written = text.slice(hostAt, pathAt);
+      const url = safe(() => new URL(`${scheme}://${authority}/`), undefined);
+      if (!url?.hostname || url.port || url.hostname === written) continue;
+      while (first < found.length && found[first][1] <= hostAt) first += 1;
+      if (!(found[first]?.[0] < pathAt) && !this.inHost(url.hostname)) continue;
+      // A nested address starts its own scan. Only map the part after the host back to the written path.
+      const path = text.slice(pathAt, addresses[i + 1]?.index).split(/[?#\s<>"']/u, 1)[0];
+      for (const host of new Set([url.hostname, written.replace(/:\d*$/, "")])) {
+        for (const [start, end] of this.matches(host + path)) {
+          if (start < host.length && (start === 0 || host[start - 1] === ".") && end > host.length + 1) {
+            spans.push([pathAt + 1, pathAt + end - host.length]);
+          }
+        }
+      }
+    }
+    return spans;
+  }
+
   /**
    * The merged [start, end) ranges of known values in text and in its percent-decoded views (any escape, either hex case;
    * form-decoded too when a value holds a space), mapped back to where they are written: every carrier, whatever its shape.
    */
   spans(text: string, automaton?: Automaton): Array<[number, number]> {
     if (this.values.size === 0 || text.length === 0) return [];
-    const matches = (written: string): UrlRange[] => automaton ? spansOf(written, automaton) : this.matches(written);
+    const matches = (written: string): UrlRange[] => {
+      if (automaton) return spansOf(written, automaton);
+      const found = this.matches(written);
+      return [...found, ...this.hostPathSpans(written, found)];
+    };
     const found = matches(text);
     for (const form of [...(/%[0-9a-f]{2}/i.test(text) ? [false] : []), ...(this.spaced && text.includes("+") ? [true] : [])]) {
       const view = View.of(text).decode(form);

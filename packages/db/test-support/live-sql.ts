@@ -67,7 +67,10 @@ export interface LiveSqlDatabase {
 }
 
 /** Creates a database with a name of its own, the tables the CLI generates for `library`, and the adapter of `entry` on it. */
-export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, schemas: TableSchema[]): Promise<LiveSqlDatabase> {
+export async function openLiveSqlDatabase(
+  entry: LiveSqlCase, library: string, schemas: TableSchema[], prepareDdl: (statement: string) => string = (statement) => statement,
+  adapterModule?: string,
+): Promise<LiveSqlDatabase> {
   const mysql = entry.dialect === 'mysql';
   const url = new URL(servers[entry.dialect]!);
   const name = `sf_live_${randomBytes(6).toString('hex')}`;
@@ -97,19 +100,23 @@ export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, s
     undo.push(() => db.destroy());
     const plan = createMigrationPlan(library, 0, 1, diffTables(schemas, [], library));
     for (const statement of generateMigrationStatements(plan, schemas, entry.dialect).filter(Boolean)) {
-      await sql.raw(statement).execute(db);
+      await sql.raw(prepareDdl(statement)).execute(db);
     }
 
     if (entry.orm === 'prisma') {
       const prisma = await openPrisma(entry.dialect, url.href, library, schemas, undo);
-      const { prismaAdapter } = await import('../src/adapters/prisma/index.js');
+      const { prismaAdapter } = adapterModule
+        ? await import(/* @vite-ignore */ adapterModule)
+        : await import('../src/adapters/prisma/index.js');
       const modelMap = Object.fromEntries(schemas.map(({ modelName }) => [modelName, modelName]));
       return { db, close, adapter: prismaAdapter({ prisma, provider: mysql ? 'mysql' : 'postgresql', modelMap, adapterSchema: schemas }) };
     }
     const client = await openKysely(entry.dialect, url.href, entry.changedRows);
-    undo.push(() => client.db.destroy());
     if (entry.orm === 'kysely') {
-      const { kyselyAdapter } = await import('../src/adapters/kysely/index.js');
+      undo.push(() => client.db.destroy());
+      const { kyselyAdapter } = adapterModule
+        ? await import(/* @vite-ignore */ adapterModule)
+        : await import('../src/adapters/kysely/index.js');
       const schema = Object.fromEntries(schemas.map(({ modelName }) => [modelName, resolvePhysicalTableName(library, modelName)]));
       const named = client.db.withPlugin(await generatedNames(library, schemas));
       const adapterSchema = schemas.map((table) => ({
@@ -119,7 +126,10 @@ export async function openLiveSqlDatabase(entry: LiveSqlCase, library: string, s
       }));
       return { db, close, adapter: kyselyAdapter({ db: named, dialect: entry.dialect, schema, adapterSchema }) };
     }
-    const { drizzleAdapter } = await import('../src/adapters/drizzle/index.js');
+    undo.push(() => mysql ? client.pool.promise().end() : client.pool.end());
+    const { drizzleAdapter } = adapterModule
+      ? await import(/* @vite-ignore */ adapterModule)
+      : await import('../src/adapters/drizzle/index.js');
     const drizzle = await openDrizzle(entry.dialect, client.pool, library, schemas);
     return { db, close, adapter: drizzleAdapter({ db: drizzle, dialect: entry.dialect, adapterSchema: schemas }) };
   } catch (error) {

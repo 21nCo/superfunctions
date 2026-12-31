@@ -1,7 +1,7 @@
 {
-  "name": "runfn",
-  "version": "0.0.1",
-  "description": "Run commands and copy files on machines you own or rent",
+  "name": "secfn",
+  "version": "0.0.6",
+  "description": "SecFn: import \"secfn\" for @secfn/core, npx secfn for @secfn/cli",
   "type": "module",
   "exports": {
     ".": {
@@ -10,26 +10,36 @@
       "default": "./index.js"
     }
   },
+  "bin": {
+    "secfn": "./bin/cli.mjs"
+  },
+  "frontDoor": {
+    "cli": "@secfn/cli"
+  },
   "files": [
+    "bin",
     "index.js",
     "index.d.ts",
     "README.md"
   ],
   "scripts": {
-    "build": "node --check index.js",
+    "build": "node --check bin/cli.mjs",
     "test": "node --test test/front-door.test.mjs"
   },
   "dependencies": {
-    "@runfn/core": "0.0.1"
+    "@secfn/core": "0.0.6"
   },
-  "engines": {
-    "node": ">=20.19.0"
+  "devDependencies": {
+    "@secfn/cli": "0.0.6"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/21nCo/superfunctions.git",
-    "directory": "runfn/bare"
+    "directory": "secfn/bare"
+  },
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
   },
   "sideEffects": false,
   "publishConfig": {

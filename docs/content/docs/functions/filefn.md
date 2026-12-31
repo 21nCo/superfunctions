@@ -19,28 +19,29 @@ FileFn is a self-hosted file management kernel you mount inside your own backend
 ## Install
 
 ```sh
-npm install filefn @superfunctions/db@^0.4.4 @superfunctions/storage-local
+npm install filefn @superfunctions/db@^0.6.2 @superfunctions/storage-local
 ```
 
-`filefn` re-exports `@filefn/server`. The published 0.8.4 release depends on `@superfunctions/db` 0.4.4, so the `^0.4.4` range installs one shared copy. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production, and add `@filefn/client` for browser uploads or `@filefn/processing` for background transforms.
+`filefn` re-exports `@filefn/server`. FileFn 0.10.0 uses `@superfunctions/db` 0.6.2. Swap `@superfunctions/storage-local` for an S3, R2, GCS, Azure, or MinIO adapter from the [Package map](/docs/packages) in production, and add `@filefn/client` for browser uploads or `@filefn/processing` for background transforms.
 
 ## Smallest example
 
-Start a local FileFn server with an in-memory database and temporary directory, then list its configured policies:
+With Node.js 22 or later, save this as `example.mjs`. It creates a FileFn server with an in-memory database and a temporary directory, then lists its configured policies.
 
 ```js
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createFileFn, getSchema } from "filefn";
+import { filefn } from "filefn";
 import { memoryAdapter } from "@superfunctions/db/adapters/memory";
 import { createLocalStorageAdapter } from "@superfunctions/storage-local";
 
 const rootDir = await mkdtemp(join(tmpdir(), "filefn-example-"));
 try {
-  const server = createFileFn({
+  const app = filefn();
+  const server = app.createServer({
     basePath: "/filefn",
-    database: memoryAdapter({ adapterSchema: getSchema() }),
+    database: memoryAdapter({ adapterSchema: app.getSchema() }),
     storage: createLocalStorageAdapter({ rootDir }),
     policies: [
       {
@@ -63,11 +64,11 @@ try {
 }
 ```
 
-Expect HTTP 200 with the `public-image` policy metadata. For production, use a durable `@superfunctions/db` adapter, persistent object storage, and a real session resolver in `auth.resolveSession`.
+Run `node example.mjs`. Expect HTTP 200 with the `public-image` policy metadata. For production, use a durable `@superfunctions/db` adapter, persistent object storage, and a real session resolver in `auth.resolveSession`.
 
 ## Server setup
 
-The currently published `filefn` package does not yet follow the two-step [common pattern](/docs/common-pattern): it starts in one step with `createFileFn({ database, storage, ... })` and exports `getSchema()` separately for migrations.
+FileFn follows the [common pattern](/docs/common-pattern) in two steps. Declare the app with `filefn()` and use `app.getSchema()` for migrations. Start the server with `app.createServer({ database, storage, ... })`. Existing `createFileFn()` integrations can keep using the one-step setup.
 
 ## What it works with
 

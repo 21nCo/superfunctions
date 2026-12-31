@@ -9,6 +9,7 @@
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/filefn/server/src/**"]
     },
     "test": {
+      "dependsOn": ["^build", "@filefn/server#build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/filefn/server/src/**"]
     }
   }
