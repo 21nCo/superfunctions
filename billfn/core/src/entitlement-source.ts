@@ -15,7 +15,13 @@ export function storedPriceKind(subscription: BillFnSubscription): BillingPriceK
 }
 
 /** Selects from the account's accepted subscriptions, independently of their write order. */
-export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: readonly BillFnSubscription[]) {
+export function selectEntitlementSource(
+  catalog: BillFnCatalog,
+  subscriptions: readonly BillFnSubscription[],
+  fixedTerms?: ReadonlyMap<string, boolean>,
+  planPayments?: ReadonlyMap<string, { at: number; term: boolean }>
+) {
+  const plansWithTerms = new Set(subscriptions.filter((subscription) => fixedTerms?.get(subscription.id)).map(({ planKey }) => planKey));
   const sources = subscriptions.map((subscription) => {
     const index = catalog.plans.findIndex((plan) => plan.planKey === subscription.planKey);
     const plan = catalog.plans[index];
@@ -35,20 +41,37 @@ export function selectEntitlementSource(catalog: BillFnCatalog, subscriptions: r
     return {
       subscription,
       plan,
-      status: superseded ? 'inactive' as const : status,
+      status: superseded || fixedTerms?.get(subscription.id) === false ? 'inactive' as const : status,
       renewing: kind === 'subscription',
       planRank: index === -1 ? catalog.plans.length : index,
+      lifetime: kind !== 'subscription' && end === Number.MIN_SAFE_INTEGER && !fixedTerms?.has(subscription.id) &&
+        plansWithTerms.has(subscription.planKey),
       periodEnd: end
     };
   });
   // A legacy purchase with no exact match has the same precedence as a known lifetime purchase.
-  return sources.sort((left, right) =>
+  sources.sort((left, right) =>
     Number(left.status === 'inactive') - Number(right.status === 'inactive') ||
     Number(left.renewing) - Number(right.renewing) ||
     left.planRank - right.planRank ||
+    Number(right.lifetime) - Number(left.lifetime) ||
     right.periodEnd - left.periodEnd ||
     compareCodeUnits(left.subscription.id, right.subscription.id)
-  )[0];
+  );
+  let winner = sources[0];
+  // When terms are in play, prefer the latest accepted one-time purchase across plans.
+  let winningPayment = winner && winner.status !== 'inactive' && !winner.renewing ? planPayments?.get(winner.subscription.planKey) : undefined;
+  if (winningPayment !== undefined) {
+    for (const source of sources) {
+      if (source.status === 'inactive' || source.renewing) continue;
+      const payment = planPayments?.get(source.subscription.planKey);
+      if (payment && (payment.at > winningPayment.at || (payment.at === winningPayment.at && payment.term && !winningPayment.term))) {
+        winner = source;
+        winningPayment = payment;
+      }
+    }
+  }
+  return winner;
 }
 
 function periodEnd(value?: string) {

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A one-time price can give access for a fixed term: set
+  `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
+  start and end with the purchase and ends the access without a provider event.
+  The catalog rejects terms longer than 100 years (1,200 months) at startup.
+  The term starts at the provider's payment time, or when BillFn first sees the
+  payment confirmed if the provider gives none. Dodo gives it only in its
+  `payment.succeeded` event.
+  Terms of the same plan follow each other in the order they were paid, and a
+  full refund or lost dispute moves the next one forward to that moment. When a
+  payment is refunded in parts, that moment is when BillFn first sees the whole
+  charge returned. While a term gives access, a lifetime purchase of the same
+  plan goes before it, and the latest one-time purchase goes before the order of
+  `catalog.plans`. A price without `accessTerm` works as before. Run the
+  `lifecycle-events` job to record `entitlement.changed` when a term ends; an
+  entitlement read also ends it. An adapter whose checkout can complete with no
+  amount due reports `accessTermConfirmed: true`.
 - The `@superfunctions/db` peer also accepts `^0.5.0` and `^0.6.0`, and the
   optional `@superfunctions/queue` peer also accepts `^0.3.0`. Every range
   accepted before still works.

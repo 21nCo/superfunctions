@@ -97,6 +97,8 @@ export interface BillFnPriceDefinition {
   kind: BillingPriceKind;
   interval: BillingInterval;
   trialDays?: number;
+  /** Calendar time granted by a confirmed one-time purchase. Adapters report completion with `paymentConfirmed` or `accessTermConfirmed`. */
+  accessTerm?: BillFnAccessTerm;
   /**
    * Restricts who may buy this price, for example `first-purchase` for an
    * introductory discount. Checkout and plan changes sell a tagged price only
@@ -106,6 +108,11 @@ export interface BillFnPriceDefinition {
    */
   eligibility?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface BillFnAccessTerm {
+  unit: 'month' | 'year';
+  count: number;
 }
 
 export interface BillFnCatalog {
@@ -581,6 +588,12 @@ export interface BillFnVerifiedBillingState {
    * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
    */
   paymentConfirmed?: boolean;
+  /** A verified one-time checkout for this purchase completed, including a checkout with no amount due. */
+  accessTermConfirmed?: boolean;
+  /** When the adapter knows the confirmed payment was made, independently of when its state was observed. */
+  paymentOccurredAt?: string;
+  /** The effective time a full refund or lost dispute revoked this charge, if known. */
+  accessRevokedAt?: string;
   /**
    * The billing account the confirmed payment names, when `raw` is another record (a refund's). A payment that names
    * another account than the purchase's proves nothing.

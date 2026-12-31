@@ -46,6 +46,8 @@ type BillFnConfig = {
 };
 ```
 
+For a one-time catalog price, set `accessTerm` with a `unit` of `year` or `month` and a positive integer `count`. BillFn rejects terms longer than 100 years (1,200 months) at startup.
+
 ## Recommended Production Wiring
 
 ```ts
