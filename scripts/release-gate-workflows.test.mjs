@@ -171,6 +171,14 @@ test('publish-tag.yml: WatchFn builds its locked workspace dependencies before p
   assert.ok(steps[names.indexOf('Install package dependencies')].if.includes("steps.resolve.outputs.pkg_name != '@watchfn/core'"));
 });
 
+test('publish-tag.yml: RunFn core packs with all four README workspaces installed', () => {
+  const { steps } = readJob('publish-tag.yml', 'build');
+  const install = steps.find(step => step.name === 'Install locked RunFn example dependencies');
+  assert.equal(install.if, "!inputs.channel_only && steps.resolve.outputs.pkg_name == '@runfn/core'");
+  for (const name of ['core', 'ssh', 'e2b', 'instabox']) assert.ok(install.run.includes(`--workspace @runfn/${name}`), name);
+  assert.ok(steps.find(step => step.name === 'Install package dependencies').if.includes("steps.resolve.outputs.pkg_name != '@runfn/core'"));
+});
+
 test('publish-tag.yml: the architecture report compares the handed-over artifact and cannot stop the release', () => {
   const { steps } = readJob('publish-tag.yml', 'build');
   const names = steps.map(step => step.name ?? step.uses);

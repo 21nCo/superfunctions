@@ -18,6 +18,7 @@ import {
   parseArgs,
   parseBudgets,
   recordBudgets,
+  renderedModules,
   verifyBundleSizes,
 } from "./verify-uifn-bundle-size.mjs";
 
@@ -38,7 +39,7 @@ function requireBuiltAdapters() {
 }
 
 test("every adapter has a Tabs and a Menu fixture, each with a stored budget", () => {
-  assert.deepEqual(fixtureIds, ["react/tabs", "react/menu", "svelte/tabs", "svelte/menu", "solid/tabs", "solid/menu", "core/multi-primitive"]);
+  assert.deepEqual(fixtureIds, ["react/tabs", "react/menu", "svelte/tabs", "svelte/menu", "svelte/button", "svelte/input", "svelte/textarea", "svelte/badge", "svelte/label", "solid/tabs", "solid/menu", "core/multi-primitive"]);
   const { budgets, errors } = parseBudgets(JSON.parse(readFileSync(DEFAULT_BUDGETS_PATH, "utf8")), fixtureIds);
   assert.deepEqual(errors, []);
   assert.equal(budgets.size, fixtureIds.length);
@@ -53,11 +54,11 @@ test("the multi-primitive fixture requires exactly one copy of the core error ta
   }
 });
 
-test("a stored budget is the measured size plus 10%, rounded up", () => {
+test("a stored budget is the measured size plus 10%, rounded up, and 5% for the simple Svelte parts", () => {
   const document = JSON.parse(readFileSync(DEFAULT_BUDGETS_PATH, "utf8"));
   for (const id of fixtureIds) {
     const entry = document.fixtures[id];
-    assert.equal(entry.budgetGzipBytes, budgetFor(entry.measuredGzipBytes), id);
+    assert.equal(entry.budgetGzipBytes, budgetFor(entry.measuredGzipBytes, id.startsWith("svelte/") && !["svelte/tabs", "svelte/menu"].includes(id) ? 0.05 : undefined), id);
   }
   assert.equal(budgetFor(1000), 1100);
   assert.equal(budgetFor(1001), 1102);
@@ -294,4 +295,43 @@ test("one public @uifn/svelte/dom-bindings installer bundles only its own kind o
   const hits = Object.fromEntries(findUnrelatedPrimitiveCode(source, "menu").map((hit) => [hit.primitive, hit.markers]));
   assert.deepEqual(hits, {});
   assert.ok(source.includes("create menu DOM binding"), "the menu installer itself is bundled");
+});
+
+test("each styled Svelte fixture gets 5% headroom and rejects rendered DOM code in any chunk", () => {
+  const ids = ["svelte/button", "svelte/input", "svelte/textarea", "svelte/badge", "svelte/label"];
+  const recorded = recordBudgets(ids.map((fixture) => ({ fixture, gzipBytes: 1001 })));
+  const main = {
+    fileName: "main.js",
+    modules: { "/app/button.ts": { renderedLength: 40 }, "/uifn/dom/dist/index.mjs": { renderedLength: 0 } },
+  };
+  for (const id of ids) {
+    assert.ok(fixtureIds.includes(id));
+    assert.deepEqual(recorded.fixtures[id], { headroom: 0.05, measuredGzipBytes: 1001, budgetGzipBytes: 1052 });
+    const check = (modules) => evaluateFixture({ id, gzipBytes: 1, budget: 2, source: "export{}", modules });
+    assert.deepEqual(check(renderedModules([main])), []);
+    assert.equal(check([])[0].code, "UIFN_BUNDLE_MODULES_MISSING");
+    for (const name of [
+      ...["focus-scope", "focusable", "layers", "modal", "positioning", "popup"].map((part) => `/uifn/dom/src/${part}.ts`),
+      "/node_modules/@uifn/dom/dist/index.mjs", "/uifn/dom/dist/index.mjs?import",
+      "C:\\node_modules\\tabbable\\dist\\index.esm.js", "/node_modules/@floating-ui/dom/dist/floating-ui.dom.mjs",
+    ]) {
+      const lazy = { fileName: "lazy.js", modules: { [name]: { renderedLength: 12 } } };
+      assert.deepEqual(check(renderedModules([main, lazy])), [
+        { code: "UIFN_BUNDLE_STATIC_DOM", fixture: id, id: name, chunk: "lazy.js", renderedLength: 12 },
+      ]);
+    }
+  }
+});
+
+test("a real styled Button bundle excludes the DOM modules retained by Menu", async () => {
+  requireBuiltAdapters();
+  const fixtures = listFixtures();
+  const button = fixtures.find(({ id }) => id === "svelte/button");
+  const menu = fixtures.find(({ id }) => id === "svelte/menu");
+  const check = (modules) => evaluateFixture({ ...button, modules, source: "", gzipBytes: 1, budget: 2 });
+  const { modules } = await buildFixture(button);
+  assert.ok(modules.some(({ id }) => id.includes("ButtonRoot.svelte")), "the styled wrapper must be present");
+  assert.deepEqual(check(modules), []);
+  const failures = check((await buildFixture(menu)).modules);
+  assert.ok(failures.some(({ code }) => code === "UIFN_BUNDLE_STATIC_DOM"), "the check must detect the Menu platform");
 });

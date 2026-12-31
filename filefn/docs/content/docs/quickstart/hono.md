@@ -113,5 +113,5 @@ const client = createFileFnClient({
 
 ## Next steps
 
-- [Core Concepts › Architecture](../core-concepts/architecture) — what the router actually does.
-- [Frameworks › Hono](../frameworks/hono) — production-grade integration with rate limiting, CSRF, and Hono middleware.
+- [Core Concepts › Architecture](https://filefn.com/docs/core-concepts/architecture) — what the router actually does.
+- [Frameworks › Hono](https://filefn.com/docs/frameworks/hono) — production-grade integration with rate limiting, CSRF, and Hono middleware.

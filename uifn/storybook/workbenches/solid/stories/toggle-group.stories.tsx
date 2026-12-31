@@ -8,7 +8,7 @@ const meta = {
   title: "Stable/ToggleGroup",
   component: StoryHarness,
   tags: ['autodocs'],
-  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"toggle-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"a2db9c3f2fe428403d75cc8be8014575c21240cc7083926896ec6151896f5502","registryCatalogSha256":"37d93d60d9e797badae16aad41a8ee35d0b01c3a774e3c3143282eafe9f68fdc","certification":"semantic-parity-complete-external-compatibility-pending"} },
+  parameters: { controls: { disable: true }, uifnCompatibility: {"primitive":"toggle-group","canonicalVersion":"1.0.0","registryVersion":"0.0.1","frameworks":["react","svelte","solid"],"sourcePolicy":"clean-room","definitionSha256":"23630658a170a89465895e10fbdec01780f32804e4ae3c401a896d1679b8bc6e","registryCatalogSha256":"b24a90bd60e98404493cf4e512f3501ed6ca2c12a1e35054f1fc3e0a0feaa9f0","certification":"semantic-parity-complete-external-compatibility-pending"} },
 };
 export default meta;
 

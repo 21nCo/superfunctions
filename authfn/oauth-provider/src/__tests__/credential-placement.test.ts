@@ -363,24 +363,55 @@ describe('OAuth provider credential placements', () => {
 
   it('retires an exchange\'s index write that lands after the exchange gave up', async () => {
     const beforePut = { value: null as ((credentialHash: string) => Promise<void>) | null };
-    const { index, us } = await createCells({ beforePut });
+    const onRetire: IndexFaults['onRetire'] = { value: null };
+    const { index, us } = await createCells({ beforePut, onRetire });
     const code = (await us.authorize()).searchParams.get('code')!;
     const late: string[] = [];
-    let landed!: () => void;
-    const landing = new Promise<void>((resolve) => { landed = resolve; });
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const retired = new Set<string>();
+    onRetire.value = (hash) => { retired.add(hash); };
     beforePut.value = async (credentialHash) => {
       late.push(credentialHash);
-      await new Promise((resolve) => setTimeout(resolve, AUTHFN_PLACEMENT_RETIREMENT_DEADLINE_MS + 200));
-      landed();
+      await blocked;
+    };
+
+    try {
+      expect((await us.exchange(code)).status).toBe(503);
+      expect(late).toHaveLength(2);
+      expect(new Set(late).size).toBe(2);
+    } finally {
+      release();
+    }
+    await vi.waitFor(async () => {
+      for (const hash of late) {
+        expect(retired.has(hash) && await index.resolve(hash) === null).toBe(true);
+      }
+    });
+  }, 15_000);
+
+  it('retires the other token placement when one write rejects without spending the code', async () => {
+    const beforePut: IndexFaults['beforePut'] = { value: null };
+    const onRetire: IndexFaults['onRetire'] = { value: null };
+    const { index, us } = await createCells({ beforePut, onRetire });
+    const code = (await us.authorize()).searchParams.get('code')!;
+    const attempted: string[] = [];
+    const retired = new Set<string>();
+    onRetire.value = (hash) => { retired.add(hash); };
+    beforePut.value = async (hash) => {
+      attempted.push(hash);
+      if (attempted.length === 2) throw new Error('test index write failed');
     };
 
     expect((await us.exchange(code)).status).toBe(503);
-    await landing;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    // The staged token was never returned; its late entry does not route.
-    expect(late).toHaveLength(1);
-    expect(await index.resolve(late[0])).toBeNull();
-  }, 15_000);
+    expect(attempted).toHaveLength(2);
+    await vi.waitFor(async () => {
+      expect(retired).toEqual(new Set(attempted));
+      expect(await index.resolve(attempted[0])).toBeNull();
+    });
+    beforePut.value = null;
+    expect((await us.exchange(code)).status).toBe(200);
+  });
 
   it('answers a refresh without waiting on a hanging retirement of the spent token', async () => {
     const retires = { value: 'ok' as 'ok' | 'fail' | 'hang' };

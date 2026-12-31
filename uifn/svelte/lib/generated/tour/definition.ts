@@ -1,8 +1,9 @@
 import { createTourController, type TourProps } from '@uifn/core/primitives/tour';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { uifnTourOverlayAdapterBinding } from '@uifn/dom';
 
-export const TourDefinition: SveltePrimitiveDefinition<TourProps> = {
+export const TourDefinition: SvelteGeneratedDefinition<TourProps> = {
   name: 'Tour',
   family: 'modal-overlay',
   kind: 'interactive-controller',
@@ -10,5 +11,6 @@ export const TourDefinition: SveltePrimitiveDefinition<TourProps> = {
   inputNames: ["open","defaultOpen","step","defaultStep","steps","modal"],
   contextKey: Symbol('uifn.Tour'),
   createController: createTourController as never,
+  domMount: svelteDomMount,
   domBindings: [uifnTourOverlayAdapterBinding],
 };

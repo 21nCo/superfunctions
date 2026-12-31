@@ -6,6 +6,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
@@ -16,10 +18,12 @@
     },
     "test": {
       "dependsOn": ["^build", "build"],
-      "env": ["CI"],
+      "env": ["CI", "SUPERFUNCTIONS_TEST_MYSQL_URL", "SUPERFUNCTIONS_TEST_POSTGRES_URL", "SUPERFUNCTIONS_TEST_PRISMA_CLI"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",
@@ -32,6 +36,8 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**",
         "$TURBO_ROOT$/packages/config/src/**",
         "$TURBO_ROOT$/packages/http/src/**",
         "$TURBO_ROOT$/packages/middleware/src/**",

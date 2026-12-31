@@ -21,7 +21,10 @@ export interface Workspaces {
   catalogs: Catalogs;
 }
 
-type MemberDependencies = Record<string, Partial<Record<DependencySection, Record<string, string>>>>;
+type MemberDependencies = Record<string, {
+  dependencies: Partial<Record<DependencySection, Record<string, string>>>;
+  manifestPath: string | null;
+}>;
 
 /** @internal The child sends the unnamed Yarn catalog separately because IPC omits symbols. */
 export type WorkspaceScanResult = Workspaces & { unnamedYarnCatalog?: Catalog; memberDependencies?: MemberDependencies };

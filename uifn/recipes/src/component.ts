@@ -1,6 +1,8 @@
 import { toCssStyleString } from '../../adapter-kit/src/merge-props';
 
 export type ComponentRecipeVariant = 'default' | 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'danger-outline' | 'destructive' | 'success' | 'link';
+/** Badge also takes the warning and info tones. */
+export type BadgeRecipeVariant = ComponentRecipeVariant | 'warning' | 'info';
 export type ComponentRecipeSize = 'sm' | 'md' | 'lg' | 'icon-sm' | 'icon-md' | 'icon-lg' | number;
 export type ComponentRecipeDensity = 'compact' | 'comfortable' | 'spacious';
 type ComponentRecipeStyleObject = Record<string, string | number | undefined>;
@@ -9,8 +11,8 @@ export type ComponentRecipeClasses = Readonly<Record<string, string | undefined>
 export type ComponentRecipeStyles = Readonly<Record<string, ComponentRecipeStyleObject | undefined>>;
 
 /** Styling props consumed by generated framework wrappers without catalog metadata. */
-export interface ComponentRecipeProps {
-  variant?: ComponentRecipeVariant;
+export interface ComponentRecipeProps<Variant extends string = ComponentRecipeVariant> {
+  variant?: Variant;
   size?: ComponentRecipeSize;
   density?: ComponentRecipeDensity;
   unstyled?: boolean;
@@ -19,7 +21,9 @@ export interface ComponentRecipeProps {
   style?: ComponentRecipeStyleObject;
 }
 
-export interface OpenComponentRecipeOptions extends Omit<ComponentRecipeProps, 'style'> {
+export type BadgeRecipeProps = ComponentRecipeProps<BadgeRecipeVariant>;
+
+export interface OpenComponentRecipeOptions extends Omit<BadgeRecipeProps, 'style'> {
   style?: ComponentRecipeStyle;
   className?: string;
   vars?: Record<`--uifn-${string}`, string>;

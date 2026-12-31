@@ -354,9 +354,9 @@ describe.each(['syncValue', 'items and value', 'items only', 'item repair'] as c
 });
 
 it('finds a replacement by id in the original shadow root after the event target disconnects', () => {
-  const { window } = new JSDOM('<div></div>');
+  const dom = new JSDOM('<div></div>');
   try {
-    const root = window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
+    const root = dom.window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
     const radio = '<button id="banana" data-value="custom-banana">Banana</button>';
     root.innerHTML = '<button>Apple</button>' + radio;
     const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: root.firstElementChild }).focus('banana', 'banana');
@@ -367,7 +367,7 @@ it('finds a replacement by id in the original shadow root after the event target
 
     expect(root.activeElement?.id).toBe('banana');
   } finally {
-    window.close();
+    dom.window.close();
   }
 });
 
@@ -414,6 +414,33 @@ it('settles a different controlled value after focus left the radio group', () =
   controller.destroy();
 });
 
+it.each(['Tab entry', 'arrow movement'])('keeps the reached radio as the Tab stop until departure after %s', async (entry) => {
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button><button>Outside</button>');
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+  const [apple, banana, outside] = Array.from(dom.window.document.querySelectorAll('button'));
+  try {
+    for (const [key, button] of [['apple', apple!], ['banana', banana!]] as const) {
+      button.id = item(key).id!;
+      button.dataset.value = key;
+      button.addEventListener('focus', (event) => item(key).on?.focus?.(event));
+      button.addEventListener('blur', (event) => item(key).on?.blur?.(event));
+    }
+    apple!.focus();
+    if (entry === 'arrow movement') press('ArrowDown', { currentTarget: apple });
+    controller.update({ value: 'date' });
+    expect(item(entry === 'Tab entry' ? 'apple' : 'banana').tabIndex).toBe(0);
+    expect(item('date').tabIndex).toBe(-1);
+
+    outside!.focus();
+    await Promise.resolve();
+    expect(item('date').tabIndex).toBe(0);
+    expect(dom.window.document.activeElement).toBe(outside);
+  } finally {
+    controller.destroy();
+    dom.window.close();
+  }
+});
+
 it('settles an unrelated value after a single arrow request while focus remains in the group', () => {
   const onValueChange = vi.fn();
   const { controller, press } = setup('RadioGroup', { value: 'apple', onValueChange });
@@ -436,11 +463,11 @@ it.each(['Enter', ' '])('reports one controlled segment choice when %j activates
 });
 
 it('chooses the reached radio when its focus handler synchronously replaces its button', () => {
-  const { window } = new JSDOM('<button>Apple</button><button>Banana</button>');
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button>');
   const onValueChange = vi.fn();
   const { controller, item, press } = setup('RadioGroup', { onValueChange });
   try {
-    const [apple, original] = Array.from(window.document.querySelectorAll('button'));
+    const [apple, original] = Array.from(dom.window.document.querySelectorAll('button'));
     original!.id = item('banana').id!;
     const replacement = original!.cloneNode(true);
     original!.addEventListener('focus', () => {
@@ -451,11 +478,11 @@ it('chooses the reached radio when its focus handler synchronously replaces its 
     press('ArrowDown', { currentTarget: apple });
 
     expect(controller.state.value).toBe('banana');
-    expect(window.document.activeElement === replacement).toBe(true);
+    expect(dom.window.document.activeElement === replacement).toBe(true);
     expect(onValueChange.mock.calls).toEqual([['banana']]);
   } finally {
     controller.destroy();
-    window.close();
+    dom.window.close();
   }
 });
 

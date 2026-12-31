@@ -31,11 +31,11 @@ interface FileVersionRecord {
 }
 ```
 
-`storageKey` may be shared across versions when [Dedup](./dedup) is on.
+Versions stored by an earlier FileFn with [Dedup](https://filefn.com/docs/features/dedup) on may share a `storageKey`.
 
 ## Why versioning?
 
-Versioning is free in filefn. You don't pay for it unless you actually keep old versions around (and dedup further reduces the cost when uploads are byte-identical).
+Versioning is free in filefn. You don't pay for it unless you actually keep old versions around.
 
 Common patterns:
 
@@ -55,7 +55,7 @@ const targetVersion = pickTargetVersion(versions.data.versions);
 await db.update("filefn_files", { currentVersionId: targetVersion.versionId }, { fileId });
 ```
 
-`@filefn/server` exposes a typed `fileService.updateCurrentVersion(...)` for this — see [SDKs › Server](../sdk/server).
+`@filefn/server` exposes a typed `fileService.updateCurrentVersion(...)` for this — see [SDKs › Server](https://filefn.com/docs/sdk/server).
 
 ## Pruning old versions
 
@@ -74,7 +74,7 @@ for (const v of old) {
 }
 ```
 
-When dedup is on, check that no other version references the same `storageKey` before deleting bytes.
+Check that no other version references the same `storageKey` before deleting bytes.
 
 ## Render intents and versions
 

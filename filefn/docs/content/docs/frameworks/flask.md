@@ -60,7 +60,7 @@ app.route("/filefn/<path:subpath>", methods=["GET", "POST", "PUT", "DELETE", "PA
 
 ## Async Flask (Quart-style)
 
-If you'd rather not bridge sync-to-async, use `quart` (a Flask-shaped async framework). The integration is identical to FastAPI — see [FastAPI](./fastapi).
+If you'd rather not bridge sync-to-async, use `quart` (a Flask-shaped async framework). The integration is identical to FastAPI — see [FastAPI](https://filefn.com/docs/frameworks/fastapi).
 
 ## CSRF
 
@@ -68,4 +68,4 @@ Flask-WTF or your own CSRF middleware for state-changing routes (`POST`, `PUT`, 
 
 ## See also
 
-- [Quickstart › Flask](../quickstart/flask) — minimal version.
+- [Quickstart › Flask](https://filefn.com/docs/quickstart/flask) — minimal version.
