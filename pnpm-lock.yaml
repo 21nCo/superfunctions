@@ -9676,6 +9676,34 @@ importers:
         specifier: ^5.4.21
         version: 5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)
 
+  uifn/lint:
+    dependencies:
+      '@superfunctions/lint':
+        specifier: 0.1.0
+        version: link:../../packages/lint
+      '@uifn/recipes':
+        specifier: 0.0.19
+        version: link:../recipes
+      '@uifn/tokens':
+        specifier: 0.0.8
+        version: link:../tokens
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      '@uifn/theme-tailwind':
+        specifier: 0.0.23
+        version: link:../theme-tailwind
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.35)(supports-color@10.2.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.8.3)
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.8)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@22.20.8)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
   uifn/patterns:
     dependencies:
       '@uifn/components':

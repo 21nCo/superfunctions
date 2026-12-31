@@ -283,6 +283,7 @@
     "uifn-core": "public",
     "uifn-design": "public",
     "uifn-dom": "public",
+    "uifn-lint": "public",
     "uifn-patterns": "public",
     "uifn-react": "public",
     "uifn-recipes": "public",
