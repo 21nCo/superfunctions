@@ -7,6 +7,15 @@ A function defines the tables its features need. Your application supplies a dat
 
 ## From request to rows
 
+```mermaid
+flowchart TD
+  accTitle: From HTTP request to database rows
+  A[Framework HTTP adapter] --> B[Router]
+  B --> C[Function service checks access]
+  C --> D[Database adapter]
+  D --> E[(Database)]
+```
+
 | Step | What it does |
 | --- | --- |
 | Framework adapter | Passes the incoming request to the function's router and sends back its response. |
@@ -15,6 +24,8 @@ A function defines the tables its features need. Your application supplies a dat
 | Database | Stores the rows and enforces constraints such as uniqueness and foreign keys. |
 
 A shared connection can serve more than one function. Keep each function's namespace and schema mapping consistent across CLI configuration and server startup. Treat the function's tables as part of its API contract. Use the function's service API for writes that must preserve its invariants.
+
+Configure database timeouts at the driver or adapter boundary. Keep retry budgets in one place near that boundary. For example, retry a PostgreSQL serialization failure by rerunning the entire transaction. If the connection drops during commit, check the outcome before retrying a write that could have succeeded. See the [database adapter reference](/docs/packages/data-files/db) for the selected dialect and transaction capabilities.
 
 ## Find who owns the migration
 
