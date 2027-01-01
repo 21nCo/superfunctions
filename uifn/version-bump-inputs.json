@@ -42,6 +42,11 @@
         "uifn/tokens/src": "tsconfig paths for type-checking; tsup keeps the @uifn/tokens dependency external."
       }
     },
+    "@uifn/lint": {
+      "references": {
+        "scripts/build-outside-turbo.mjs": "prepack builds the workspace dependencies whose types the build reads; nothing from it is packed."
+      }
+    },
     "@uifn/components": {
       "inputs": {
         "uifn/catalog/generated/catalog.json": "scripts/split-styles.mjs names the per-component style files in dist/styles after the catalog's components."
@@ -79,7 +84,10 @@
       },
       "excluded": {
         "catalog": "Hook, pattern and sf catalog JSON for the experimental lanes, read by scripts/generate-uifn-phase-17.mjs (which writes storybook workbenches and docs) and verify-uifn-* scripts. Not in files and src does not import it.",
-        "generated": "Repository copies written by scripts/generate-uifn-phase-16.mjs and the release-signing workflow (scripts/sign-uifn-registry-kms.mjs). The shipped copies are src/generated/*.ts, which count. Not in files and src does not import it.",
+        "generated/catalog-signature.json": "Repository copy written by the release-signing workflow (scripts/sign-uifn-registry-kms.mjs). The shipped copy is src/generated/signature.ts, which counts. Not in files and src does not import it.",
+        "generated/catalog.json": "Repository copy written by scripts/generate-uifn-phase-16.mjs. The shipped copy is src/generated/catalog.ts, which counts. Not in files and src does not import it. generated/own-versions.json is not excluded: src/build-registry.ts bundles it.",
+        "generated/delivery-manifest.json": "Hashes of the generated files, written by scripts/generate-uifn-phase-16.mjs and read by scripts/verify-uifn-phase-16.mjs. Not in files and src does not import it.",
+        "generated/templates": "Repository copies written by scripts/generate-uifn-phase-16.mjs. The shipped copies are in src/generated/catalog.ts, which counts. Not in files and src does not import it.",
         "schemas": "component.schema.json is not in files, and nothing in src or the build reads it.",
         "trust": "Pinned KMS signing public key read by scripts/verify-uifn-phase-16.mjs; src/trust-root.ts carries the same key, and the signature ships through src/generated/signature.ts. Not in files."
       }

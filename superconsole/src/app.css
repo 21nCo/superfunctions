@@ -1,6 +1,15 @@
-@tailwind base;
+/*
+ * Rules outside a layer beat every layered rule. Tailwind's reset and the UIfn preset's recipe classes
+ * therefore sit in a layer below UIfn's component styles, which +layout.svelte imports after this file.
+ */
+@layer tailwind, uifn;
+
+@layer tailwind {
+  @tailwind base;
+  @tailwind utilities;
+}
+
 @tailwind components;
-@tailwind utilities;
 
 @layer base {
   :root {
@@ -447,7 +456,7 @@
   }
 
   .module-card [data-uifn-part='header'] {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr);
   }
 
   .module-card [data-uifn-part='title'],
@@ -456,7 +465,8 @@
   }
 
   .module-card [data-uifn-part='action'] {
-    grid-column: 3;
+    grid-column: 2;
+    grid-row: auto;
   }
 
   .module-card__mark,
@@ -663,6 +673,9 @@
     @apply border-0 bg-transparent shadow-none outline-none;
   }
 
+  /* UIfn's own placeholder colour is close to typed text. */
+  [data-uifn-part]::placeholder { color: var(--uifn-color-text-muted); }
+
   .resource-toolbar__count {
     @apply px-2 text-xs;
     color: var(--uifn-color-text-muted);
@@ -858,6 +871,12 @@
     @apply mt-3 flex justify-end gap-2;
   }
 
+  /* UIfn sizes this button for an icon; here it holds the word Cancel. */
+  .action-dialog__actions [data-uifn-part='close'] {
+    inline-size: auto;
+    @apply px-2 text-sm;
+  }
+
   .filter-pills {
     @apply mb-4 flex flex-wrap gap-1;
   }
@@ -968,8 +987,13 @@
 
   .operation-card [data-uifn-part='header'],
   .tool-card [data-uifn-part='header'] {
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
   }
+
+  .operation-card [data-uifn-part='title'],
+  .tool-card [data-uifn-part='title'],
+  .search-result [data-uifn-part='title'] { overflow-wrap: anywhere; }
 
   .operation-card [data-uifn-part='title'],
   .operation-card [data-uifn-part='description'],
@@ -1039,6 +1063,8 @@
     @apply text-base;
   }
 
+  .global-search [data-uifn-component='button'] { @apply shrink-0; }
+
   .search-results-heading {
     @apply mb-3 flex items-center gap-1.5 text-sm;
   }
@@ -1046,7 +1072,8 @@
   .search-results-heading span { color: var(--uifn-color-text-muted); }
 
   .search-result [data-uifn-part='header'] {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
   }
 
   .search-result [data-uifn-part='title'],
@@ -1096,6 +1123,12 @@
   .command-dialog [data-uifn-component='command'] {
     inline-size: 100%;
     @apply border-0 shadow-none;
+  }
+
+  /* The search row has its own icon. */
+  .command-dialog [data-uifn-component='command']::before,
+  .command-dialog [data-uifn-component='command']::after {
+    content: none;
   }
 
   .command-dialog__search {

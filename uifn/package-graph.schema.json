@@ -10,7 +10,7 @@
     "graphId": { "const": "uifn-1.0-stable-dag" },
     "stableFrameworks": { "const": ["react", "svelte", "solid"] },
     "removedFrameworks": { "const": ["vue", "angular"] },
-    "stable": { "type": "array", "minItems": 16, "maxItems": 16, "items": { "$ref": "#/$defs/publicNode" } },
+    "stable": { "type": "array", "minItems": 17, "maxItems": 17, "items": { "$ref": "#/$defs/publicNode" } },
     "experimental": { "type": "array", "minItems": 5, "maxItems": 5, "items": { "$ref": "#/$defs/experimentalNode" } },
     "private": { "type": "array", "items": { "$ref": "#/$defs/privateNode" } },
     "removed": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/removedNode" } }

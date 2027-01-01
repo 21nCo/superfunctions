@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.54
+
+- Keep the UIfn front door, Core and Registry aligned at 0.0.54.
+- Run `@uifn/registry` 0.0.54, whose signed catalog no longer changes when only UIfn package versions do.
+
 ## 0.0.53
 
 - Run the registry CLI with the updated Solid preset dependencies.

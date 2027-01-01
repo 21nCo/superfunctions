@@ -68,11 +68,20 @@ test('catalog build emits identical bytes and metadata for every canonical primi
     ['pagination', 'list', 'ellipsis'],
     ['menu', 'group', 'item'],
     ['context-menu', 'submenuContent', 'item'],
+    // These compositions join the fixture parents, which stay listed.
+    ['select', 'root', 'trigger'],
+    ['select', 'control', 'trigger'],
+    ['combobox', 'root', 'input'],
+    ['combobox', 'control', 'input'],
+    ...['combobox', 'menu', 'context-menu'].flatMap((id) => [[id, 'root', 'content'], [id, 'positioner', 'content']]),
   ]) {
     assert.ok(slot(id, parent).allowedChildren.includes(child), `${id}.${parent} accepts ${child}`);
   }
-  for (const [id, name] of [['pagination', 'pageTrigger'], ['carousel', 'item'], ['carousel', 'indicator']]) {
+  for (const [id, name] of [['pagination', 'pageTrigger'], ['carousel', 'item'], ['carousel', 'indicator'], ['marquee', 'item']]) {
     assert.deepEqual(slot(id, name).props, [{ name: 'value', type: 'number', required: true }]);
+  }
+  for (const name of ['scrollbar', 'thumb']) {
+    assert.deepEqual(slot('scroll-area', name).props, [{ name: 'value', type: '"horizontal" | "vertical"', required: true }]);
   }
 
   const badge = metadata.primitives.find(({ id }) => id === 'badge');
@@ -81,6 +90,7 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   for (const [id, name, type] of [
     ['accordion', 'value', 'string | string[]'],
     ['accordion', 'defaultValue', 'string | string[]'],
+    ['accordion', 'orientation', '"horizontal" | "vertical"'],
     ['button', 'type', '"button" | "submit" | "reset"'],
     ['checkbox', 'checked', 'boolean | "indeterminate"'],
     ['checkbox', 'defaultChecked', 'boolean | "indeterminate"'],
@@ -123,15 +133,13 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
   const first = createCanvasMetadata(primitives, catalog);
   assert.equal(catalog.canvasMetadataSha256, sha256(first));
   writeFileSync(materializedCatalog, '{');
-  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges, so say it here.
-  generate('--write', '--canvas-metadata', '--package-peer-ranges');
+  // An unreadable catalog no longer tells the generator that it uses the packages' peer ranges and leaves our own versions out, so say it here.
+  generate('--write', '--canvas-metadata', '--package-peer-ranges', '--unsigned-own-versions');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
 
-  // Simulate preserving this exact payload while landing a generator revision ahead of the next signing run.
+  // The catalog has no generator fingerprint, so a generator revision ahead of the next signing run keeps this exact payload.
   const generator = path.join(directory, deliveryGenerator);
-  const pin = JSON.stringify([sha256(bytes), catalog.generatorSha256]);
-  const revisedSource = readFileSync(generator, 'utf8').replace('const signedCatalogs = [', `const signedCatalogs = [
-  ${pin},`);
+  const revisedSource = `${readFileSync(generator, 'utf8')}// test revision\n`;
   writeFileSync(generator, revisedSource);
   generate('--write');
   assert.deepEqual(readFileSync(materializedCatalog), bytes);
@@ -153,6 +161,10 @@ test('registry generation binds metadata bytes to the signed catalog', (t) => {
 
   const recipes = path.join(directory, recipesPath);
   writeFileSync(recipes, JSON.stringify({ ...JSON.parse(readFileSync(recipes)), version: '99.0.1' }));
+  generate('--write');
+  assert.deepEqual(readFileSync(materializedCatalog), bytes);
+  const solid = path.join(directory, 'uifn/solid/package.json');
+  writeFileSync(solid, JSON.stringify({ ...JSON.parse(readFileSync(solid)), peerDependencies: { 'solid-js': '>=1.9.5 <2' } }));
   generate('--write');
   const otherCatalog = JSON.parse(readFileSync(materializedCatalog));
   const otherMetadata = createCanvasMetadata(primitives, otherCatalog);
@@ -312,6 +324,8 @@ test('package peer ranges accept only SemVer ranges for the known framework peer
 const ownNames = ['components', 'recipes', 'react', 'svelte', 'solid'];
 const ownVersionsPath = 'uifn/registry/generated/own-versions.json';
 const catalogModulePath = 'uifn/registry/src/generated/catalog.ts';
+const signaturePath = 'uifn/registry/generated/catalog-signature.json';
+const signatureModulePath = 'uifn/registry/src/generated/signature.ts';
 const deliveryManifestPath = 'uifn/registry/generated/delivery-manifest.json';
 
 function signedCheckout(t) {
@@ -324,10 +338,9 @@ function signedCheckout(t) {
 test('a plain registry write reproduces the signed catalog byte for byte', (t) => {
   const { generate, written } = signedCheckout(t);
   generate('--write');
-  for (const relative of [catalogPath, catalogModulePath, deliveryManifestPath]) {
+  for (const relative of [catalogPath, ownVersionsPath, catalogModulePath, deliveryManifestPath]) {
     assert.ok(written(relative).equals(read(relative)), relative);
   }
-  assert.throws(() => written(ownVersionsPath), { code: 'ENOENT' });
   const signature = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
   const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
   assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), signature, trustRoot).ok, true);
@@ -407,6 +420,50 @@ export const REGISTRY_CATALOG_PAYLOAD_JSON: string = ${JSON.stringify(bytes.toSt
       }
     }
     assert.match(catalog.generatorSha256, /^[0-9a-f]{64}$/);
+  }
+});
+
+test('a bump of our own packages keeps the catalog and its signature, and any other change breaks the signature', (t) => {
+  const { directory, generate, written, setVersion } = signedCheckout(t);
+  generate('--write');
+  const bytes = written(catalogPath);
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pem = publicKey.export({ format: 'pem', type: 'spki' });
+  const signature = {
+    schemaVersion: REGISTRY_SIGNATURE_SCHEMA_VERSION,
+    algorithm: 'Ed25519',
+    domain: REGISTRY_SIGNATURE_DOMAIN,
+    keyId: registryKeyId(publicKey),
+    catalogSha256: sha256(bytes),
+    signatureBase64: sign(null, registrySigningInput(bytes), privateKey).toString('base64'),
+  };
+  const signatureFiles = [
+    [signaturePath, `${JSON.stringify(signature, null, 2)}\n`],
+    [signatureModulePath, `export const REGISTRY_SIGNATURE = ${JSON.stringify(signature, null, 2)} as const;\n`],
+  ];
+  for (const [relative, contents] of signatureFiles) writeFileSync(path.join(directory, relative), contents);
+  for (const [index, name] of ownNames.entries()) {
+    setVersion(name, `99.0.${index}`);
+    generate('--write');
+    assert.ok(written(catalogPath).equals(bytes), `catalog after a bump of ${name}`);
+    for (const [relative, contents] of signatureFiles) assert.ok(written(relative).equals(Buffer.from(contents)), `${relative} after a bump of ${name}`);
+    assert.equal(verifyRegistrySignatureEnvelope(written(catalogPath), JSON.parse(written(signaturePath)), pem).ok, true);
+    assert.equal(JSON.parse(written(ownVersionsPath))[`@uifn/${name}`], `99.0.${index}`);
+  }
+
+  const committed = JSON.parse(read('uifn/registry/generated/catalog-signature.json'));
+  const trustRoot = read('uifn/registry/trust/registry-ed25519-public.pem').toString('utf8');
+  for (const [field, change] of [
+    ['template', ({ frameworks }) => { frameworks.react.files[0].contents += '\n'; }],
+    ['path', ({ frameworks }) => { frameworks.react.files[0].destination = 'components/uifn/react/other.ts'; }],
+    ['licence', (artifact) => { artifact.license = 'Apache-2.0'; }],
+    ['version of another package', ({ frameworks }) => { frameworks.solid.dependencies.find(({ name }) => name === 'solid-js').version = '>=1.0.0 <2'; }],
+  ]) {
+    const catalog = JSON.parse(bytes);
+    change(catalog.artifacts[0]);
+    const changed = `${JSON.stringify(catalog, null, 2)}\n`;
+    assert.equal(verifyRegistrySignatureEnvelope(changed, signature, pem).reason, 'digest-mismatch', field);
+    assert.equal(verifyRegistrySignatureEnvelope(changed, committed, trustRoot).ok, false, `${field} with the committed signature`);
   }
 });
 

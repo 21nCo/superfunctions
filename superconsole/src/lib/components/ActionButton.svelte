@@ -288,7 +288,7 @@
               <DialogClose disabled={running}>Cancel</DialogClose>
               <ButtonRoot
                 type="submit"
-                variant={action.tone === 'danger' ? 'destructive' : 'primary'}
+                variant={action.tone === 'danger' ? 'danger' : 'primary'}
                 disabled={running}
                 loading={running}
               >

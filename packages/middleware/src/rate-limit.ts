@@ -13,8 +13,18 @@ export interface RateLimitConfig {
   persistence?: Adapter | KVStoreAdapter;
   atomicStore?: AtomicKVStoreAdapter;
   algorithm?: RateLimitAlgorithm;
-  /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`. */
+  /** Use epoch-aligned counters for fixed windows. Requires an atomic store with `incr`, except with `compact` counters. */
   fixedWindowAlignment?: 'first-hit' | 'epoch';
+  /**
+   * How epoch-aligned counters are stored. `retained` (default) puts the window
+   * duration in the key and keeps the counter past the end of its window.
+   * `compact` stores a plain number at `<keyPrefix><key>:<window number>` that
+   * expires one window duration after its last hit. Give each key one duration,
+   * because the key does not hold it. Without an `atomicStore`, `compact` reads
+   * and writes the number in `persistence`: checks of one limiter are counted
+   * exactly, and limiters that share the store may miss each other's hits.
+   */
+  epochCounterFormat?: 'retained' | 'compact';
   /** Highest `cost` a `check` may pass. An integer from 1 to 1,000,000, 1000 by default. */
   maxCost?: number;
   /**
@@ -94,6 +104,7 @@ export type RateLimitUnweightedPath =
   | 'atomic-epoch'
   | 'atomic-first-hit'
   | 'check-many'
+  | 'persisted-epoch'
   | 'sliding-window'
   | 'token-bucket';
 
@@ -291,6 +302,7 @@ function parseEpochCount(value: string | null): number {
 export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   const now = config.now ?? Date.now;
   const epochAligned = config.fixedWindowAlignment === 'epoch';
+  const compact = config.epochCounterFormat === 'compact';
   const {
     windowMs,
     maxRequests,
@@ -304,11 +316,15 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     component = 'rate-limit',
   } = config;
 
+  if (compact && !epochAligned) {
+    throw new Error('RATE_LIMIT_COMPACT_REQUIRES_EPOCH');
+  }
   if (epochAligned) {
     if (algorithm !== 'fixed-window') {
       throw new Error('RATE_LIMIT_EPOCH_REQUIRES_FIXED_WINDOW');
     }
-    if (typeof atomicStore?.incr !== 'function') {
+    const persisted = compact && !atomicStore && config.persistence;
+    if (!persisted && typeof atomicStore?.incr !== 'function') {
       throw new Error('RATE_LIMIT_ATOMIC_INCR_REQUIRED');
     }
   } else if (atomicStore && typeof atomicStore.compareAndSet !== 'function') {
@@ -319,6 +335,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   }
   const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
     ? algorithm
+    : epochAligned && !atomicStore ? 'persisted-epoch'
     : !atomicStore || typeof (atomicStore as WeightedIncrement).incrIfAtMost === 'function' ? undefined
       : epochAligned ? 'atomic-epoch' : 'atomic-first-hit';
   const observability = normalizeObservability(observabilityInput)?.child({ component });
@@ -399,10 +416,22 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const duration = Math.max(1, Math.round(durationMs));
     const epoch = Math.floor(currentTime / duration);
     return {
-      key: `${key}:epoch:${duration}:${epoch}`,
+      key: compact ? `${key}:${epoch}` : `${key}:epoch:${duration}:${epoch}`,
       end: (epoch + 1) * duration,
       duration,
     };
+  }
+
+  /** Compact counters of different windows are independent, so each has its own lock. */
+  function lockKey(key: string, currentTime: number, durationMs: number): string {
+    return compact ? epochWindow(key, currentTime, durationMs).key : key;
+  }
+
+  /** Adds 1 to a counter in `persistence`. The caller holds the counter's lock. */
+  async function incrementPersisted(key: string, ttlSeconds: number): Promise<{ value: number }> {
+    const value = parseEpochCount(await kv.get(key)) + 1;
+    if (Number.isSafeInteger(value)) await kv.set({ key, value: String(value), ttlSeconds });
+    return { value };
   }
 
   async function evaluateEpochKey(
@@ -418,26 +447,28 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     const resetAt = new Date(window.end).toISOString();
     const retainUntil = window.end + Math.max(window.duration, 1000);
     // Leave room for backends that round their current time down to whole seconds.
-    const ttlSeconds = Math.ceil((retainUntil - currentTime) / 1000) + 1;
-    const store = atomic!;
+    const ttlSeconds = compact ? window.duration / 1000 : Math.ceil((retainUntil - currentTime) / 1000) + 1;
     let applied: boolean | undefined;
     let count: number;
     if (cost > 1) {
       validateWeightedLimit(effectiveLimit);
       const max = Math.floor(effectiveLimit);
-      const charge = await fromStore(() => store.incrIfAtMost({ key: window.key, by: cost, max, ttlSeconds }));
+      const charge = await fromStore(() => atomic!.incrIfAtMost({ key: window.key, by: cost, max, ttlSeconds }));
       applied = charge.applied;
       count = applied && (charge.value < cost || charge.value > max) ? NaN : charge.value;
     } else {
       count = commit
-        ? (await fromStore(() => store.incr({ key: window.key, ttlSeconds }))).value
-        : parseEpochCount(await fromStore(() => store.get(window.key)));
+        ? (await fromStore(() => atomic
+            ? atomic.incr({ key: window.key, ...(compact ? { by: 1 } : {}), ttlSeconds })
+            : incrementPersisted(window.key, ttlSeconds))).value
+        : parseEpochCount(await fromStore(() => (atomic ?? kv).get(window.key)));
     }
     if (!Number.isSafeInteger(count) || count < (commit && cost === 1 ? 1 : 0)) {
       throw storeFailure(new Error('RATE_LIMIT_ATOMIC_COUNTER_INVALID'));
     }
     // An unusually late increment could have recreated an expired counter.
-    const withinRetention = now() < retainUntil;
+    // Compact counters promise no retention, so a late answer still counts.
+    const withinRetention = compact || now() < retainUntil;
     return {
       allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
       remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
@@ -702,10 +733,14 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       const cost = resolveCost(input.cost, unweightedPath);
       const receivedAt = epochAligned ? now() : undefined;
       const key = `${bucketPrefix(input.namespace)}${input.key}`;
-      return withKeyLock(key, async () => {
+      const durationMs = windowDuration(input.windowSeconds);
+      const evaluate = async () => {
         const effectiveLimit = input.limit ?? maxRequests;
-        return evaluateConfiguredKey(key, receivedAt ?? now(), windowDuration(input.windowSeconds), effectiveLimit, true, cost);
-      });
+        return evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+      };
+      // The atomic store already orders increments of a compact counter.
+      if (compact && atomic) return evaluate();
+      return withKeyLock(lockKey(key, receivedAt ?? 0, durationMs), evaluate);
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
@@ -728,7 +763,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         };
       }
 
-      return withKeyLocks(namespacedKeys, async () => {
+      const lockKeys = namespacedKeys.map((key) => lockKey(key, receivedAt ?? 0, effectiveWindowMs));
+      return withKeyLocks(lockKeys, async () => {
         const currentTime = receivedAt ?? now();
         const preflight = await Promise.all(
           namespacedKeys.map((key, index) =>
@@ -813,7 +849,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       const storageKey = epochAligned
         ? epochWindow(namespacedKey, now(), windowDuration(windowSeconds)).key
         : namespacedKey;
-      await withKeyLock(namespacedKey, async () => {
+      await withKeyLock(compact ? storageKey : namespacedKey, async () => {
         await fromStore(() => (atomic ?? kv).delete(storageKey));
       });
     },

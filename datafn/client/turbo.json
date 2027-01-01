@@ -25,6 +25,7 @@
         "^build",
         "@superfunctions/db#build",
         "@superfunctions/http#build",
+        "@superfunctions/middleware#build",
         "@superfunctions/observability#build"
       ],
       "inputs": [

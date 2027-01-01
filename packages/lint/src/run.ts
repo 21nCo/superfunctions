@@ -10,7 +10,7 @@ import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
 import { checkVersionLag, type LagEvidence } from './lag.js';
 import { compile } from './match.js';
-import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule } from './pack.js';
+import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule, type Suggestion } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
 import { checkSupply, SUPPLY_RULES, type SupplyFinding } from './supply.js';
 
@@ -24,7 +24,7 @@ export interface Finding {
   message: string;
   match: string;
   fingerprint: string;
-  suggestion?: string;
+  suggestion?: Suggestion;
   severity?: LintSeverity;
   fn?: string;
 }
@@ -156,7 +156,7 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
     const { disabled, invalid } = readDirectives(file, typescript);
 
     const report = (rule: string, pack: string, { match, index, message, suggestion, fn }: {
-      match: string; index: number; message: string; suggestion?: string; fn?: string;
+      match: string; index: number; message: string; suggestion?: Suggestion; fn?: string;
     }): Finding => {
       const before = source.slice(0, index);
       const line = before.split('\n').length;
@@ -184,7 +184,7 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
       const reported: Finding[] = [];
       const fn = packFunctions.get(pack.id);
       const emit = ({ match, index, message = rule.message, suggestion }: {
-        match: string; index: number; message?: string; suggestion?: string;
+        match: string; index: number; message?: string; suggestion?: Suggestion;
       }) => {
         reported.push(report(rule.id, pack.id, { match, index, message, suggestion, fn }));
       };
