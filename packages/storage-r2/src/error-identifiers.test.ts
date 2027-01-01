@@ -219,3 +219,40 @@ describe('S3 error fields', () => {
     }
   );
 });
+
+describe('S3 answers that are certain only in part', () => {
+  const named = '<Key>test-key</Key><UploadId>test-upload</UploadId>';
+  const fields = `<Code>NoSuchUpload</Code>${named}`;
+  const uncertain = { name: 'NoSuchUpload', Key: null, UploadId: null };
+  const certain = { name: 'NoSuchUpload', Key: 'test-key', UploadId: 'test-upload' };
+
+  it.each([
+    `<Error xmlns:proxy="urn:proxy"><proxy:Code><![CDATA[NoSuchUpload]]></proxy:Code>${named}</Error>`,
+    `<Error xmlns:proxy="urn:proxy">${fields}<proxy:Note/></Error>`,
+    `<s3:Error xmlns:s3="urn:s3">${fields}</s3:Error>`,
+  ])('names nothing for certain when a field has another prefix than its Error: %s', async (body) => {
+    expect(await abortError(body)).toMatchObject(uncertain);
+  });
+
+  it.each(['encoding="ISO-8859-1"', "encoding='utf-16'", 'ENCODING = "US-ASCII"', 'encoding="UTF-8-test"', 'encoding=\n"latin1" standalone="yes"'])(
+    'names nothing for certain when the declaration says %s',
+    async (encoding) => {
+      expect(await abortError(`<?xml version="1.0" ${encoding}?>\n<Error>${fields}</Error>`)).toMatchObject(uncertain);
+    }
+  );
+
+  it.each(['note="&unknown;"', "note='a & b'", 'note="a\uFFFDb"'])('names nothing for certain when the Error tag has the unreadable attribute %s', async (attribute) => {
+    expect(await abortError(`<Error ${attribute}>${fields}</Error>`)).toMatchObject(uncertain);
+  });
+
+  it('still confirms the ordinary answers of R2 and S3', async () => {
+    const r2 = '<Error><Code>NoSuchUpload</Code><Message>The specified multipart upload does not exist.</Message></Error>';
+    const s3 = `<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${fields}<RequestId>test-request</RequestId><HostId>test-host</HostId></Error>`;
+    for (const declaration of ['', '<?xml version="1.0"?>', '<?xml version="1.0" encoding="UTF-8"?>', "<?xml version='1.0' encoding = 'utf-8' standalone='yes'?>\n"]) {
+      const plain = await abortError(declaration + r2);
+      expect([plain.name, plain.Key, plain.UploadId], declaration).toStrictEqual(['NoSuchUpload', undefined, undefined]);
+      expect(await abortError(declaration + s3), declaration).toMatchObject(certain);
+    }
+    expect(await abortError(`<s3:Error xmlns:s3="urn:s3">${fields.replace(/<(\/?)/g, '<$1s3:')}</s3:Error>`)).toMatchObject(certain);
+  });
+});
