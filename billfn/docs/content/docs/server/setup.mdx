@@ -611,18 +611,20 @@ eligibility with other plans, such as `family: "pro"` for Pro Basic and Pro
 Plus. With no `family`, BillFn uses the plan's `planKey`. Use stable family
 keys across catalog changes.
 
-BillFn records a trial as used for the account and original plan family when
-the provider confirms a trialing subscription or confirms that a subscription
-with a trial offer is active, in grace, or paused. A recorded trial stays used
-after a plan change, expiration, or cancellation. An open checkout or a failed
-first payment leaves the account eligible. Checkouts opened before the first
-trial is confirmed can each offer it.
+BillFn records a trial as used for the account and the plan family it was
+offered for. It does so when one verified provider record shows the
+subscription as trialing, active, in grace, or paused, names the checkout that
+offered the trial, and shows the product of that offer. A recorded trial stays
+used after a plan change, expiration, or cancellation. An open checkout or a
+failed first payment leaves the account eligible. Checkouts opened before the
+first trial is confirmed can each offer it.
 
-For older Dodo subscriptions, BillFn can recognize a positive trial duration
-on a confirmed subscription. It uses the verified checkout's family when
-available, or the family of the product the provider reports. If BillFn cannot
-identify the family, it reports `subscription.trial_origin_unknown` and the
-account may be offered another trial.
+If a record shows a trial but does not name such a checkout and its product,
+BillFn records nothing, reports `subscription.trial_origin_unknown`, and may
+offer the account another trial. This includes Dodo trials that started before
+BillFn recorded its trial offers. While a stored subscription is `trialing` or
+has a trial end, it also blocks another trial for the family of its present
+plan, unless its own trial is already recorded for another family.
 
 For Dodo, keep the product trial disabled if all offers should follow the
 BillFn catalog. For prices with a catalog trial, BillFn explicitly asks Dodo
@@ -639,6 +641,20 @@ decisions to adapters that advertise `checkoutTrialOverride`. Older adapters
 without that capability continue to use their own checkout behavior. Custom
 adapters can opt in by advertising the capability and honoring both
 `applyTrial` decisions.
+
+An adapter that sets `checkoutTrialOverride` must also name the checkout in
+its records. Otherwise BillFn cannot limit an account to one trial. Any one of
+these names it:
+
+- `checkoutReferenceId` on a webhook event, set to the provider's own checkout
+  ID or the BillFn checkout session ID;
+- `checkout_session_id` in the `raw` record of a billing state, set to the
+  provider's own checkout ID;
+- `metadata.billfn_checkout_session_id` in that `raw` record, set to the
+  `checkoutSessionId` that `createCheckout` received.
+
+The same billing state must also name the product, in `providerProductId` or as
+`product_id` in `raw`. It has to equal the catalog price's `providerProductId`.
 
 ## Discounted Prices
 

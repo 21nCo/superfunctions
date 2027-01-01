@@ -2,10 +2,14 @@
 
 ## Unreleased
 
-- A verified checkout trial stays used for its original account and plan
-  family, including after expiration, cancellation or a plan change. A failed
-  first payment alone leaves the trial available. Late provider observations
-  can record a trial without moving the subscription's state.
+- A trial stays used for the account and plan family it was offered for, also
+  after expiration, cancellation or a plan change, once one verified provider
+  record shows it, names its checkout and shows the offered product. A failed
+  first payment alone leaves the trial available. A late provider record can
+  record a trial without moving the subscription's state. A customer whose trial
+  started before this version, or without an offer that BillFn stored, may get
+  at most one more trial. An adapter that sets `checkoutTrialOverride` has to
+  name the checkout and the product in its records.
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
   start and end with the purchase and ends the access without a provider event.
