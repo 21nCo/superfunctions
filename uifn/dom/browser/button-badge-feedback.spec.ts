@@ -55,7 +55,6 @@ const open = (page: Page, body: string, head = '', sheet = styles) =>
 
 const table = (cells: string) =>
   `<div ${attributes('table', 'root')}><table ${attributes('table', 'table')}><tbody><tr>${cells}</tr></tbody></table></div>`;
-const cell = (content: string) => `<td ${attributes('table', 'cell')}>${content}</td>`;
 
 test.describe('text', () => {
   test.use({ viewport: { width: 390, height: 800 } });
@@ -65,11 +64,9 @@ test.describe('text', () => {
     'one long word': 'Donaudampfschifffahrtsgesellschaftskapitaensmuetzenabzeichenverordnung',
   };
   for (const [name, text] of Object.entries(LONG)) {
-    for (const container of ['block', 'flex', 'grid', 'styled table']) {
+    for (const container of ['block', 'flex', 'grid']) {
       test(`${name} stays inside every button and badge in a ${container} container`, async ({ page }) => {
-        const body = boxes(text).map((box) => container === 'styled table'
-          ? table(cell('Status') + cell(box))
-          : `<div style="display: ${container}">${box}</div>`).join('');
+        const body = boxes(text).map((box) => `<div style="display: ${container}">${box}</div>`).join('');
         await open(page, body);
         const outside = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
           const range = document.createRange();
@@ -79,9 +76,7 @@ test.describe('text', () => {
           const parent = node.parentElement!.getBoundingClientRect();
           const fits = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - .5 && inner.right <= outer.right + .5
             && inner.top >= outer.top - .5 && inner.bottom <= outer.bottom + .5;
-          const scroller = node.closest('[data-uifn-component="table"][data-uifn-part="root"]');
-          const tableFits = !scroller || scroller.scrollWidth <= scroller.clientWidth + 1;
-          return fits(content, box) && fits(box, parent) && tableFits ? [] : [node.outerHTML];
+          return fits(content, box) && fits(box, parent) ? [] : [node.outerHTML];
         }));
         expect(outside).toEqual([]);
       });
@@ -100,45 +95,54 @@ test.describe('text', () => {
     expect(now).toEqual(await sizes());
   });
 
-  test('a button or badge in a narrow table wraps between words, not letters', async ({ page }) => {
-    const filler = 'A much longer text that takes the width of the table for itself. '.repeat(6);
-    const controls = boxes('In progress');
-    const actions = (content: string) => `<div style="display: flex; gap: .5rem">${content}</div>`;
-    const rows = [
-      ...controls,
-      ...controls.map((control) => actions(control)),
-      ...controls.map((control, index) => actions(control + controls[(index + 1) % controls.length])),
-    ];
-    await open(page, rows.map((row) => table(cell(filler) + cell(row))).join(''));
-    const splitWords = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
-      const range = document.createRange();
-      range.selectNodeContents(document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!);
-      const lines = new Set([...range.getClientRects()].map(({ top }) => Math.round(top))).size;
-      return lines > 2 ? [{ control: node.outerHTML, lines }] : [];
-    }));
-    expect(splitWords).toEqual([]);
-  });
-
-  test('a mobile table with short control labels fits at its intrinsic column widths', async ({ page }) => {
-    const controls = [
-      `<span ${attributes('badge', 'root')}>Yes</span>`,
-      `<button ${attributes('toggle', 'root')}>No</button>`,
-      `<button ${attributes('button', 'root', 'outline', 'lg')}>Edit</button>`,
-    ];
-    const cells = controls.map(cell).join('');
-    await open(page, table(cells) + `<table><tbody><tr>${controls.map((control) => `<td>${control}</td>`).join('')}</tr></tbody></table>`);
-    for (const element of await page.locator('table').all()) {
-      expect(await element.evaluate((node) => node.getBoundingClientRect().right)).toBeLessThanOrEqual(374);
-    }
-  });
-
-  test('short controls still stretch across a grid track inside a table cell', async ({ page }) => {
-    const controls = boxes('Edit').join('');
-    await open(page, table(cell(`<div style="display: grid; grid-template-columns: 160px">${controls}</div>`)));
-    const widths = await page.locator('[data-box]').evaluateAll((nodes) =>
-      nodes.map((node) => node.getBoundingClientRect().width));
-    expect(widths).toEqual(Array(widths.length).fill(160));
-  });
+  for (const styled of [false, true]) {
+    test(`short and long labels keep dev geometry in ${styled ? 'UIfn' : 'native'} tables`, async ({ page }) => {
+      const wrappers = ['', 'display: block', 'display: flex', 'display: flex; flex-direction: column',
+        'display: grid; grid-template-columns: 240px'];
+      const labels = ['Edit', ...Object.values(LONG)];
+      const filler = 'A neighboring cell with a long label that uses its intrinsic width';
+      const body = wrappers.flatMap((wrapper) => labels.flatMap((text) => boxes(text).map((box) => {
+        const tag = wrapper === '' || wrapper.includes('grid') ? 'th' : 'td';
+        const part = tag === 'th' ? 'head' : 'cell';
+        const control = wrapper ? `<div style="${wrapper}">${box}</div>` : box;
+        const cells = `<td style="white-space: nowrap">${filler}</td><${tag} ${styled ? attributes('table', part) : ''}>${control}</${tag}>`;
+        return styled ? table(cells) : `<table><tbody><tr>${cells}</tr></tbody></table>`;
+      }))).join('');
+      const geometry = () => page.locator('[data-box]').evaluateAll((nodes) => nodes.map((node) => {
+        const { width, height } = node.getBoundingClientRect();
+        const range = document.createRange();
+        const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const lines = new Set<number>();
+        while (text.nextNode()) {
+          range.selectNodeContents(text.currentNode);
+          for (const rect of range.getClientRects()) lines.add(rect.top);
+        }
+        return { width, height, lines: lines.size };
+      }));
+      await open(page, body);
+      const actual = await geometry();
+      // Reapply the dev layout to the same markup. Badges already had a 100% maximum.
+      await page.addStyleTag({ content: `
+        [data-box] {
+          display: inline-flex;
+          inline-size: auto;
+          max-inline-size: none;
+          flex-shrink: 1;
+          white-space: nowrap;
+          overflow-wrap: normal;
+        }
+        [data-box][data-uifn-component="badge"] { max-inline-size: 100%; }
+      ` });
+      const expected = await geometry();
+      expect(expected.every(({ lines }) => lines === 1)).toBe(true);
+      const mismatches = actual.flatMap((box, index) => {
+        const dev = expected[index]!;
+        return box.width === dev.width && box.height === dev.height && box.lines === dev.lines
+          ? [] : [{ index, actual: box, dev }];
+      });
+      expect(mismatches.slice(0, 10)).toEqual([]);
+    });
+  }
 
   test('an icon-only button keeps its square', async ({ page }) => {
     await open(page, ['sm', 'md', 'lg'].flatMap((size) => [ICON, '×'].map((content) =>

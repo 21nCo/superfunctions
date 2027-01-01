@@ -1146,7 +1146,6 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    max-inline-size: 100%;
     min-block-size: var(--uifn-control-block-size);
     border: var(--uifn-component-border-width) solid var(--uifn-action-border);
     border-radius: min(var(--uifn-shape-control-radius, var(--uifn-component-radius-md)), calc(var(--uifn-control-block-size) * .75));
@@ -1165,11 +1164,18 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
-  /* Bare text in a flex box cannot wrap unless the anonymous flex item allows it to shrink. */
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
-  ):where(:not(:has(*))) {
+  ):where(:not(td *, th *, [data-uifn-size^="icon-"])) {
+    max-inline-size: 100%;
+  }
+
+  /* Bare text is an anonymous flex item, which cannot wrap a long word. */
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:not(:has(*), td *, th *, [data-uifn-size^="icon-"])) {
     display: inline-block;
     align-content: center;
   }
@@ -2873,28 +2879,19 @@
     white-space: normal;
   }
 
-  :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*))) {
+  :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*), td *, th *)) {
     display: inline-block;
     align-content: center;
   }
 
-  /* Keep compact labels at their natural width, including in a row of flex actions.
-     The cap applies during intrinsic table sizing, so long labels can still wrap. */
+  /* Table layout uses the single-line width of a control, including inside wrappers. */
   :where(:is(td, th) :is(
-    [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
+    [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"],
     [data-uifn-component="badge"][data-uifn-part="root"]
-  ):not([data-uifn-unstyled="true"])) {
-    max-inline-size: 50vi;
-    flex-shrink: 0;
-  }
-
-  :where(:is(td, th) > :is(
-    [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
-    [data-uifn-component="toggle"][data-uifn-part="root"],
-    [data-uifn-component="badge"][data-uifn-part="root"]
-  ):not([data-uifn-unstyled="true"])) {
-    inline-size: max-content;
+  )) {
+    overflow-wrap: normal;
+    white-space: nowrap;
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {

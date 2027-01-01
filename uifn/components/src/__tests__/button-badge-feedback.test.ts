@@ -18,17 +18,19 @@ function declared(...pieces: string[]): Record<string, string> {
 }
 
 describe('button and badge text', () => {
-  it.each(['button', 'toggle', 'badge'])('lets long %s text wrap inside the box', (component) => {
-    for (const rule of rules.filter(({ selector }) => selector.includes(part(component)))) {
-      rule.walkDecls('white-space', ({ value }) => { expect(value, rule.selector).not.toBe('nowrap'); });
-    }
+  it.each(['button', 'toggle', 'badge'])('lets long %s text wrap outside table cells', (component) => {
     const root = component === 'badge'
       ? declared(`:where(${part(component)})`)
       : declared(`:where(${part('button')}, ${part('toggle')})`);
     expect(root['overflow-wrap']).toBe('anywhere');
     expect(root['white-space']).toBe('normal');
-    expect(root['max-inline-size']).toBe('100%');
-    expect(declared(part(component), ':not(:has(*))')).toMatchObject({ display: 'inline-block' });
+    const width = component === 'badge' ? root : declared(part(component), ':not(td *, th *,');
+    expect(width['max-inline-size']).toBe('100%');
+    expect(declared(part(component), ':not(:has(*), td *, th *')).toMatchObject({ display: 'inline-block' });
+    expect(declared(part(component), ':is(td, th) :is(')).toEqual({
+      'overflow-wrap': 'normal',
+      'white-space': 'nowrap',
+    });
   });
 });
 

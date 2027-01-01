@@ -2,7 +2,7 @@
 
 ## 0.0.35
 
-- Long text in a button, toggle or badge wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. To keep a label on one line whatever the space, set `white-space: nowrap` on it.
+- Long text in a button, toggle or badge outside a table cell wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. Labels in table cells keep their single-line layout.
 - A button, toggle or badge that holds only text is laid out as an inline block. To align the text of a wide one, set `text-align`; `justify-content` still applies as soon as it has an icon or a label part.
 - Corners of a button stop at three quarters of its control height and those of a badge at `--uifn-space-6`, so the text of a wrapped pill stays inside. Single-line pills look the same.
 - Buttons and toggles change fill when pointed at, pressed or expanded. Filled variants derive a readable hover label from the resulting fill. A primary button uses a distinct theme hover pair when it has the theme's accent. A custom accent or a hover colour too close to the normal fill gets derived feedback. Outline, ghost and danger-outline buttons mix in their text colour.
