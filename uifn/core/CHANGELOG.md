@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.55
+
+- Keep the core version aligned with the front door and registry CLI.
+
 ## 0.0.54
 
 - Release alongside `@uifn/registry` 0.0.54 so the `uifn` front door matches both; no code changes.

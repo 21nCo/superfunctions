@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.17
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.16
 
 - Write an elevation shadow token whose value is `none` as `0 0 transparent` in generated and mounted CSS variables, so a `box-shadow` list that uses it keeps its other shadows and focus rings.

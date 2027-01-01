@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.55
+
+- Use the matching core and registry CLI versions for the theme validation update.
+
 ## 0.0.54
 
 - Keep the UIfn front door, Core and Registry aligned at 0.0.54.

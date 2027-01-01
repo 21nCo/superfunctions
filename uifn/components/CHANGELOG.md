@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.34
 
 - The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.

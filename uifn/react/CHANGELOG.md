@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.56
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.55
 
 - Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.

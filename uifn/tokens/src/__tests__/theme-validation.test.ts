@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { type DesignToken, type TokenTree } from '../schema';
+import { validateTokenTheme } from '../validate';
+import { completeTheme } from './helpers';
+
+function themeWithReducedMotion(value: string | number) {
+  const theme = completeTheme();
+  const motion = theme.tokens.motion as TokenTree;
+  const fast = (motion.duration as TokenTree).fast as DesignToken;
+  fast.$extensions = { uifn: { reducedMotionValue: value } };
+  return theme;
+}
+
+describe('theme validation', () => {
+  it.each([5, '5', '', '120px', '-1ms', '1e400s'])('refuses reduced-motion value %j', (value) => {
+    expect(() => validateTokenTheme(themeWithReducedMotion(value))).toThrow(expect.objectContaining({
+      code: 'UIFN_REDUCED_MOTION_VIOLATION',
+      details: expect.objectContaining({ path: 'motion.duration.fast', value }),
+    }));
+  });
+
+  it.each(['0ms', '120ms', '0.2s', '+4E-2S'])('accepts reduced-motion value %j', (value) => {
+    expect(validateTokenTheme(themeWithReducedMotion(value)).motionAlternatives).toBe(3);
+  });
+
+  it.each([
+    ['contrastAgainst', 'color.surface.canvas'],
+    ['additionalContrastAgainst', ['color.surface.canvas']],
+  ] as const)('refuses %s on a density token even when marked decorative', (field, target) => {
+    const theme = completeTheme();
+    const density = theme.tokens.density as TokenTree;
+    const comfortable = density.comfortable as DesignToken;
+    comfortable.$extensions = { uifn: { decorativeOnly: true, [field]: target } };
+
+    expect(() => validateTokenTheme(theme)).toThrow(expect.objectContaining({
+      code: 'UIFN_TOKEN_TYPE_INVALID',
+      details: expect.objectContaining({ path: 'density.comfortable' }),
+    }));
+  });
+});

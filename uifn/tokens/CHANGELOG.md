@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Reduced-motion alternatives must be finite, non-negative durations with an explicit `ms` or `s` unit. Replace unitless values such as `5` with a duration such as `5ms`, or use `0ms` to disable motion. Only color tokens may declare `contrastAgainst`. Remove it from number and other non-color tokens.
+
 ## 0.0.8
 
 - Accept optional tone emphasis and border colors and validate declared control borders at 3:1.

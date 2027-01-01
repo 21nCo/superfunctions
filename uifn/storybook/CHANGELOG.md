@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.56
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.55
 
 - `buildCompatibilityPanel` no longer returns `generatorSha256`: the signed registry catalog does not record that fingerprint.
