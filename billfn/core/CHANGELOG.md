@@ -78,6 +78,8 @@
   charge ended without taking money), so that the first charge after it can set
   the time. Upgrade `@billfn/provider-dodo` together with this version, because
   times are missing with an older one.
+  When the record that belongs to an `active` event cannot be written, BillFn
+  asks for the event again.
 - Breaking. `POST /subscriptions/change` returns 403 when the request body sets
   `prorationBehavior`. Omit it to use the provider's default, or set
   `subscriptions.allowCustomerProration: true` in the host config to accept
