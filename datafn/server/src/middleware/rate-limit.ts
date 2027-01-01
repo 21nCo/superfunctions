@@ -8,6 +8,9 @@ import type { AtomicKVStoreAdapter, AtomicStoreAdapter, KVStoreAdapter } from "@
 import {
   createInMemoryKVStore,
   createRateLimiter,
+  type RateLimitConfig as SharedRateLimitConfig,
+  type RateLimitEventInput,
+  type RateLimitNearEvent,
   type RateLimiter as SharedRateLimiter,
 } from "@superfunctions/middleware/rate-limit";
 
@@ -17,7 +20,22 @@ interface RateLimitResult {
 }
 
 export interface RateLimiter {
-  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult>;
+  check(key: string, maxRequests: number, windowSeconds: number, event?: RateLimitEventInput): Promise<RateLimitResult>;
+}
+
+export interface NearLimitOptions {
+  nearLimit: SharedRateLimitConfig["nearLimit"];
+  onNearLimit?: (event: RateLimitNearEvent) => void | Promise<void>;
+}
+
+function nearLimitConfig(options?: NearLimitOptions): Pick<SharedRateLimitConfig, "nearLimit" | "observability"> {
+  if (!options?.nearLimit) return {};
+  const { nearLimit, onNearLimit } = options;
+  return {
+    nearLimit,
+    // The near-limit event is the only event the shared limiter sends.
+    observability: onNearLimit && { events: (event) => onNearLimit(event as RateLimitNearEvent) },
+  };
 }
 
 const sharedDefaults = { windowMs: 60_000, maxRequests: 0, keyPrefix: "ratelimit:" };
@@ -34,6 +52,7 @@ async function checkLimit(
   key: string,
   maxRequests: number,
   windowSeconds: number,
+  event?: RateLimitEventInput,
   minimum = 0,
 ): Promise<RateLimitResult> {
   const limit = Math.max(minimum, Math.min(Math.floor(maxRequests), Number.MAX_SAFE_INTEGER) || 0);
@@ -41,6 +60,7 @@ async function checkLimit(
     key,
     limit,
     windowSeconds,
+    ...event,
   });
   return { allowed, remaining: allowed ? remaining + (maxRequests - limit) : remaining };
 }
@@ -48,22 +68,27 @@ async function checkLimit(
 export class AtomicRateLimiter implements RateLimiter {
   private limiter: SharedRateLimiter;
 
-  constructor(atomicStore: AtomicStoreAdapter) {
+  constructor(atomicStore: AtomicStoreAdapter, options?: NearLimitOptions) {
     // check() at cost 1 needs only incr.
-    this.limiter = createRateLimiter({ ...storedCounter, atomicStore: atomicStore as AtomicKVStoreAdapter });
+    this.limiter = createRateLimiter({
+      ...storedCounter,
+      ...nearLimitConfig(options),
+      atomicStore: atomicStore as AtomicKVStoreAdapter,
+    });
   }
 
-  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
-    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
+  check(key: string, maxRequests: number, windowSeconds: number, event?: RateLimitEventInput): Promise<RateLimitResult> {
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds, event);
   }
 }
 
 export class CacheRateLimiter implements RateLimiter {
   private limiter: SharedRateLimiter;
 
-  constructor(cacheStore: KVStoreAdapter) {
+  constructor(cacheStore: KVStoreAdapter, options?: NearLimitOptions) {
     this.limiter = createRateLimiter({
       ...storedCounter,
+      ...nearLimitConfig(options),
       persistence: {
         // Some caches answer undefined for a missing key, or the parsed number.
         async get(key: string) {
@@ -76,8 +101,8 @@ export class CacheRateLimiter implements RateLimiter {
     });
   }
 
-  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
-    return checkLimit(this.limiter, key, maxRequests, windowSeconds);
+  check(key: string, maxRequests: number, windowSeconds: number, event?: RateLimitEventInput): Promise<RateLimitResult> {
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds, event);
   }
 }
 
@@ -85,11 +110,12 @@ export class MemoryRateLimiter implements RateLimiter {
   private limiter: SharedRateLimiter;
   private sweepTimer: ReturnType<typeof setInterval>;
 
-  constructor(sweepIntervalMs = 60_000) {
+  constructor(sweepIntervalMs = 60_000, options?: NearLimitOptions) {
     const store = createInMemoryKVStore();
     const expiresAt = new Map<string, number>();
     this.limiter = createRateLimiter({
       ...sharedDefaults,
+      ...nearLimitConfig(options),
       persistence: {
         get: store.get,
         delete: store.delete,
@@ -118,11 +144,11 @@ export class MemoryRateLimiter implements RateLimiter {
     }
   }
 
-  check(key: string, maxRequests: number, windowSeconds: number): Promise<RateLimitResult> {
+  check(key: string, maxRequests: number, windowSeconds: number, event?: RateLimitEventInput): Promise<RateLimitResult> {
     // A window without a duration is over at once, so every hit is its first.
     if (windowSeconds <= 0) return Promise.resolve({ allowed: true, remaining: maxRequests - 1 });
     // Local mode has always admitted the first hit of a new window.
-    return checkLimit(this.limiter, key, maxRequests, windowSeconds, 1);
+    return checkLimit(this.limiter, key, maxRequests, windowSeconds, event, 1);
   }
 
   destroy(): void {
@@ -145,15 +171,16 @@ export interface RateLimitMiddlewareConfig {
  * Creates a rate limit middleware function (RATE-001).
  * Returns null if the request is allowed, or a 429 Response if rate-limited.
  * Applied BEFORE JSON body parsing and authorization per spec.
+ * `event` goes with the near-limit event of this request.
  */
 export function createRateLimitMiddleware(config: RateLimitMiddlewareConfig) {
-  return async (endpoint: string, ctx: any): Promise<Response | null> => {
+  return async (endpoint: string, ctx: any, event?: RateLimitEventInput): Promise<Response | null> => {
     const key = await config.keyExtractor(ctx);
     const endpointConfig = config.endpoints?.[endpoint];
     const max = endpointConfig?.maxRequests ?? config.maxRequests;
     const windowSec = endpointConfig?.windowSeconds ?? config.windowSeconds;
 
-    const result = await config.limiter.check(`${endpoint}:${key}`, max, windowSec);
+    const result = await config.limiter.check(`${endpoint}:${key}`, max, windowSec, event);
 
     if (!result.allowed) {
       return new Response(

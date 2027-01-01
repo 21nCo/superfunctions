@@ -9,6 +9,11 @@ last hit. It can live in a `persistence` store without `incr`; then only checks
 of one limiter are counted exactly, and a cost above 1 is refused. The default
 format, `retained`, does not change.
 
+With `nearLimit: { ratio }`, a fixed-window limiter sends one `rate_limit.near`
+event through `observability` when a request takes a key's count to that share of
+its limit, 0.8 by default. `check` and `checkMany` accept `action` and
+`requestId` for the event, which holds no key. It is off unless set.
+
 ## 0.4.1
 
 The rate limiter checks the type of every store answer it decides on. A wrong
