@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { createMemoryAtomicKVStore } from "@superfunctions/db/adapters/memory";
 import { describe, expect, it } from "vitest";
 import type { DatafnSchema, RateLimitConfig } from "../src/core-types.js";
@@ -14,6 +15,7 @@ const stores = { strict: "atomicKv", "best-effort": "kv", local: undefined } as 
 async function setup(
   rateLimit: Partial<RateLimitConfig> = {},
   receive: (event: DataFnEvent) => void = () => {},
+  counterStore = createMemoryAtomicKVStore(),
 ) {
   const events: DataFnEvent[] = [];
   const store = stores[rateLimit.mode ?? "local"];
@@ -21,7 +23,7 @@ async function setup(
     allowUnknownResources: true,
     schema,
     authorize: () => true,
-    stores: store && { [store]: createMemoryAtomicKVStore() },
+    stores: store && { [store]: counterStore },
     rateLimit: {
       enabled: true,
       maxRequests: 10,
@@ -37,18 +39,19 @@ async function setup(
       },
     },
   });
+  const request = async (id: number) => {
+    const response = await server.router.handle(new Request("http://localhost/datafn/status", {
+      headers: { "x-request-id": `request-${id}`, "x-forwarded-for": "192.0.2.7" },
+    }));
+    return response.status;
+  };
   const send = async (requests: number) => {
     const statuses: number[] = [];
-    for (let request = 1; request <= requests; request += 1) {
-      const response = await server.router.handle(new Request("http://localhost/datafn/status", {
-        headers: { "x-request-id": `request-${request}`, "x-forwarded-for": "192.0.2.7" },
-      }));
-      statuses.push(response.status);
-    }
+    for (let id = 1; id <= requests; id += 1) statuses.push(await request(id));
     await server.close();
     return statuses;
   };
-  return { events, send };
+  return { events, request, send, close: () => server.close() };
 }
 
 const allowedThenLimited = [...Array.from({ length: 10 }, () => 200), 429, 429];
@@ -72,6 +75,45 @@ describe("datafn.rate_limit_near", () => {
       metadata: { action: "status", limit: 10, count: 8, windowMs: 1_000_000_000_000 },
     });
     expect(JSON.stringify(events[0])).not.toMatch(/marked|192\.0\.2|example\.test/);
+  });
+
+  it("arrives before concurrent refusals when the atomic store delays the crossing reply", async () => {
+    const memory = createMemoryAtomicKVStore();
+    let charged!: () => void;
+    const crossingCharged = new Promise<void>((resolve) => { charged = resolve; });
+    let release!: () => void;
+    const crossingReply = new Promise<void>((resolve) => { release = resolve; });
+    const { events, request, close } = await setup({ mode: "strict" }, undefined, {
+      ...memory,
+      async incr(input) {
+        const result = await memory.incr(input);
+        if (result.value === 8) {
+          charged();
+          await crossingReply;
+        }
+        return result;
+      },
+    });
+    try {
+      for (let id = 1; id <= 7; id += 1) expect(await request(id)).toBe(200);
+      const crossing = request(8);
+      await crossingCharged;
+      const later = Promise.all([9, 10, 11, 12].map(request));
+      await setImmediate();
+      expect(events).toEqual([]);
+      release();
+      expect(await crossing).toBe(200);
+      expect(await later).toEqual([200, 200, 429, 429]);
+      expect(events.map(({ type }) => type)).toEqual([
+        "datafn.rate_limit_near",
+        "datafn.rate_limited",
+        "datafn.rate_limited",
+      ]);
+      expect(events[0].requestId).toBe("request-8");
+    } finally {
+      release();
+      await close();
+    }
   });
 
   it("follows the configured ratio", async () => {

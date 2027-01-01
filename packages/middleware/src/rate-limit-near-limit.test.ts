@@ -7,16 +7,23 @@ import {
   type RateLimitNearEvent,
 } from './rate-limit.js';
 
-/** The memory store with the one-step conditional charge that weighted requests need. */
+/** Use the memory store's CAS to support a conditional charge. */
 function atomicStore(now: () => number) {
   const memory = createMemoryAtomicKVStore(now);
+  const compareAndSet = memory.compareAndSet!;
   return {
     ...memory,
-    compareAndSet: memory.compareAndSet!,
-    async incrIfAtMost({ key, by, max, ttlSeconds }: { key: string; by: number; max: number; ttlSeconds?: number }) {
-      const count = Number(await memory.get(key) ?? '0');
-      if (count + by > max) return { applied: false, value: count };
-      return { applied: true, ...await memory.incr({ key, by, ttlSeconds }) };
+    compareAndSet,
+    async incrIfAtMost(input: { key: string; by: number; max: number; ttlSeconds?: number }) {
+      const { key, by, max, ttlSeconds } = input;
+      for (;;) {
+        const expected = await memory.get(key);
+        const count = Number(expected);
+        const value = count + by;
+        if (value > max) return { applied: false, value: count };
+        const { updated } = await compareAndSet({ key, expected, value: String(value), ttlSeconds });
+        if (updated) return { applied: true, value };
+      }
     },
   };
 }
@@ -103,6 +110,8 @@ describe.each(PATHS)('near-limit event with %s', (_name, options) => {
     [2.5, undefined, 2],
     [2.5, 1, 3],
     [100, 0.55, 55],
+    [10, 0.8000000000000002, 9],
+    [10, 5e-324, 1],
     [10, 0.01, 1],
   ])('puts the mark for limit %s and ratio %s at %s', async (limit, ratio, mark) => {
     const { limiter, counts } = setup({ ...options(), maxRequests: limit, nearLimit: { ratio } });

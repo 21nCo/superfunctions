@@ -318,12 +318,28 @@ function isCost(value: unknown, max: number): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max;
 }
 
+function decimalParts(value: number): { coefficient: bigint; exponent: number } {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  return { coefficient: BigInt(whole + fraction), exponent: Number(exponent) - fraction.length };
+}
+
+/** Round up the product of the configured decimals, including whole-number boundaries. */
+function threshold(limit: number, ratio: number): number {
+  const total = decimalParts(limit);
+  const proportion = decimalParts(ratio);
+  const product = total.coefficient * proportion.coefficient;
+  const exponent = total.exponent + proportion.exponent;
+  if (exponent >= 0) return Number(product * 10n ** BigInt(exponent));
+  const divisor = 10n ** BigInt(-exponent);
+  return Number((product + divisor - 1n) / divisor);
+}
+
 /** The count after an allowed request in a fixed window, if that request took it to the mark. */
 function countAtMark({ remaining, total }: RateLimitResult, cost: number, ratio: number): number | undefined {
   // Counts are whole. A fractional limit admits one request past it, which leaves 0.
   const count = remaining > 0 ? Math.round(total - remaining) : Math.ceil(total);
-  // 100 * 0.55 is 55.00000000000001 and must not round up to 56.
-  const mark = Math.min(Math.ceil(Number((total * ratio).toPrecision(15))), Math.ceil(total));
+  const mark = threshold(total, ratio);
   return count - cost < mark && count >= mark ? count : undefined;
 }
 
@@ -764,7 +780,8 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     throw storeFailure(new Error('RATE_LIMIT_ATOMIC_CONTENTION'));
   }
 
-  /** Called once the key locks are free, so a slow receiver delays no other request. */
+  // Start delivery while the charge still holds its lock. Wait for the receiver
+  // after unlocking so that asynchronous receiver work delays only this request.
   async function reportNearLimit(
     { action, requestId }: RateLimitEventInput,
     charges: RateLimitResult[],
@@ -772,9 +789,9 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     cost = 1,
   ): Promise<void> {
     if (!observability || nearLimitRatio === undefined) return;
-    for (const result of charges) {
+    await Promise.all(charges.map(async (result) => {
       const count = result.allowed ? countAtMark(result, cost, nearLimitRatio) : undefined;
-      if (count === undefined) continue;
+      if (count === undefined) return;
       const event: RateLimitNearEvent = {
         domain: 'rate-limit',
         type: 'rate_limit.near',
@@ -789,7 +806,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       } catch {
         // The request is already counted; a failing receiver does not change its answer.
       }
-    }
+    }));
   }
 
   // `resolveCost` has already refused a cost above 1 for the paths that cannot charge it.
@@ -801,15 +818,20 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       const receivedAt = epochAligned ? now() : undefined;
       const key = `${bucketPrefix(input.namespace)}${input.key}`;
       const durationMs = windowDuration(input.windowSeconds);
-      const evaluate = async () => {
-        const effectiveLimit = input.limit ?? maxRequests;
+      const effectiveLimit = input.limit ?? maxRequests;
+      const reportingEnabled = observability !== undefined && nearLimitRatio !== undefined;
+      // Preserve the lock-free compact atomic path when there is no warning to order.
+      if (compact && atomic && !reportingEnabled) {
         return evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+      }
+      let report: Promise<void> | undefined;
+      const evaluate = async () => {
+        const result = await evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+        if (reportingEnabled) report = reportNearLimit(input, [result], durationMs, cost);
+        return result;
       };
-      // The atomic store already orders increments of a compact counter.
-      const result = await (compact && atomic
-        ? evaluate()
-        : withKeyLock(lockKey(key, receivedAt ?? 0, durationMs), evaluate));
-      await reportNearLimit(input, [result], durationMs, cost);
+      const result = await withKeyLock(lockKey(key, receivedAt ?? 0, durationMs), evaluate);
+      await report;
       return result;
     },
 
@@ -835,7 +857,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
       const lockKeys = namespacedKeys.map((key) => lockKey(key, receivedAt ?? 0, effectiveWindowMs));
       const committed: RateLimitResult[] = [];
-      const decision = withKeyLocks(lockKeys, async () => {
+      const evaluate = async (): Promise<RateLimitManyResult> => {
         const currentTime = receivedAt ?? now();
         const preflight = await Promise.all(
           namespacedKeys.map((key, index) =>
@@ -906,12 +928,19 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
           ).toISOString(),
           total: effectiveLimit,
         };
-      });
+      };
+      let report: Promise<void> | undefined;
       try {
-        return await decision;
+        return await withKeyLocks(lockKeys, async () => {
+          try {
+            return await evaluate();
+          } finally {
+            // Keys charged before a later key was refused or failed stay charged.
+            report = reportNearLimit(input, committed, effectiveWindowMs);
+          }
+        });
       } finally {
-        // Keys charged before a later key was refused or failed stay charged.
-        await reportNearLimit(input, committed, effectiveWindowMs);
+        await report;
       }
     },
 

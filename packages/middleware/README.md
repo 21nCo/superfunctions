@@ -153,8 +153,7 @@ cost was charged depends on the store.
 
 ## Near-limit event
 
-Set `nearLimit` to hear about a key that is close to its limit, before the first
-refusal:
+Set `nearLimit` to hear about a key that is close to its limit:
 
 ```ts
 const limiter = createRateLimiter({
@@ -182,6 +181,9 @@ turns it off. (`@datafn/server` turns it on by itself and sends its own event,
 - There is one event per key, limit and window, also across instances that share
   an `atomicStore`. With `persistence`, instances that read the same count can
   each send one. After a `reset` the key can send another in the same window.
+- Within one limiter, delivery to the receiver starts before a later check of
+  that counter can return a refusal. Separate limiters sharing a store can
+  deliver events independently.
 - A weighted request that jumps over the mark sends one event. One that does not
   fit charges nothing, so it sends none. `checkMany` sends an event for each key
   that reaches its own mark.

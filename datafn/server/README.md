@@ -121,7 +121,7 @@ const server = await createDatafnServer({
 
 const app = new Hono();
 app.route("/", toHono(server.router));
-const httpServer = serve({ fetch: app.fetch, port: 3000 });
+const httpServer = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 3000 });
 
 const stop = () => {
   process.off("SIGINT", stop);
@@ -143,10 +143,11 @@ Start the server from the folder where you saved the file:
 node --import tsx server.mts
 ```
 
-Once the server is running, open a second terminal and ask it for the open tasks:
+The example allows unauthenticated reads and writes and listens only on
+`127.0.0.1`. Once it's running, open a second terminal and ask it for the open tasks:
 
 ```bash
-curl http://localhost:3000/datafn/query \
+curl http://127.0.0.1:3000/datafn/query \
   -H "content-type: application/json" \
   -d '{ "resource": "tasks", "version": 1, "select": ["id", "title", "completed"], "filters": { "completed": false } }'
 # {"ok":true,"result":{"data":[],"nextCursor":null},"rulesPerRead":true}
@@ -289,8 +290,10 @@ Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`
 This example uses `@datafn/server` 0.12.0 or later.
 
 When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
-as a client reaches 80% of a limit, rounded up, before the first
-`datafn.rate_limited`. To try it, replace everything from `const server` through
+as a client reaches 80% of a limit, rounded up. Within one server process, the
+receiver gets the warning before any later `datafn.rate_limited` for the same
+counter window. Servers sharing an atomic store share the count and can deliver
+events independently. To try it, replace everything from `const server` through
 `app.route(...)` in the [Quick Start](#quick-start) with this block. Keep the
 `httpServer` declaration and the `stop` handler below it.
 
