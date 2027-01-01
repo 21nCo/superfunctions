@@ -984,8 +984,13 @@
 
   .operation-card [data-uifn-part='header'],
   .tool-card [data-uifn-part='header'] {
-    grid-template-columns: auto 1fr;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
   }
+
+  .operation-card [data-uifn-part='title'],
+  .tool-card [data-uifn-part='title'],
+  .search-result [data-uifn-part='title'] { overflow-wrap: anywhere; }
 
   .operation-card [data-uifn-part='title'],
   .operation-card [data-uifn-part='description'],
@@ -1055,6 +1060,8 @@
     @apply text-base;
   }
 
+  .global-search [data-uifn-component='button'] { @apply shrink-0; }
+
   .search-results-heading {
     @apply mb-3 flex items-center gap-1.5 text-sm;
   }
@@ -1062,7 +1069,8 @@
   .search-results-heading span { color: var(--uifn-color-text-muted); }
 
   .search-result [data-uifn-part='header'] {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
   }
 
   .search-result [data-uifn-part='title'],
