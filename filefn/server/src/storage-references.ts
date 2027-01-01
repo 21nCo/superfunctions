@@ -36,10 +36,11 @@ export async function respelledKey(storage: ObjectStat, target: string, key: str
   try {
     return (await storage.statObject({ key: kept, target })).key === kept ? kept : null;
   } catch (error) {
-    const err = error as StorageAnswer | null;
+    const err = error as (StorageAnswer & { statusCode?: unknown }) | null;
     // A wrapper may report a private key on a miss. Recheck the original
     // object instead of treating the miss as proof that anything was deleted.
     if (err?.code === 'STORAGE_NOT_FOUND' || err?.code === 'ENOENT' || err?.name === 'NoSuchKey' || err?.name === 'NotFound') return null;
+    if (err?.statusCode === 404 && err.Key === kept) return null;
     // The candidate came from storage and may be private to the adapter.
     if (err?.code === 'STORAGE_INVALID_KEY') return undefined;
     throw error;

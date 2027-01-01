@@ -3623,7 +3623,7 @@ importers:
         specifier: 0.1.1
         version: link:../../packages/files
       '@superfunctions/storage-local':
-        specifier: 0.3.1
+        specifier: 0.3.2
         version: link:../../packages/storage-local
       '@types/node':
         specifier: ^22.0.0
@@ -3970,7 +3970,7 @@ importers:
         specifier: 0.2.2
         version: link:../../packages/storage-gcs
       '@superfunctions/storage-local':
-        specifier: 0.3.1
+        specifier: 0.3.2
         version: link:../../packages/storage-local
       '@superfunctions/storage-minio':
         specifier: 0.2.2

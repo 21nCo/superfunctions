@@ -6,7 +6,7 @@ import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { createRoutedStorageAdapter, type StorageAdapter, type StorageObjectStat } from '@superfunctions/storage';
 import { createLocalStorageAdapter } from '@superfunctions/storage-local';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFileFn } from '../src/index.js';
+import { createFileFn, type QuotaProvider } from '../src/index.js';
 import { deriveImportId } from '../src/ids.js';
 import { storageRef } from '../src/storage-references.js';
 import { DOCS_POLICY } from './local-storage-harness.js';
@@ -35,8 +35,8 @@ async function store(key: string) {
 
 const stored = (key = KEY) => access(join(rootDir, key)).then(() => true, () => false);
 
-const build = (storage: StorageAdapter = createLocalStorageAdapter({ rootDir })) =>
-  createFileFn({ database, storage, namespace: NAMESPACE, policies: [DOCS_POLICY] });
+const build = (storage: StorageAdapter = createLocalStorageAdapter({ rootDir }), quota?: QuotaProvider) =>
+  createFileFn({ database, storage, quota, namespace: NAMESPACE, policies: [DOCS_POLICY] });
 
 type App = ReturnType<typeof build>;
 
@@ -71,7 +71,7 @@ function literalStorage(keys: string[], keep = (key: string) => key) {
     async statObject({ key }) {
       const bytes = objects.get(keep(key));
       if (!bytes) throw missing(key);
-      return { key: keep(key), size: bytes.byteLength, lastModifiedAt: CHANGED_AT };
+      return { key: keep(key), size: bytes.byteLength, lastModifiedAt: CHANGED_AT, etag: 'test-etag' };
     },
     async deleteObject({ key }) { objects.delete(keep(key)); },
     async openDownloadStream({ key }) {
@@ -211,20 +211,21 @@ describe('an adapter that rewrites keys in its own way', () => {
     await store('uploads/a.txt');
     const storage: StorageAdapter = {
       ...local,
-      statObject: ({ key }) => local.statObject({ key: `uploads//${key}` }),
+      statObject: async ({ key }) => ({ ...await local.statObject({ key: `uploads//${key}` }), etag: 'test-etag' }),
     };
     await expect(importKey(build(storage), 'a.txt')).resolves.toMatchObject({ created: true, version: { storageKey: 'a.txt' } });
   });
 
   it.each([
-    { code: 'STORAGE_NOT_FOUND', key: 'root/root/a.txt', recheck: true },
-    { code: 'STORAGE_NOT_FOUND', key: 'root/a.txt', recheck: true },
-    { code: 'STORAGE_INVALID_KEY', key: 'root/a.txt', recheck: false },
-  ])('imports a logical key when its physical key returns $code with key $key', async ({ code, key, recheck }) => {
+    { error: { code: 'STORAGE_NOT_FOUND', key: 'root/root/a.txt' }, recheck: true },
+    { error: { code: 'STORAGE_NOT_FOUND', key: 'root/a.txt' }, recheck: true },
+    { error: { statusCode: 404, Key: 'root/a.txt' }, recheck: true },
+    { error: { code: 'STORAGE_INVALID_KEY', key: 'root/a.txt' }, recheck: false },
+  ])('imports a logical key when its physical key returns $error', async ({ error, recheck }) => {
     const { storage } = literalStorage(['root/a.txt'], (input) => `root/${input}`);
     const stat = storage.statObject.bind(storage);
     const statObject = vi.spyOn(storage, 'statObject').mockImplementation(async (input) => {
-      if (input.key === 'root/a.txt') throw Object.assign(new Error('Cannot use the physical key'), { code, key });
+      if (input.key === 'root/a.txt') throw Object.assign(new Error('Cannot use the physical key'), error);
       return stat(input);
     });
     const app = build(storage);
@@ -273,6 +274,7 @@ describe('an adapter that rewrites keys in its own way', () => {
     { change: 'no time in either answer', answers: [{ etag: 'first' }, { etag: 'first' }] },
     { change: 'no time in the first answer', answers: [{ etag: 'first' }, FIRST] },
     { change: 'no time in the second answer', answers: [FIRST, { etag: 'first' }] },
+    { change: 'no etag in either answer', answers: [{ lastModifiedAt: CHANGED_AT }, { lastModifiedAt: CHANGED_AT }] },
     { change: 'an etag in the second answer only', answers: [{ lastModifiedAt: CHANGED_AT }, FIRST] },
     { change: 'other bytes and the reported key a third key', answers: [FIRST, { lastModifiedAt: LATER, etag: 'second' }], thirdKey: THIRD_KEY },
   ])('refuses a new import and writes nothing when the second answer shows $change', async ({ answers, thirdKey }) => {
@@ -305,6 +307,41 @@ describe('an adapter that rewrites keys in its own way', () => {
     const fileId = await unfinishedImport('a.txt');
     const { storage } = privateKeyStorage([{}, {}]);
     await expect(importKey(build(storage), 'a.txt')).resolves.toMatchObject({ created: true, file: { fileId } });
+  });
+
+  it('keeps the resumed version and its usage when all confirmation reads fail', async () => {
+    const fileId = await unfinishedImport('a.txt');
+    const { storage } = privateKeyStorage([{}, {}]);
+    const recordUsage = vi.fn(async () => {});
+    const failure = new Error('Cannot read the import claim');
+    const base = database;
+    let versionWritten = false;
+    let failedReads = 0;
+    database = {
+      ...base,
+      async create(input) {
+        const row = await base.create(input);
+        if (input.model === 'fileVersions') versionWritten = true;
+        return row;
+      },
+      async findOne(input) {
+        if (versionWritten && input.model === 'files' && failedReads < 3) {
+          failedReads++;
+          throw failure;
+        }
+        return base.findOne(input);
+      },
+    };
+    const app = build(storage, {
+      checkQuota: async () => ({ allowed: true, current: 0, limit: TEXT.length }),
+      recordUsage,
+    });
+
+    await expect(importKey(app, 'a.txt')).rejects.toBe(failure);
+    expect(failedReads).toBe(3);
+    expect(await base.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toMatchObject([{ fileId }]);
+    await expect(importKey(app, 'a.txt')).resolves.toMatchObject({ created: false, file: { fileId } });
+    expect(recordUsage.mock.calls).toEqual([[expect.objectContaining({ bytes: TEXT.length })]]);
   });
 
   it.each([

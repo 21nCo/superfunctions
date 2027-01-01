@@ -267,13 +267,13 @@ FileFn checks an unconfirmed spelling from another adapter with a second
 stat and rechecks the requested key if that probe reports the object missing or
 answers with a third key.
 A new import then goes on only if both answers for the requested key give the
-same `lastModifiedAt`, `etag` and `size`. If a value differs or only one answer
-has it, or there is no `lastModifiedAt`, it fails with
+same `key`, `lastModifiedAt`, `etag` and `size`. If a value differs or either
+answer lacks `lastModifiedAt` or `etag`, it fails with
 `400 FILEFN_INVALID_REQUEST` before anything is written; try it again.
 On Linux the local adapter reads directories along the
 key's path. It needs read permission on those directories, and large directories
 can slow the lookup. The permission is also needed when an upload is completed.
-Update `@filefn/server` and `@superfunctions/storage-local` (0.3.1 or later)
+Update `@filefn/server` and `@superfunctions/storage-local` (0.3.2 or later)
 together.
 
 ```ts

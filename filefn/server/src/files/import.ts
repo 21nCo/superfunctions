@@ -94,9 +94,10 @@ function respelledStorageKey(storageKey: string) {
 
 type ObjectIdentity = Pick<StorageObjectStat, 'key' | 'lastModifiedAt' | 'etag' | 'size'>;
 
-/** Whether two answers for one key show the same object. Without a time of change they do not: an etag may only be a fingerprint of the bytes. */
+/** Both a modification time and an ETag are needed to compare object identity. */
 const isSameObject = (first: ObjectIdentity, second: ObjectIdentity) =>
-  Boolean(first.lastModifiedAt) && (['key', 'lastModifiedAt', 'etag', 'size'] as const).every((field) => (first[field] ?? null) === (second[field] ?? null));
+  Boolean(first.lastModifiedAt && first.etag)
+  && (['key', 'lastModifiedAt', 'etag', 'size'] as const).every((field) => (first[field] ?? null) === (second[field] ?? null));
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -339,27 +340,24 @@ export function createImportObject(deps: ImportObjectDeps) {
    * Confirm the file generation after inserting a version. If the spelling or
    * identity check limited this call to resuming its own import, the file must
    * still point at that import version. Remove only a version this call is
-   * known to have inserted. For such a resume, also roll it back if the file
-   * cannot be read, so a rerun can finish safely.
+   * known to have inserted, after a read confirms that the claim is gone.
    */
   async function confirmClaim(
     request: ParsedImport, fileId: string, versionId: string, generationId: string | null, refusal: errors.FileFnError | undefined, certain: boolean,
   ): Promise<void> {
-    let failure: unknown;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; ; attempt++) {
       try {
         const current = await findFile(fileId);
         if (current && matchesFileGeneration(generationId, current.generationId)
           && (!refusal || isOwnClaim(current, request, versionId))) {
           return;
         }
-        failure = undefined;
         break;
       } catch (error) {
-        failure = error;
+        if (attempt >= 3) throw error;
       }
     }
-    if (certain && (failure === undefined || refusal)) {
+    if (certain) {
       const removed = await db.deleteMany({
         model: 'fileVersions',
         where: [
@@ -374,7 +372,6 @@ export function createImportObject(deps: ImportObjectDeps) {
       // one that listed it just before this delete takes it back too.
       if (removed > 0) await takeBackUsage(request, fileId);
     }
-    if (failure !== undefined) throw failure;
     if (refusal) throw refusal;
     throw errors.notFound('File');
   }
@@ -599,7 +596,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       const again = await statImported(request, target);
       if (isUploadKey(again.key)) throw reservedUploadKey(again.key);
       if (!isSameObject(first, again)) {
-        refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt)', { field: 'storageKey' });
+        refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt and etag)', { field: 'storageKey' });
       }
       stat = again;
     }
