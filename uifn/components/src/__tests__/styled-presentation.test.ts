@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|dashed|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|dashed|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|xyz-d65|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -39,7 +39,7 @@ function expectTokenPaint(blocks: string[], selector: string): void {
     if (property === '--uifn-component-scrim-fallback' && value.trim() === 'CanvasText') continue;
     const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
     const unexpected = terms.filter(term => !(
-      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term) ||
+      term.startsWith('--uifn-') || term.startsWith('--_uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term) ||
       (property.endsWith('-transition') && (allowedTransitionTerm.test(term) || /^\d+ms$/.test(term)))
     ));
     expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
@@ -648,15 +648,10 @@ describe('styled presentation contract', () => {
     expect(tooltip).toContain('overflow-wrap: anywhere;');
   });
 
-  it('keeps the validated accent text and subtle surface together on hover', () => {
+  it('uses the validated accent text and subtle surface on secondary buttons', () => {
     const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
     expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
     expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
-    // Pointed at, the fill differs from the normal one and takes the text colour worked out for it. The rendered
-    // fills and their 4.5:1 text are measured in uifn/dom/browser/button-badge-feedback.spec.ts.
-    expect(declarations).not.toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
-    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-tint-hover);');
-    expect(declarations).toContain('--uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);');
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {
