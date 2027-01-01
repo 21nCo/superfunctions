@@ -58,16 +58,15 @@
    * and a very dark or very light one, which has no room left, moves the other way. For opaque fills,
    * switching to black or white at relative luminance .179 keeps at least 4.5:1 on either side.
    */
-  @supports (fill: oklch(from red calc(l + .1) c h)) {
+  @supports (fill: oklch(from color(from red xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1)) {
     :where([data-uifn-component]) {
       --uifn-component-solid-hover: color-mix(
         in oklab,
-        oklch(from var(--uifn-action-bg, var(--uifn-component-accent)) calc(l + clamp(0, (.3 - l) * 1000, .3) - clamp(0, (l - .75) * 1000, .18)) c h) 80%,
-        oklch(from var(--uifn-action-fg, var(--uifn-component-accent-contrast)) clamp(0, (.5 - l) * 1000, 1) 0 0)
+        oklch(from var(--uifn-action-bg) calc(l + clamp(0, (.3 - l) * 1000, .3) - clamp(0, (l - .75) * 1000, .18)) c h) 80%,
+        oklch(from var(--uifn-action-fg) clamp(0, (.5 - l) * 1000, 1) 0 0)
       );
-      --uifn-component-ink: oklch(from var(--uifn-component-ink-surface, var(--uifn-component-bg)) clamp(0, (.57 - l) * 1000, 1) 0 0);
       --uifn-component-solid-hover-ink: oklch(from color(from var(--uifn-component-solid-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
-      /* A translucent secondary fill takes its hue from the theme surface underneath it. */
+      /* Composite see-through action fills over the theme surface before choosing readable ink. */
       --uifn-component-tint-alpha: color(from var(--uifn-action-bg) srgb none none none / alpha);
       --uifn-component-tint-underlay: color(from color-mix(in srgb, var(--uifn-component-bg), var(--uifn-component-tint-alpha)) srgb r g b / calc(2 - 2 * alpha));
       --uifn-component-tint-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--uifn-component-tint-underlay)) srgb r g b / 1);
@@ -76,7 +75,8 @@
 
       --uifn-component-theme-accent: var(--uifn-color-accent-solid, #1d4ed8);
       --uifn-component-theme-hover: var(--uifn-color-accent-hover, var(--uifn-component-theme-accent));
-      --uifn-component-theme-hover-ink: var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg));
+      --uifn-component-theme-hover-ink: var(--uifn-color-accent-hover-contrast,
+        oklch(from color(from var(--uifn-component-theme-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1));
       /* Subtract in Oklab by mixing with the reflected colour. The distance from (.5, 0, 0) is half the colour difference. */
       --uifn-component-hover-delta: color-mix(in oklab, var(--uifn-component-theme-hover), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
       --uifn-component-accent-delta: color-mix(in oklab, var(--uifn-component-accent), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
@@ -85,8 +85,11 @@
         oklab(from var(--uifn-component-hover-delta) 0 0 0 / max(0, sign(.0004 - (l - .5) * (l - .5) - a * a - b * b))),
         oklab(from var(--uifn-component-accent-delta) 0 0 0 / max(0, sign((l - .5) * (l - .5) + a * a + b * b - .000001)))
       );
-      /* A black mask encodes the choice in alpha. Undo its effect on the channels before zeroing the unused colour's alpha. */
-      --uifn-component-hover-mask: oklab(from var(--uifn-component-use-derived-hover) 0 0 0 / min(1, alpha * 2));
+      /* The mask chooses derived feedback for a translucent hover fill or label too. */
+      --uifn-component-hover-mask: oklab(from color-mix(in oklab, var(--uifn-component-use-derived-hover) 50%,
+        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-theme-hover-ink)) 0 0 0 / sign(1 - alpha))
+      ) 0 0 0 / min(1, alpha * 4));
+      /* Undo the mask's effect on the channels before zeroing the unused colour's alpha. */
       --uifn-component-primary-hover: oklab(from color-mix(in oklab,
         oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
         oklab(from color-mix(in oklab, var(--uifn-action-solid-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
@@ -1122,11 +1125,12 @@
     --uifn-action-bg: var(--uifn-component-accent);
     --uifn-action-fg: var(--uifn-component-accent-contrast);
     --uifn-action-border: transparent;
-    --uifn-action-solid-hover: var(--uifn-component-solid-hover, color-mix(in srgb, var(--uifn-action-bg) 84%, var(--uifn-component-fg)));
-    --uifn-action-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-action-bg));
-    --uifn-action-tint-hover-fg: color-mix(in srgb, var(--uifn-action-fg) 65%, var(--uifn-component-ink, var(--uifn-component-fg)));
-    --uifn-action-hover-bg: var(--uifn-component-primary-hover, var(--uifn-color-accent-hover, var(--uifn-action-solid-hover)));
-    --uifn-action-hover-fg: var(--uifn-component-primary-hover-ink, var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg)));
+    /* Swapping the theme's own opaque fill and label keeps the same contrast without relative colours. */
+    --uifn-action-solid-hover: var(--uifn-component-solid-hover, var(--uifn-action-fg));
+    --uifn-action-tint-hover: var(--uifn-component-tint-hover, var(--uifn-action-fg));
+    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-component-bg));
+    --uifn-action-hover-bg: var(--uifn-component-primary-hover, var(--uifn-action-solid-hover));
+    --uifn-action-hover-fg: var(--uifn-component-primary-hover-ink, var(--uifn-action-bg));
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1149,14 +1153,13 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
-  /* Bare text in a flex box either spills out or, in a narrow table, breaks after every letter. */
+  /* Bare text in a flex box cannot wrap unless the anonymous flex item allows it to shrink. */
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:not(:has(*))) {
     display: inline-block;
     align-content: center;
-    overflow-wrap: break-word;
   }
 
   :where(a[data-uifn-component="button"][data-uifn-part="root"]) {
@@ -1166,7 +1169,7 @@
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
-  ):where(:hover, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+  ):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     background: var(--uifn-action-hover-bg);
     color: var(--uifn-action-hover-fg);
     box-shadow: var(--uifn-action-hover-shadow, var(--uifn-elevation-shadow-sm, none));
@@ -1176,20 +1179,24 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:active):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-    background: var(--uifn-action-hover-bg);
-    color: var(--uifn-action-hover-fg);
     box-shadow: inset 0 0 0 var(--uifn-component-border-width) var(--uifn-action-fg);
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="danger-outline"], [data-uifn-variant="ghost"], [data-uifn-variant="link"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ) {
+    --uifn-action-bg: transparent;
+    --uifn-action-fg: var(--uifn-component-fg);
+    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
+    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
   }
 
   :where(
     [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="danger-outline"]),
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ) {
-    --uifn-action-bg: transparent;
-    --uifn-action-fg: var(--uifn-component-fg);
     --uifn-action-border: var(--uifn-component-border-strong);
-    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
-    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
@@ -1199,14 +1206,10 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger"]) {
     --uifn-action-hover-bg: var(--uifn-action-solid-hover);
-    --uifn-action-hover-fg: var(--uifn-component-solid-hover-ink, var(--uifn-action-fg));
+    --uifn-action-hover-fg: var(--uifn-component-solid-hover-ink, var(--uifn-action-bg));
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
-    --uifn-action-bg: transparent;
-    --uifn-action-fg: var(--uifn-component-fg);
-    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
-    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
     --uifn-action-hover-shadow: none;
   }
 
@@ -1217,10 +1220,9 @@
     --uifn-action-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
     --uifn-action-fg: var(--uifn-color-accent-text, var(--uifn-component-fg));
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
-    --uifn-action-tint-hover: var(--uifn-component-tint-hover, color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-action-bg)));
     --uifn-action-hover-bg: var(--uifn-action-tint-hover);
     --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
-    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-component-fg));
+    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-action-bg));
   }
 
   :where(
@@ -1238,10 +1240,7 @@
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
-    --uifn-action-bg: transparent;
     --uifn-action-fg: var(--uifn-component-accent);
-    --uifn-action-hover-bg: var(--uifn-action-bg);
-    --uifn-action-hover-fg: var(--uifn-action-fg);
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);
@@ -1279,10 +1278,6 @@
     [data-uifn-component="button"][data-uifn-part="spinner"]
   ) {
     color: inherit;
-  }
-
-  :where([data-uifn-component="button"][data-uifn-part="label"]) {
-    overflow-wrap: break-word;
   }
 
   :where([data-uifn-component="button"][data-uifn-part="icon"]) {
@@ -2862,7 +2857,16 @@
   :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*))) {
     display: inline-block;
     align-content: center;
-    overflow-wrap: break-word;
+  }
+
+  /* Auto tables may shrink controls to a single letter. Leave a short word's worth of room
+     beside an icon without using the width of the longest unbroken label as the minimum. */
+  :where(td, th):where(:has(> :is(
+    [data-uifn-component="button"]:not([data-uifn-size^="icon-"]),
+    [data-uifn-component="toggle"],
+    [data-uifn-component="badge"]
+  )[data-uifn-part="root"]:not([data-uifn-unstyled="true"]))) {
+    min-inline-size: calc(9em + 2 * var(--uifn-data-padding-inline, 0px));
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {
@@ -3220,6 +3224,13 @@
     text-align: start;
     vertical-align: middle;
     white-space: nowrap;
+  }
+
+  /* Large buttons use larger text, padding and icon spacing. */
+  :where([data-uifn-component="table"]:is([data-uifn-part="head"], [data-uifn-part="cell"])):where(:has(
+    > [data-uifn-component="button"][data-uifn-part="root"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])
+  )) {
+    min-inline-size: calc(11em + 2 * var(--uifn-data-padding-inline));
   }
 
   :where([data-uifn-component="table"][data-uifn-part="head"]) {

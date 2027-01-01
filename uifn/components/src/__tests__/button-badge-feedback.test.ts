@@ -23,19 +23,15 @@ describe('button and badge text', () => {
       rule.walkDecls('white-space', ({ value }) => { expect(value, rule.selector).not.toBe('nowrap'); });
     }
     const root = declared(part(component));
-    expect(root['overflow-wrap']).toBeDefined();
+    expect(root['overflow-wrap']).toBe('anywhere');
     expect(root['white-space']).toBe('normal');
     expect(root['max-inline-size']).toBe('100%');
-    expect(declared(part(component), ':not(:has(*))')).toMatchObject({ display: 'inline-block', 'overflow-wrap': 'break-word' });
-  });
-
-  it('lets a long word in a button label break', () => {
-    expect(declared(part('button', 'label'))['overflow-wrap']).toBe('break-word');
+    expect(declared(part(component), ':not(:has(*))')).toMatchObject({ display: 'inline-block' });
   });
 });
 
 describe('button hover feedback', () => {
-  it.each(['outline', 'danger-outline', 'ghost', 'secondary'])('tints the %s fill with its own text colour', (variant) => {
+  it.each(['outline', 'danger-outline', 'ghost', 'secondary', 'link'])('tints the %s fill with its own text colour', (variant) => {
     const own = declared(part('button'), `[data-uifn-variant="${variant}"]`);
     const shared = variant === 'danger-outline' ? { ...declared(part('button'), '[data-uifn-variant="outline"]'), ...own } : own;
     expect(shared['--uifn-action-hover-bg']).toBe('var(--uifn-action-tint-hover)');
@@ -48,18 +44,21 @@ describe('button hover feedback', () => {
     expect(primary['--uifn-action-hover-fg']).toContain('var(--uifn-component-primary-hover-ink,');
     const danger = declared(`:where(${part('button')}[data-uifn-variant="danger"])`);
     expect(danger['--uifn-action-hover-bg']).toBe('var(--uifn-action-solid-hover)');
-    expect(danger['--uifn-action-hover-fg']).toBe('var(--uifn-component-solid-hover-ink, var(--uifn-action-fg))');
+    expect(danger['--uifn-action-hover-fg']).toBe('var(--uifn-component-solid-hover-ink, var(--uifn-action-bg))');
   });
 
   it('keeps a hover colour in browsers without relative colours', () => {
     const derived = rules.filter(({ nodes }) => nodes.some((node) => node.type === 'decl' && node.value.includes('oklch(from')));
     expect(derived.length).toBeGreaterThan(0);
-    for (const { parent } of derived) expect(parent?.type === 'atrule' && (parent as AtRule).name).toBe('supports');
+    for (const { parent } of derived) {
+      expect(parent?.type === 'atrule' && (parent as AtRule).name).toBe('supports');
+      expect((parent as AtRule).params).toContain('sign(');
+    }
     const shared = declared(`:where(${part('button')}, ${part('toggle')})`);
-    expect(shared['--uifn-action-solid-hover']).toMatch(/^var\(--uifn-component-solid-hover, color-mix\(/);
-    expect(shared['--uifn-action-tint-hover-fg']).toContain('var(--uifn-component-ink, var(--uifn-component-fg))');
+    expect(shared['--uifn-action-solid-hover']).toBe('var(--uifn-component-solid-hover, var(--uifn-action-fg))');
+    expect(shared['--uifn-action-tint-hover']).toBe('var(--uifn-component-tint-hover, var(--uifn-action-fg))');
+    expect(shared['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-component-bg))');
     const secondary = declared(part('button'), '[data-uifn-variant="secondary"]');
-    expect(secondary['--uifn-action-tint-hover']).toMatch(/^var\(--uifn-component-tint-hover, color-mix\(/);
-    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-component-fg))');
+    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-action-bg))');
   });
 });

@@ -130,6 +130,7 @@ CSS variables:
 - `--uifn-control-padding-block` (shared)
 - `--uifn-control-padding-inline` (shared)
 - `--uifn-control-size-md` (shared)
+- `--uifn-data-padding-inline` (shared)
 - `--uifn-radius-full` (shared)
 - `--uifn-shape-control-radius` (shared)
 - `--uifn-space-1` (shared)

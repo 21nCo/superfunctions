@@ -1286,14 +1286,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-accent-hover",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-color-accent-hover-contrast",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-accent-solid",
         "scope": "shared"
       },
@@ -1315,10 +1307,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-icon-size",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-component-ink",
         "scope": "shared"
       },
       {
@@ -1367,6 +1355,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-padding-inline",
         "scope": "shared"
       },
       {
@@ -16444,14 +16436,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-accent-hover",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-color-accent-hover-contrast",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-accent-solid",
         "scope": "shared"
       },
@@ -16469,10 +16453,6 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-component-border-width",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-component-ink",
         "scope": "shared"
       },
       {
@@ -16509,6 +16489,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-padding-inline",
         "scope": "shared"
       },
       {
@@ -18098,6 +18082,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-control-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-data-padding-inline",
         "scope": "shared"
       },
       {

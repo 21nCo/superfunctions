@@ -4307,8 +4307,8 @@
         "button-solid-package",
         "button-solid-source"
       ],
-      "markdownSha256": "100d6261755c55f24e5e28c3808adb9912f39945c00f756e7e805d50bfd4915f",
-      "htmlSha256": "25907ef7f2372188e14e0822ff4326b58550d679cc2aa9ae6b403a836dcc6883"
+      "markdownSha256": "d059981202d13dba47f1d7962160eff3461e7e97432b9f388a5e466022bec35a",
+      "htmlSha256": "ed67d06b4f2616104d51c5ccb6a4ee48d5a7c8aed1aa170fcb45db132730b77a"
     },
     {
       "primitive": "carousel",
@@ -43795,8 +43795,8 @@
         "toggle-solid-package",
         "toggle-solid-source"
       ],
-      "markdownSha256": "e73810981b3059080f37f16b5895e0c7b695dbc0c506cae0377054d5557247ba",
-      "htmlSha256": "78f107cb97c400e4f36874266f0d2f08734abf516be4bbd0c6bfd4f8d003e545"
+      "markdownSha256": "386df81b8f5a41bb3e85afc754cf4129f81fbd93693b08fd759f6fafc2a5bf95",
+      "htmlSha256": "5c5850d8b926cf850af947af62cdc016d5eb679f15138abe868d7f3a46453202"
     },
     {
       "primitive": "toggle-group",
@@ -48315,8 +48315,8 @@
         "badge-solid-package",
         "badge-solid-source"
       ],
-      "markdownSha256": "5279ea0ba998c1b585b54fbf13b9ab7ee1d7f76711e25f003ce2efd38a1835ce",
-      "htmlSha256": "7ded23210f97e3eda5f58aa18cda9fc3f4562f1fb11a7d7d4fbf20613e766de5"
+      "markdownSha256": "79fdb7e956337c64ce353bb99b232e8b50e0773c211b76d26dc85e0323ea7110",
+      "htmlSha256": "5ba1e49b8284152487b14382294fb8dbf45877ad16deb5276be2be9cc47bcd8d"
     },
     {
       "primitive": "breadcrumb",

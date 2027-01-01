@@ -35,22 +35,27 @@ const css = (variables: Variables) => Object.entries(variables).map(([name, valu
 const attributes = (component: string, part: string, variant = '', size = '') =>
   `data-uifn-component="${component}" data-uifn-part="${part}"${variant && ` data-uifn-variant="${variant}"`}${size && ` data-uifn-size="${size}"`}`;
 
-const BUTTONS = ['primary', 'secondary', 'danger', 'danger-outline', 'outline', 'ghost'];
+const BUTTONS = ['primary', 'secondary', 'danger', 'danger-outline', 'outline', 'ghost', 'link'];
 const BADGES = ['default', 'secondary', 'outline', 'destructive', 'success', 'warning', 'info'];
 const ICON = `<span ${attributes('button', 'icon')}><svg viewBox="0 0 24 24" width="16" height="16"></svg></span>`;
 const label = (text: string) => `<span ${attributes('button', 'label')}>${text}</span>`;
 
 /** Every shape a button, toggle or badge with this text takes: bare text, a label part, and text beside an icon. */
 const boxes = (text: string) => [
-  ...[...BUTTONS, 'link'].flatMap((variant) => ['', 'sm', 'lg'].flatMap((size) => [text, label(text), `${ICON}${label(text)}`, `${ICON}${text}`]
+  ...BUTTONS.flatMap((variant) => ['', 'sm', 'lg'].flatMap((size) => [text, label(text), `${ICON}${label(text)}`, `${ICON}${text}`]
     .map((content) => `<button data-box ${attributes('button', 'root', variant, size)}>${content}</button>`))),
   `<a href="#" data-box ${attributes('button', 'root', 'outline')}>${text}</a>`,
   `<button data-box aria-pressed="true" ${attributes('toggle', 'root')}>${text}</button>`,
+  `<button data-box aria-pressed="false" ${attributes('toggle', 'root')}>${ICON}${text}</button>`,
   ...BADGES.flatMap((variant) => [text, `<i></i>${text}`].map((content) => `<span data-box ${attributes('badge', 'root', variant)}>${content}</span>`)),
 ];
 
-const open = (page: Page, body: string, head = '') =>
-  page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>${styles}</style><style>body { margin: 16px; } [data-box] { transition: none; } ${head}</style>${body}`);
+const open = (page: Page, body: string, head = '', sheet = styles) =>
+  page.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>${sheet}</style><style>body { margin: 16px; } [data-box] { transition: none; } ${head}</style>${body}`);
+
+const table = (cells: string) =>
+  `<div ${attributes('table', 'root')}><table ${attributes('table', 'table')}><tbody><tr>${cells}</tr></tbody></table></div>`;
+const cell = (content: string) => `<td ${attributes('table', 'cell')}>${content}</td>`;
 
 test.describe('text', () => {
   test.use({ viewport: { width: 390, height: 800 } });
@@ -63,7 +68,7 @@ test.describe('text', () => {
     for (const container of ['block', 'flex', 'grid', 'styled table']) {
       test(`${name} stays inside every button and badge in a ${container} container`, async ({ page }) => {
         const body = boxes(text).map((box) => container === 'styled table'
-          ? `<table style="table-layout: fixed; width: 100%"><tr><td ${attributes('table', 'cell')}>${box}</td></tr></table>`
+          ? table(cell('Status') + cell(box))
           : `<div style="display: ${container}">${box}</div>`).join('');
         await open(page, body);
         const outside = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
@@ -74,7 +79,9 @@ test.describe('text', () => {
           const parent = node.parentElement!.getBoundingClientRect();
           const fits = (inner: DOMRect, outer: DOMRect) => inner.left >= outer.left - .5 && inner.right <= outer.right + .5
             && inner.top >= outer.top - .5 && inner.bottom <= outer.bottom + .5;
-          return fits(content, box) && fits(box, parent) ? [] : [node.outerHTML];
+          const scroller = node.closest('[data-uifn-component="table"][data-uifn-part="root"]');
+          const tableFits = !scroller || scroller.scrollWidth <= scroller.clientWidth + 1;
+          return fits(content, box) && fits(box, parent) && tableFits ? [] : [node.outerHTML];
         }));
         expect(outside).toEqual([]);
       });
@@ -95,15 +102,14 @@ test.describe('text', () => {
 
   test('a button or badge in a narrow table wraps between words, not letters', async ({ page }) => {
     const filler = 'A much longer text that takes the width of the table for itself. '.repeat(6);
-    const cases = [label('In progress'), 'In progress'].map((content) => `<button data-box ${attributes('button', 'root', 'outline')}>${content}</button>`)
-      .concat(`<span data-box ${attributes('badge', 'root')}>In progress</span>`);
-    await open(page, cases.map((box) => `<table><tr><td>${filler}</td><td>${box}</td></tr></table>`).join(''));
-    const lines = await page.locator('[data-box]').evaluateAll((nodes) => nodes.map((node) => {
+    await open(page, boxes('In progress').map((box) => table(cell(filler) + cell(box))).join(''));
+    const splitWords = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
       const range = document.createRange();
       range.selectNodeContents(document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!);
-      return new Set([...range.getClientRects()].map(({ top }) => Math.round(top))).size;
+      const lines = new Set([...range.getClientRects()].map(({ top }) => Math.round(top))).size;
+      return lines > 2 ? [{ control: node.outerHTML, lines }] : [];
     }));
-    for (const count of lines) expect(count).toBeLessThanOrEqual(2);
+    expect(splitWords).toEqual([]);
   });
 
   test('an icon-only button keeps its square', async ({ page }) => {
@@ -232,6 +238,54 @@ test('solid and tinted buttons keep a visible change and readable text for any p
   expect(failures).toEqual([]);
 });
 
+test('transparent buttons and toggles keep readable hover labels on midtone surfaces', async ({ page }) => {
+  const controls = BUTTONS.filter((variant) => ['outline', 'ghost', 'link'].includes(variant));
+  await open(page, ['#707070', '#808080'].map((surface, index) => {
+    const ink = index === 0 ? '#fff' : '#000';
+    return `<div style="background: ${surface}; --uifn-color-surface-raised: ${surface}; --uifn-color-text-primary: ${ink}; --uifn-color-accent-solid: ${ink}">
+      ${controls.map((variant) => `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}
+      <button data-box aria-pressed="false" ${attributes('toggle', 'root')}>Pin</button></div>`;
+  }).join(''));
+  await addMeter(page);
+  for (const button of await page.locator('[data-box]').all()) {
+    const readButton = () => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+    await page.mouse.move(0, 0);
+    const rest = await readButton();
+    await button.hover();
+    const hover = await readButton();
+    expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(hover.fill).not.toEqual(rest.fill);
+    expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test('without relative colours, opaque action pairs keep their contrast on hover', async ({ page }) => {
+  const fallback = styles.replace(/@supports \(fill: oklch\(from [^\n]+\) \{/, '@media not all {');
+  expect(fallback).not.toBe(styles);
+  for (const [fill, ink] of [['#767676', '#fff'], ['#808080', '#000'], ['#172554', '#93c5fd']] as const) {
+    const tokens = css({
+      '--uifn-color-accent-solid': fill, '--uifn-color-accent-contrast': ink,
+      '--uifn-color-accent-hover': fill, '--uifn-color-accent-hover-contrast': ink,
+      '--uifn-color-danger-solid': fill, '--uifn-color-danger-contrast': ink,
+      '--uifn-color-accent-subtle': fill, '--uifn-color-accent-text': ink, '--uifn-color-text-primary': ink,
+    });
+    await open(page, `<div style="background: white; ${tokens}">${['primary', 'danger', 'secondary'].map((variant) =>
+      `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`, '', fallback);
+    await addMeter(page);
+    for (const button of await page.locator('[data-box]').all()) {
+      const readButton = () => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+      await page.mouse.move(0, 0);
+      const rest = await readButton();
+      await button.hover();
+      const hover = await readButton();
+      expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
+      expect(hover.fill).toEqual(rest.text);
+      expect(hover.text).toEqual(rest.fill);
+      expect(hover.contrast).toBeCloseTo(rest.contrast, 5);
+    }
+  }
+});
+
 test('a theme with its own hover colour uses it on the primary button and not on danger', async ({ page }) => {
   await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">${['primary', 'danger']
     .map((variant) => `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`,
@@ -270,3 +324,18 @@ for (const [name, hover, override] of [
     expect(pointedAt.fill).not.toEqual(hover.match(/\w\w/g)!.map((channel) => parseInt(channel, 16)));
   });
 }
+
+test('a custom hover fill is readable without a label colour and is derived when translucent', async ({ page }) => {
+  await open(page, `<div style="background: white; --uifn-color-accent-solid: #252080; --uifn-color-accent-contrast: white">
+    ${['white', 'rgb(29 78 216 / 10%)'].map((fill) =>
+      `<button data-box ${attributes('button', 'root', 'primary')} style="--uifn-color-accent-hover: ${fill}">Save</button>`).join('')}</div>`);
+  await addMeter(page);
+  const [opaque, translucent] = await page.locator('[data-box]').all();
+  for (const button of [opaque!, translucent!]) {
+    await button.hover();
+    const hover = await button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+    expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
+    if (button === opaque) expect(hover.fill).toEqual([255, 255, 255]);
+    else expect(hover.fill).not.toEqual([255, 255, 255]);
+  }
+});
