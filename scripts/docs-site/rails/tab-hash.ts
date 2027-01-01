@@ -1,7 +1,7 @@
 // Content tabs replaced some sections that used to be headings (for example "## Python"), so
 // saved links such as #python point at a tab label. tab-anchors.ts renders an anchor with that id
-// before the tab group, so the browser and SvelteKit do the scrolling (and keep a restored
-// position on Back and Forward); this only selects the tab the fragment names. A fragment that
+// before the tab group, so the browser and SvelteKit scroll to it and hash-place.ts
+// keeps it below the header; this only selects the tab the fragment names. A fragment that
 // names a real element other than a tab anchor (a heading) is left alone. Keyboard support for
 // the tabs themselves comes from @docsfn/svelte.
 export function tabSlug(label: string): string {

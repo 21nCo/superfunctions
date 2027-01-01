@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
@@ -55,9 +55,22 @@
 - Breaking. The database schema is now version 11. Before deploying, add the
   `usageReservations` table, the new `usageMeters` and `usageLedger` columns and
   their indexes, and the nullable `billingAccounts.checkoutReservation`,
-  `checkoutSessions.expiresAt` and `checkoutSessions.providerProductId` columns.
+  `checkoutSessions.expiresAt`, `checkoutSessions.providerProductId` and
+  `reconciliationJobs.historyRetryDispatchAt` columns.
   Update your ORM mappings, even if you use only the legacy quota provider.
   Existing rows need no backfill.
+- A catalog trial (`trialDays`) is offered once per billing account and plan
+  family. The family is the plan's `family`, or its `planKey` when none is set.
+  An account with a recorded trial in that family, also one it canceled, gets
+  the checkout without a trial. BillFn counts a subscription from a completed
+  checkout for which this version offered the trial, and a subscription stored
+  as `trialing` or with a `trialEnd`. A Dodo trial started with core 0.9.x is
+  not recorded this way, so that account can get one more trial. Checkouts
+  opened before a completed trial is recorded can each offer one. The checkout
+  response says in `trialApplied` whether BillFn applied the trial. The rule
+  applies to prices with `trialDays` whose adapter sets `checkoutTrialOverride`,
+  as `@billfn/provider-dodo` does; Apple manages its own introductory offers.
+  Upgrade `@billfn/provider-dodo` together with this version.
 - `checkout.singleOpenCheckout` reserves one Dodo checkout per billing account. Apple takes no
   part, and a config with any other provider is refused at start-up. While the reservation holds,
   a second request returns `BILLFN_CHECKOUT_NOT_AVAILABLE` with the reserved checkout ID and its
@@ -102,6 +115,26 @@
   customer's email and name. A trusted server can pass a billing address to
   `billfn.createCheckout()` directly. Deployments with trusted HTTP callers can
   accept their `customer` object by setting `checkout.allowClientCustomer`.
+- Breaking. When an account has more than one subscription or purchase, a fixed
+  order now decides which plan gives access, no longer the one written last.
+  Those that give access (`active`, `trialing`, `grace` or `past_due`) come
+  first, then one-time purchases before recurring subscriptions, then the plan
+  that is earlier in `catalog.plans`, then the later period end. Fixed terms
+  change the order of one-time purchases as described above. A subscription whose
+  plan is no longer in the catalog gives no access. The order applies when BillFn
+  next writes the account's entitlements. Before you update, check that
+  `catalog.plans` lists the plan that should win first, and that every plan with
+  current subscribers is still in the catalog.
+- Breaking. `createWebhookIngress` makes at most 8 owner lookups for one
+  delivery, 4 at a time and within 5 seconds in total. Before, it asked every
+  region about every reference in the event. When no owner was found and some
+  lookups were not started or not answered, it answers 503 and forwards nothing,
+  so the provider sends the delivery again, with the same limit. An event with
+  two references needs two lookups per region, so 8 cover four regions. Before
+  you update with more regions, route by `billfn_region` metadata or
+  `resolveRegion`, or raise `maxOwnerLookups`; `ownerLookupConcurrency` and
+  `ownerLookupTimeoutMs` set the other two limits. See
+  [Regions and webhook ingress](https://billfn.com/docs/server/regions).
 - An Apple refund of an older charge no longer undoes access restored while
   StoreKit was being read.
 - A request whose path has broken percent-encoding, such as
