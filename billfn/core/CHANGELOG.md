@@ -10,6 +10,8 @@
   started before this version, or without an offer that BillFn stored, may get
   at most one more trial. An adapter that sets `checkoutTrialOverride` has to
   name the checkout and the product in its records.
+- A restore no longer completes an open checkout that only the caller named and
+  the purchase did not pay for.
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
   start and end with the purchase and ends the access without a provider event.
