@@ -1,54 +1,97 @@
-import { createRouter } from '@superfunctions/http';
-import type { CatchFnService } from './service.js';
+import { createRouter, PayloadTooLargeError, RouterError, type Middleware } from '@superfunctions/http';
+import {
+  CatchFnConflictError,
+  CatchFnValidationError,
+  type BugFilters,
+  type CatchFnService,
+  type ReceivedBug,
+} from './service.js';
 import type { BugReportEvent } from './types.js';
 
-export function createCatchFnRouter(service: CatchFnService) {
+export interface CatchFnRouterConfig {
+  /** Decides on every request. Anything but `true`, or an error, answers 401. */
+  authorize: (request: Request) => boolean | Promise<boolean>;
+  /** The largest accepted request body, in bytes. */
+  maxBodyBytes?: number;
+}
+
+const failure = (error: string, status: number) => Response.json({ error }, { status });
+const answer = ({ report, receivedAt }: ReceivedBug) => ({ ...report, receivedAt });
+
+function wholeNumber(query: URLSearchParams, name: string, fallback: number): number {
+  const value = query.get(name);
+  if (value === null) return fallback;
+  if (!/^\d+$/.test(value)) throw new CatchFnValidationError('Invalid pagination');
+  return Number(value);
+}
+
+function refuseMalformed(error: unknown): never {
+  throw error instanceof SyntaxError ? new CatchFnValidationError('Malformed JSON') : error;
+}
+
+function respondToError(error: Error): Response {
+  if (error instanceof CatchFnValidationError) {
+    return failure(error.field ? `Invalid ${error.field}` : 'Invalid request', 400);
+  }
+  if (error instanceof CatchFnConflictError) return failure('Bug id already exists', 409);
+  if (error instanceof PayloadTooLargeError) return failure('Payload too large', 413);
+  // The shared router's own statuses: unknown path 404, wrong method 405.
+  if (error instanceof RouterError && error.statusCode < 500) return error.toResponse();
+  console.error('CatchFn request failed:', error);
+  return failure('Internal Server Error', 500);
+}
+
+export function createCatchFnRouter(service: CatchFnService, config: CatchFnRouterConfig) {
+  const authorize = config?.authorize;
+  if (typeof authorize !== 'function') {
+    throw new TypeError('createCatchFnRouter: authorize is required');
+  }
+  const guard: Middleware = async (request, _context, next) => {
+    let allowed = false;
+    try {
+      allowed = (await authorize(request)) === true;
+    } catch {
+      // A check that fails admits nobody.
+    }
+    return allowed ? next() : failure('Unauthorized', 401);
+  };
+
   return createRouter({
+    maxBodyBytes: config.maxBodyBytes ?? 262144,
+    middleware: [guard],
+    onError: respondToError,
     routes: [
       {
         method: 'POST',
         path: '/bugs',
-        handler: async (req, ctx) => {
-          try {
-            const body = await ctx.json() as BugReportEvent;
-            // Basic validation could go here
-            if (!body.title || !body.severity) {
-              return Response.json({ error: 'Missing required fields' }, { status: 400 });
-            }
-            if (typeof body.id !== 'string' || !body.id.trim()) {
-              return Response.json({ error: 'Invalid id: expected a non-empty string' }, { status: 400 });
-            }
-            if (!Number.isSafeInteger(body.timestamp)) {
-              return Response.json({ error: 'Invalid timestamp: expected whole epoch milliseconds' }, { status: 400 });
-            }
-
-            const bug = await service.createBug(body);
-            return Response.json(bug, { status: 201 });
-          } catch (error) {
-            console.error('Failed to create bug report:', error);
-            return Response.json({ error: 'Internal Server Error' }, { status: 500 });
-          }
+        handler: async (_request, context) => {
+          const report = await context.json().catch(refuseMalformed);
+          return Response.json(answer(await service.storeBug(report as BugReportEvent)), { status: 201 });
         },
       },
       {
         method: 'GET',
         path: '/bugs/:id',
-        handler: async (req, ctx) => {
-          const bug = await service.getBug(ctx.params.id);
-          if (!bug) {
-            return Response.json({ error: 'Bug not found' }, { status: 404 });
-          }
-          return Response.json(bug);
+        handler: async (_request, context) => {
+          const bug = await service.readBug(context.params.id);
+          return bug ? Response.json(answer(bug)) : failure('Bug not found', 404);
         },
       },
       {
         method: 'GET',
         path: '/bugs',
-        handler: async (req, ctx) => {
-          const limit = parseInt(ctx.query.get('limit') || '50', 10);
-          const offset = parseInt(ctx.query.get('offset') || '0', 10);
-          const bugs = await service.listBugs(limit, offset);
-          return Response.json(bugs);
+        handler: async (_request, context) => {
+          const query = context.query;
+          const filters: BugFilters = { tags: query.getAll('tag') };
+          for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
+            const value = query.get(field);
+            if (value) Object.assign(filters, { [field]: value });
+          }
+          for (const field of ['from', 'to'] as const) {
+            if (query.has(field)) filters[field] = Number(query.get(field) || NaN);
+          }
+          const bugs = await service.readBugs(wholeNumber(query, 'limit', 50), wholeNumber(query, 'offset', 0), filters);
+          return Response.json(bugs.map(answer));
         },
       },
     ],

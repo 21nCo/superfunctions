@@ -79,7 +79,12 @@ export interface AttachmentReference {
   name: string;
   type: string;
   size: number;
+  kind?: string;
+  mimeType?: string;
+  annotationScene?: Record<string, any>;
+  /** `http:`, `https:` or a relative path, without user information */
   url?: string;
+  /** A `data:` URL */
   dataUrl?: string;
 }
 
@@ -88,11 +93,18 @@ export interface AttachmentReference {
  */
 export interface BugReportEvent {
   id: string;
+  /** Whole epoch milliseconds */
   timestamp: number;
   title: string;
   description?: string;
   severity: BugSeverity;
   tags?: string[];
+  steps?: string[];
+
+  // Where the report comes from
+  app?: { name: string; version?: string };
+  sessionId?: string;
+  replayId?: string;
 
   // Context
   breadcrumbs?: Breadcrumb[];
