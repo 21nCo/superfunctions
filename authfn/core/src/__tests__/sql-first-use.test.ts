@@ -8,6 +8,7 @@ import type { TableSchema } from '../../../../packages/db/src/adapter/types.js';
 import { liveSqlCases, openLiveSqlDatabase, type LiveSqlDatabase } from '../../../../packages/db/test-support/live-sql.js';
 import { DbAdapterOAuthStateStore } from '../../../../packages/oauth-storage/src/adapters/db.js';
 import { authfn } from '../index.js';
+import { dbVariants, publishedDbEntry } from './published-db.js';
 import { cookieHeaderFromSetCookies, createGithubFetcher } from './social-test-fixtures.js';
 
 const origin = 'https://us.account.example.com';
@@ -25,13 +26,14 @@ const children: TableSchema = {
 };
 const timeout = 40_000;
 
-for (const entry of liveSqlCases) {
-  describe.runIf(entry.available)(`AuthFn on ${entry.name}`, () => {
+for (const { entry, source, published } of liveSqlCases.flatMap((entry) => dbVariants.map((variant) => ({ entry, ...variant })))) {
+  describe.runIf(entry.available)(`AuthFn on ${entry.name} (${source})`, () => {
     let live: LiveSqlDatabase;
     let auth: ReturnType<typeof app.createServer>;
 
     beforeAll(async () => {
-      live = await openLiveSqlDatabase(entry, 'authfn', [...app.getSchema().schemas as TableSchema[], children]);
+      const adapters = published ? publishedDbEntry('adapters') : undefined;
+      live = await openLiveSqlDatabase(entry, 'authfn', [...app.getSchema().schemas as TableSchema[], children], undefined, adapters);
       auth = app.createServer({
         database: live.adapter,
         environment: authFnMultiRegionEnvironment({

@@ -68,11 +68,20 @@ test('catalog build emits identical bytes and metadata for every canonical primi
     ['pagination', 'list', 'ellipsis'],
     ['menu', 'group', 'item'],
     ['context-menu', 'submenuContent', 'item'],
+    // These compositions join the fixture parents, which stay listed.
+    ['select', 'root', 'trigger'],
+    ['select', 'control', 'trigger'],
+    ['combobox', 'root', 'input'],
+    ['combobox', 'control', 'input'],
+    ...['combobox', 'menu', 'context-menu'].flatMap((id) => [[id, 'root', 'content'], [id, 'positioner', 'content']]),
   ]) {
     assert.ok(slot(id, parent).allowedChildren.includes(child), `${id}.${parent} accepts ${child}`);
   }
-  for (const [id, name] of [['pagination', 'pageTrigger'], ['carousel', 'item'], ['carousel', 'indicator']]) {
+  for (const [id, name] of [['pagination', 'pageTrigger'], ['carousel', 'item'], ['carousel', 'indicator'], ['marquee', 'item']]) {
     assert.deepEqual(slot(id, name).props, [{ name: 'value', type: 'number', required: true }]);
+  }
+  for (const name of ['scrollbar', 'thumb']) {
+    assert.deepEqual(slot('scroll-area', name).props, [{ name: 'value', type: '"horizontal" | "vertical"', required: true }]);
   }
 
   const badge = metadata.primitives.find(({ id }) => id === 'badge');
@@ -81,6 +90,7 @@ test('catalog build emits identical bytes and metadata for every canonical primi
   for (const [id, name, type] of [
     ['accordion', 'value', 'string | string[]'],
     ['accordion', 'defaultValue', 'string | string[]'],
+    ['accordion', 'orientation', '"horizontal" | "vertical"'],
     ['button', 'type', '"button" | "submit" | "reset"'],
     ['checkbox', 'checked', 'boolean | "indeterminate"'],
     ['checkbox', 'defaultChecked', 'boolean | "indeterminate"'],

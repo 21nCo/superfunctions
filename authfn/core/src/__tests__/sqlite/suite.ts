@@ -12,8 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authFnApiKeyPlugin } from '@authfn/api-keys';
 import { authFnEmailOtpPlugin } from '@authfn/email-otp';
 import { authFnPasswordPlugin, type PasswordPluginConfig } from '@authfn/password';
-import { drizzleAdapter } from '../../../../../packages/db/src/adapters/drizzle/index.js';
 import { authfn, authFnPlugins, type AuthFnServer } from '../../index.js';
+import { drizzleVariants } from './drizzle-variants.js';
 import { migrationStatements } from './fixture.js';
 
 // Counts constant-time comparisons so the OTP case can tell how many codes
@@ -70,7 +70,7 @@ export function describeAuthFnSqliteConformance(
   createHarness: () => Promise<SqliteHarness>
 ): void {
   // Each sign-up and sign-in runs scrypt, so allow for slow shared CI runners.
-  describe(`authfn + drizzleAdapter({ dialect: 'sqlite' }) on ${driver}`, { timeout: 30_000 }, () => {
+  describe.each(drizzleVariants)(`authfn + drizzleAdapter({ dialect: 'sqlite' }) on ${driver} ($source)`, { timeout: 30_000 }, ({ drizzleAdapter }) => {
     let harness: SqliteHarness;
     let auth: AuthFnServer;
 

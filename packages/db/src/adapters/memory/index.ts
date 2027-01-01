@@ -9,6 +9,7 @@ import { createAdapterFactory } from '../../adapter/factory.js';
 import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import { icontains } from '../../adapter/icontains.js';
+import { like } from './like.js';
 import { evaluateWhere, isUnfilteredWhere } from '../../adapter/where-groups.js';
 import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
 import type {
@@ -289,6 +290,7 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           exactStringEquality: true,
           jsonArrayMembership: true,
           caseInsensitiveContains: true,
+          likePatterns: true,
           whereGroups: true,
           orderNullPlacement: true,
         },
@@ -799,6 +801,11 @@ function matchesClause(value: any, clause: WhereClause): boolean {
       );
     case 'icontains':
       return icontains(value, clause.value);
+    case 'like':
+    case 'ilike':
+    case 'not_like':
+    case 'not_ilike':
+      return like(value, clause.operator, clause.value);
     case 'json_array_contains_any':
       assertJsonArrayMembershipValue(clause.field, clause.value);
       return jsonArrayContainsAny(value, clause.value);
