@@ -47,16 +47,10 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
   }
   return locate(source, classes, styles);
 
-  function addCss(text: string, index: number, inline = false, expressions?: Range[]) {
-    const found = cssSites(text, index, inline, expressions);
+  function addCss(text: string, index: number, inline = false, expressions?: Range[], offsets?: number[]) {
+    const found = cssSites(text, index, inline, expressions, offsets);
     for (const entry of found.classes) classes.push(entry);
     for (const entry of found.styles) styles.push(entry);
-  }
-
-  function addClassText(from: number, to: number) {
-    const text = source.slice(from, to);
-    const trimmed = text.trimStart();
-    if (trimmed) classes.push({ value: trimmed.trimEnd(), index: from + text.length - trimmed.length });
   }
 
   function addVariables(entries: Entry[]) {
@@ -71,23 +65,18 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       if (value?.kind === 'expression') {
         for (const entry of scripts.classExpression(value.range)) classes.push(entry);
       } else if (expressions.length) {
-        let start = from;
-        for (const range of expressions) {
-          addClassText(start, range[0] - 1);
-          for (const entry of scripts.classExpression(range)) classes.push(entry);
-          start = range[1] + 1;
-        }
-        addClassText(start, to);
+        addQuotedClasses(from, to, expressions, scripts);
       } else if (value) classes.push({ value: source.slice(from, to), index: from });
     } else if (extension === 'svelte' && name.startsWith('class:') && name.length > 6) {
       classes.push({ value: name.slice(6), index: index + 6 });
     } else if (extension === 'vue' && name === ':class' && value?.kind === 'quoted') {
       for (const entry of vueClassExpression(source.slice(from, to), from, helpers)) classes.push(entry);
     } else if (name === 'style' && value?.kind === 'quoted') {
-      addCss(source.slice(from, to), from, true, expressions);
+      const text = source.slice(from, to);
+      const decoded: Entry = extension === 'html' ? decodeStyleAttribute(text, from) : { value: text, index: from };
+      addCss(decoded.value, from, true, expressions, decoded.offsets);
       for (const range of expressions) addVariables(scripts.expressionLiterals(range));
-    }
-    else if (name === 'style' && value?.kind === 'expression') {
+    } else if (name === 'style' && value?.kind === 'expression') {
       for (const property of scripts.styleObject(value.range)) {
         const [start, end] = property.range;
         styles.push({
@@ -112,6 +101,78 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       }
     }
   }
+
+  function addQuotedClasses(from: number, to: number, expressions: Range[], scripts: ReturnType<typeof scriptSites>) {
+    let value = '';
+    let offsets: number[] = [];
+    let end = from;
+    let start = from;
+    const flush = () => {
+      if (value) classes.push({ value, index: offsets[0], offsets: [...offsets, end] });
+      value = '';
+      offsets = [];
+    };
+    const append = (entry: Entry) => {
+      for (const { 0: part, index } of entry.value.matchAll(/\s+|\S+/g)) {
+        if (/^\s/.test(part)) flush();
+        else {
+          value += part;
+          for (let pos = index; pos < index + part.length; pos++) offsets.push(entry.offsets?.[pos] ?? entry.index + pos);
+          end = entry.offsets?.[index + part.length] ?? entry.index + index + part.length;
+        }
+      }
+    };
+
+    for (const range of expressions) {
+      const [body, close] = range;
+      const open = body - 1;
+      append({ value: source.slice(start, open), index: start });
+      const touchesText = (open > from && /\S/.test(source[open - 1])) ||
+        (close + 1 < to && /\S/.test(source[close + 1]));
+      const literal = touchesText ? scripts.literal(range) : undefined;
+      if (literal) append(literal);
+      else {
+        if (touchesText) {
+          append({ value: '${}', index: open, offsets: [open, open, close, close + 1] });
+        }
+        for (const branch of scripts.classExpression(range)) classes.push(branch);
+      }
+      start = close + 1;
+    }
+    append({ value: source.slice(start, to), index: start });
+    flush();
+  }
+}
+
+// Named references that affect CSS tokenization, plus numeric references.
+const STYLE_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&', apos: "'", bsol: '\\', colon: ':', comma: ',', equals: '=', excl: '!', gt: '>',
+  lbrace: '{', lbrack: '[', lcub: '{', lowbar: '_', lpar: '(', lsqb: '[', lt: '<',
+  NewLine: '\n', num: '#', period: '.', plus: '+', quot: '"', rbrace: '}', rbrack: ']',
+  rcub: '}', rpar: ')', rsqb: ']', semi: ';', sol: '/', Tab: '\t',
+  AMP: '&', GT: '>', LT: '<', QUOT: '"',
+};
+
+function decodeStyleAttribute(text: string, start: number): Entry {
+  let value = '';
+  const offsets: number[] = [];
+  let end = 0;
+  for (const match of text.matchAll(/&(?:#(?:[xX]([0-9a-fA-F]+)|(\d+));?|([a-zA-Z][a-zA-Z0-9]*);|((?:amp|gt|lt|quot|AMP|GT|LT|QUOT))(?![a-zA-Z0-9=]))/g)) {
+    const [reference, hex, decimal, named, legacy] = match;
+    const index = match.index;
+    const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+    const decoded = named || legacy ? (Object.hasOwn(STYLE_ENTITIES, named ?? legacy) ? STYLE_ENTITIES[named ?? legacy] : undefined) :
+      code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+    if (decoded === undefined) continue;
+    value += text.slice(end, index) + decoded;
+    for (; end < index; end++) offsets.push(start + end);
+    for (let pos = 0; pos < decoded.length; pos++) offsets.push(start + index);
+    end += reference.length;
+  }
+  if (end === 0) return { value: text, index: start };
+  value += text.slice(end);
+  for (; end <= text.length; end++) offsets.push(start + end);
+  return { value, index: start, offsets };
 }
 
 function locate(source: string, classes: Entry[], styles: StyleSite[]) {

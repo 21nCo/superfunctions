@@ -54,6 +54,7 @@ const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
 const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
 const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
 const JSX_SELF_CLOSE = /\/\s*>/y;
+const HTML_VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
 const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
@@ -140,6 +141,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   function matchEnd(pattern: RegExp, index: number, end: number): number {
     pattern.lastIndex = index;
     return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
+  }
+
+  function scanCss(start: number, end: number): void {
+    for (const { 0: token, index } of source.slice(start, end).matchAll(CSS_TOKEN)) {
+      (token.startsWith('/') ? comments : literals).push([start + index, start + index + token.length]);
+    }
   }
 
   function scanTag(start: number, afterName: number, end: number, jsxTag: boolean): { close: number; selfClosing: boolean } | undefined {
@@ -289,11 +296,18 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   // Skip rendered JSX text while preserving comments in tags and brace expressions.
   function scanJsx(start: number, end: number): number {
     const elements: string[] = [];
+    const astro = sites === 'astro';
     let index = start;
     do {
       if (source[index] === '{') {
         index = scanScript(index + 1, end, true) + 1;
         if (index === 0) return -1;
+      } else if (astro && source.startsWith('<!--', index)) {
+        const close = source.indexOf('-->', index + 4);
+        if (close === -1 || close + 3 > end) return -1;
+        comments.push([index, close + 3]);
+        jsxMarkup.push([index, close + 3]);
+        index = close + 3;
       } else if (source.startsWith('</', index)) {
         JSX_CLOSE.lastIndex = index;
         const close = JSX_CLOSE.exec(source);
@@ -312,7 +326,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
           const tag = scanTag(index - open[0].length, afterName, end, true);
           if (!tag) return -1;
           index = tag.close - 1;
-          selfClosing = tag.selfClosing;
+          selfClosing = tag.selfClosing || (astro && HTML_VOID.test(name));
         } else {
           for (; index < end && source[index] !== '>'; index++) {
             const char = source[index];
@@ -410,6 +424,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         index = close - 1;
       } else {
         // The JSX-aware scan already skips URLs in rendered text.
+        // A rejected Astro tag can still end at a closing brace after its closing tag.
+        if (sites === 'astro' && substitution && source[index - 1] === '<' && matchEnd(JSX_CLOSE, index - 1, end) !== -1) continue;
         const isComment = '/*'.includes(source[index + 1]) && (jsx || !source.startsWith('://', index - 1));
         const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
           isComment || startsRegex(index, start, controlEnd) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
@@ -452,6 +468,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
 
   function scanMarkupSites(): void {
     let end = 0;
+    let recovered = false;
     const frontmatter = sites === 'astro' && ASTRO_OPEN.exec(source);
     if (frontmatter) {
       const start = frontmatter[0].length;
@@ -480,8 +497,14 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
           continue;
         }
         const body = sites === 'svelte' ? Math.max(end, matchEnd(BLOCK_HEAD, end, source.length)) : end + Number(vueInterpolation);
+        const sizes = [comments.length, literals.length, strings.length, attributes.length, jsxMarkup.length];
         const close = scanScript(body, source.length, true);
-        if (close === -1) break;
+        if (close === -1) {
+          if (sites !== 'astro' || recovered) break;
+          [comments.length, literals.length, strings.length, attributes.length, jsxMarkup.length] = sizes;
+          recovered = true;
+          continue;
+        }
         scripts.push([body, close]);
         end = close + (vueInterpolation && source[close + 1] === '}' ? 2 : 1);
       } else {
@@ -501,7 +524,10 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         closingTag.lastIndex = end;
         const close = closingTag.exec(source)?.index ?? source.length;
         if (name === 'script') addScript(end, close);
-        if (name === 'style') styles.push([end, close]);
+        if (name === 'style') {
+          styles.push([end, close]);
+          if (sites === 'html') scanCss(end, close);
+        }
         end = close;
       }
     }
@@ -514,11 +540,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
     }
   }
 
-  if (language === 'css') {
-    for (const { 0: token, index } of source.matchAll(CSS_TOKEN)) {
-      (token.startsWith('/') ? comments : literals).push([index, index + token.length]);
-    }
-  } else if (language === 'sql') scanSql();
+  if (language === 'css') scanCss(0, source.length);
+  else if (language === 'sql') scanSql();
   else if (language === 'script') addScript(0, source.length);
   else if (sites) scanMarkupSites();
   else scanMarkup();

@@ -38,24 +38,32 @@ it('scans additional source types only when at least one pack requests them', as
   }
 });
 
-it.each([
-  ['html', '<!-- sfs-lint-disable-next-line test/url -- UIF-59 -->',
-    '<a href="//example.test/one"></a>\n<a href="//example.test/two"></a>\n<SCRIPT type=module>import "./real.js";</SCRIPT>',
-    ['./real.js']],
-  ['css', '/* sfs-lint-disable-next-line test/url -- UIF-59 */',
-    '.one { background: url(//example.test/one); }\n.two { background: url("//example.test/two"); }', []],
-])('uses .%s comments and preserves URLs in opted-in files', async (extension, directive, body, imports) => {
+const examples = [
+  { extension: 'html', directive: '<!-- sfs-lint-disable-next-line test/url -- UIF-59 -->',
+    body: '<a href="//example.test/one"></a>\n<a href="//example.test/two"></a>\n<SCRIPT type=module>import "./real.js";</SCRIPT>',
+    imports: ['./real.js'] },
+  { extension: 'css', directive: '/* sfs-lint-disable-next-line test/url -- UIF-59 */',
+    body: '.one { background: url(//example.test/one); }\n.two { background: url("//example.test/two"); }',
+    imports: [] },
+  { extension: 'html', prefix: '<STYLE>', directive: '/* sfs-lint-disable-next-line test/url -- UIF-59 */',
+    body: '.one { background: url(//example.test/one); }\n.two { background: url("//example.test/two"); }</STYLE>',
+    imports: [] },
+];
+
+it.each(examples)('uses comments and preserves URLs in opted-in $extension files ($directive)', async ({
+  extension, prefix = '', directive, body, imports,
+}) => {
   const cwd = await mkdtemp(join(tmpdir(), 'lint-extensions-'));
   try {
     await writeFile(join(cwd, 'package.json'), '{"name":"test-lint-extensions"}');
-    await writeFile(join(cwd, `source.${extension}`), `${directive}\n${body}`);
+    await writeFile(join(cwd, `source.${extension}`), `${prefix}${directive}\n${body}`);
     const project = await loadProject({ cwd });
     const pack: Pack = {
       id: 'test', engine: '^0.1', fileExtensions: [extension],
       rules: [{
         id: 'test/url', message: 'Found a URL.',
         check(file, ctx) {
-          expect(file.text).toBe(`${' '.repeat(directive.length)}\n${body}`);
+          expect(file.text).toBe(`${prefix}${' '.repeat(directive.length)}\n${body}`);
           expect(file.facet('imports').map(entry => entry.value)).toEqual(imports);
           expect(file.facet('strings').map(entry => entry.value)).toEqual(imports);
           for (const match of file.text.matchAll(/\/\/example\.test\/\w+/g)) {

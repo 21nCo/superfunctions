@@ -74,6 +74,25 @@ describe('class helpers', () => {
     const source = "cva({ hidden, 'p-1': check('ignore') }, { variants: { size: { small: 'p-2' } } })";
     expect(values('fixture.ts', source).classes).toEqual(['hidden', 'p-1', 'p-2']);
   });
+
+  it.each([
+    "cva('grid', { variants: { cols: { 1: 'p-1', 2: 'p-2' } } })",
+    "tv({ variants: { cols: { 1: { icon: 'p-1' }, 2: { icon: 'p-2' } } } })",
+  ])('reads numeric variant keys in %s', source => {
+    expect(extract('fixture.ts', source).classes.slice(-2)).toMatchObject(
+      ['p-1', 'p-2'].map(value => ({ value, index: source.indexOf(value) })),
+    );
+  });
+
+  it('reads deeply nested conditional results without rescanning their true branches', () => {
+    const nested = 12_000;
+    const source = "cn(" + 'on ? '.repeat(nested) + "'p-1'" + " : 'p-2'".repeat(nested) + ')';
+    const start = performance.now();
+    const { classes } = extract('fixture.ts', source);
+    expect(classes).toHaveLength(nested + 1);
+    expect(classes[0]).toMatchObject({ value: 'p-1' });
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 });
 
 describe('markup sites', () => {
@@ -153,10 +172,12 @@ export const page = <main title="cn('hidden')">
 
   it.each(['js', 'cjs', 'mjs'])('reads JSX class and style attributes in .%s', extension => {
     const source = `const smaller = x < y; const prose = "<p class='ignore' />";
-      export const Button = () => <button className="p-2" style={{ color: 'red' }} />;`;
+      export const Button = () => <button className="p-2" style={{ color: 'red' }}>
+        <span className={'p-3'} style="width: 4px" /><span className={\`p-4 gap-\${size}\`} />
+      </button>;`;
     const found = values(`fixture.${extension}`, source);
-    expect(found.classes).toEqual(['p-2']);
-    expect(found.styles).toMatchObject([{ property: 'color', literal: true }]);
+    expect(found.classes).toEqual(['p-2', 'p-3', 'p-4 gap-${}']);
+    expect(found.styles).toMatchObject([{ property: 'color', literal: true }, { property: 'width', literal: true }]);
   });
 
   it('reads Svelte quoted expressions with matching inner quotes and skips their comments', () => {
@@ -164,6 +185,20 @@ export const page = <main title="cn('hidden')">
     expect(extract('fixture.svelte', source).classes).toMatchObject(
       ['p-1', 'p-2', 'p-3', 'p-4', 'p-5'].map(value => ({ value, index: source.indexOf(value) })),
     );
+  });
+
+  it('joins adjacent Svelte class fragments and keeps their offsets', () => {
+    const source = `<div class="p-{'[12px]'} bg-{/* ignore */ tone}-500 w-[{size}px] {on ? 'block' : 'hidden'}" />`;
+    const { classes } = extract('fixture.svelte', source);
+    expect(classes).toMatchObject([
+      { value: 'p-[12px]', index: source.indexOf('p-') },
+      { value: 'bg-${}-500', index: source.indexOf('bg-') },
+      { value: 'w-[${}px]', index: source.indexOf('w-') },
+      { value: 'block', index: source.indexOf('block') },
+      { value: 'hidden', index: source.indexOf('hidden') },
+    ]);
+    expect(classes[0].offsets?.[2]).toBe(source.indexOf('[12px]'));
+    expect(classes[1].offsets?.[6]).toBe(source.indexOf('-500'));
   });
 
   it('uses configured class helpers inside Vue bindings and keeps shorthand class keys', () => {
@@ -188,6 +223,17 @@ export const page = <main title="cn('hidden')">
     const found = extract('fixture.astro', source);
     expect(found.classes).toMatchObject([{ value: 'p-2 gap-${} p-3', index: source.indexOf('p-2') }]);
     expect(found.styles).toMatchObject([{ property: 'width' }]);
+  });
+
+  it('reads Astro void elements and skips HTML comments inside expressions', () => {
+    const source = '<ul>{items.map(i => <li class="p-1"><br class="p-2"><!-- <p class="ignore" /> -->' +
+      '<span class="p-3">{i}</span></li>)}</ul><p class="p-4" />';
+    expect(values('fixture.astro', source).classes).toEqual(['p-1', 'p-2', 'p-3', 'p-4']);
+  });
+
+  it('keeps later Astro markup when expression tags cannot be read', () => {
+    const source = '<ul>{items.map(i => <li class="ignore"><span></li>)}</ul><p class="p-2" />';
+    expect(values('fixture.astro', source).classes).toEqual(['p-2']);
   });
 
   it('scans blank-heavy Astro files without retrying the frontmatter search', () => {
@@ -242,6 +288,28 @@ describe('style sites', () => {
       { property: 'background', literal: false },
       { kind: 'variable', value: '--uifn-active', index: source.indexOf('--uifn-active') },
       { kind: 'variable', value: '--uifn-muted', index: source.indexOf('--uifn-muted') },
+    ]);
+  });
+
+  it('reads literal result branches inside class and style template substitutions', () => {
+    const source = "<div className={`p-2 ${on ? 'p-3' : 'p-4'}`} " +
+      "style={{ color: `${on ? 'var(--uifn-color)' : 'red'}` }} />";
+    const { classes, styles } = values('fixture.jsx', source);
+    expect(classes).toEqual(['p-2 ${}', 'p-3', 'p-4']);
+    expect(styles).toMatchObject([
+      { property: 'color', literal: false },
+      { value: '--uifn-color', index: source.indexOf('--uifn-color') },
+    ]);
+  });
+
+  it('reads entity-escaped CSS in HTML style attributes at original offsets', () => {
+    const source = '<div style="content: &quot;var(--uifn-prose)&quot;; ' +
+      'width&#58; 4px&semi; color: var(&#x2d;-uifn-color)"></div>';
+    expect(values('fixture.html', source).styles).toMatchObject([
+      { property: 'content', value: 'content: "var(--uifn-prose)"' },
+      { property: 'width', value: 'width: 4px', valueIndex: source.indexOf('4px') },
+      { property: 'color', index: source.indexOf('color:') },
+      { kind: 'variable', value: '--uifn-color', index: source.indexOf('&#x2d;') },
     ]);
   });
 

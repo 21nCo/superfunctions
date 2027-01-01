@@ -28,6 +28,8 @@ export function scriptSites({ code, strings }: Lexed) {
   const starts = new Map<number, number>();
   const ends = new Map<number, number>();
   const opening: number[] = [];
+  const questions: number[][] = [[]];
+  const conditionalEnds = new Map<number, number>();
   const templateEnds = new Map<number, number>();
   const literals = new Map(strings.map(entry => [entry.index - 1, entry]));
   const pattern = new RegExp(TOKEN);
@@ -46,11 +48,21 @@ export function scriptSites({ code, strings }: Lexed) {
     ends.set(end, index + 1);
     const template = templateEnds.get(start);
     if (template !== undefined) tokens[template].after = index + 1;
-    if (Object.hasOwn(CLOSE, text)) opening.push(index);
     const last = opening.at(-1);
     if (last !== undefined && CLOSE[tokens[last].text] === text) {
       tokens[last].after = index + 1;
       opening.pop();
+      questions.pop();
+    } else if (Object.hasOwn(CLOSE, text)) {
+      opening.push(index);
+      questions.push([]);
+    } else {
+      const pending = questions[opening.length];
+      if (text === '?') pending.push(index);
+      else if (text === ':') {
+        const question = pending.pop();
+        if (question !== undefined) conditionalEnds.set(question, index);
+      } else if (text === ',' || text === ';') pending.length = 0;
     }
   }
 
@@ -83,7 +95,8 @@ export function scriptSites({ code, strings }: Lexed) {
       const key = tokens[start];
       const identifier = /^[\p{ID_Start}$_]/u.test(key.text);
       if (shorthand && identifier && end === start + 1) yield { key, value: [end, end] };
-      else if (tokens[start + 1]?.text === ':' && start + 2 < end && (identifier || (key.literal && key.text !== '`'))) {
+      else if (tokens[start + 1]?.text === ':' && start + 2 < end &&
+          (identifier || /^\d/.test(key.text) || (key.literal && key.text !== '`'))) {
         yield { key, value: [start + 2, end] };
       }
     }
@@ -92,23 +105,21 @@ export function scriptSites({ code, strings }: Lexed) {
   /** Return only possible result operands, skipping conditions and non-result subexpressions. */
   function resultParts(start: number, end: number): Range[] {
     if (isContainer(start, end, '(')) return [[start + 1, end - 1]];
-    let question = -1;
-    let nested = 0;
     let operand = start;
     const parts: Range[] = [];
     for (let index = start; index < end; index = tokens[index].after) {
       const { text } = tokens[index];
-      if (question === -1) {
-        if (text === '?') question = index;
-        else if (text === '&&') operand = index + 1;
-        else if (text === '||' || text === '??') {
-          parts.push([operand, index]);
-          operand = index + 1;
-        }
-      } else if (text === '?') nested++;
-      else if (text === ':' && nested-- === 0) return [[question + 1, index], [index + 1, end]];
+      if (text === '?') {
+        const colon = conditionalEnds.get(index);
+        return colon !== undefined && colon < end ? [[index + 1, colon], [colon + 1, end]] : [];
+      }
+      if (text === '&&') operand = index + 1;
+      else if (text === '||' || text === '??') {
+        parts.push([operand, index]);
+        operand = index + 1;
+      }
     }
-    if (question !== -1 || (parts.length === 0 && operand === start)) return [];
+    if (parts.length === 0 && operand === start) return [];
     parts.push([operand, end]);
     return parts;
   }
@@ -124,11 +135,26 @@ export function scriptSites({ code, strings }: Lexed) {
     }
   }
 
+  function* substitutions(literal: Entry): Generator<Range> {
+    if (!literal.offsets || code[literal.index - 1] !== '`') return;
+    for (const { index } of literal.value.matchAll(/\$\{\}/g)) {
+      const source = literal.offsets[index];
+      if (!code.startsWith('${', source)) continue;
+      const open = starts.get(source + 1);
+      if (open !== undefined) yield [open + 1, tokens[open].after - 1];
+    }
+  }
+
   function resultLiterals(first: number, after: number): Entry[] {
     const found: Entry[] = [];
-    for (const [start, end] of results(first, after)) {
-      const { literal, after } = tokens[start];
-      if (literal && end === after) found.push(literal);
+    const pending: Range[] = [[first, after]];
+    while (pending.length) {
+      for (const [start, end] of results(...pending.pop()!)) {
+        const { literal, after } = tokens[start];
+        if (!literal || end !== after) continue;
+        found.push(literal);
+        for (const span of substitutions(literal)) pending.push(span);
+      }
     }
     return found;
   }
@@ -138,8 +164,10 @@ export function scriptSites({ code, strings }: Lexed) {
     while (pending.length) {
       for (const [start, end] of results(...pending.pop()!)) {
         const literal = tokens[start].literal;
-        if (literal && end === tokens[start].after) found.push(literal);
-        else if (objects !== 'none' && isContainer(start, end, '[')) {
+        if (literal && end === tokens[start].after) {
+          found.push(literal);
+          for (const span of substitutions(literal)) pending.push(span);
+        } else if (objects !== 'none' && isContainer(start, end, '[')) {
           for (const item of items(start + 1, end - 1)) pending.push(item);
         } else if (objects === 'keys') {
           for (const { key } of keys(start, end, true)) found.push(key.literal ?? { value: key.text, index: key.start });

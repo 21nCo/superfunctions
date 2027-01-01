@@ -43,10 +43,11 @@ export function maskExpressions(source: string, offset: number, expressions: rea
 }
 
 /** Read declarations in a style attribute and @apply in a stylesheet. */
-export function cssSites(source: string, offset: number, inline = false, expressions: readonly Range[] = []) {
+export function cssSites(source: string, offset: number, inline = false, expressions: readonly Range[] = [], offsets?: number[]) {
   const { text, code } = lex(maskExpressions(source, offset, expressions), 'css');
   const classes: Entry[] = [];
-  const styles: StyleSite[] = readVariables(code, offset);
+  const styles: StyleSite[] = readVariables(code, offset, offsets);
+  const at = (index: number) => offsets?.[index] ?? offset + index;
   let depth = 0;
   let start = 0;
   let nextExpression = 0;
@@ -69,9 +70,10 @@ export function cssSites(source: string, offset: number, inline = false, express
       const index = start + prefix[0].indexOf(prefix[1]);
       while (nextExpression < expressions.length && expressions[nextExpression][1] < offset + index) nextExpression++;
       const dynamic = nextExpression < expressions.length && expressions[nextExpression][0] - 1 < offset + end;
+      const value = source.slice(index, end).trimEnd();
       styles.push({
-        kind: 'declaration', property: prefix[1], index: offset + index, valueIndex: offset + start + prefix[0].length,
-        value: source.slice(index, end).trimEnd(), literal: !dynamic,
+        kind: 'declaration', property: prefix[1], index: at(index), valueIndex: at(start + prefix[0].length),
+        value, literal: !dynamic, ...(offsets && { offsets: offsets.slice(index, index + value.length + 1) }),
       });
     } else if (allowApply) {
       const prefix = APPLY.exec(code.slice(start, end));
