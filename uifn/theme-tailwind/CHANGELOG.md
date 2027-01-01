@@ -3,6 +3,7 @@
 ## 0.0.24
 
 - Update the UIfn dependency pins for stricter theme validation.
+- Export `VersionedUtilityManifest` and `VersionedUtilityManifestEntry` so lint tools can share a type for UIfn and app-authored Tailwind themes. Lint packs can set per-finding default severities, with project configuration taking precedence (UIF-339).
 
 ## 0.0.23
 
