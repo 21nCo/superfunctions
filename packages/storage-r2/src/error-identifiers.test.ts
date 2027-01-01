@@ -25,7 +25,7 @@ const identifierCases: Array<{ label: string; fields: string; UploadId?: string 
   { label: 'both', fields: '<Key>a&amp;b/test.txt</Key><UploadId>test-upload</UploadId>', Key: 'a&b/test.txt', UploadId: 'test-upload' },
   { label: 'values in CDATA', fields: '<Key><![CDATA[a&amp;<b>]]></Key><UploadId>test-<![CDATA[upload]]></UploadId>', Key: 'a&amp;<b>', UploadId: 'test-upload' },
   { label: 'a value around a comment', fields: '<UploadId>test-<!-- <x> -->upload</UploadId>', UploadId: 'test-upload' },
-  { label: 'a prefixed tag', fields: '<s3:UploadId>test-upload</s3:UploadId>', UploadId: 'test-upload' },
+  { label: 'a prefixed tag', fields: '<s3:UploadId>test-upload</s3:UploadId>', Key: null, UploadId: null },
   { label: 'an attribute with ">" in double quotes', fields: '<UploadId note="a>b">test-upload</UploadId>', UploadId: 'test-upload' },
   { label: 'an attribute with ">" in single quotes', fields: `<UploadId note='a>"b'>test-upload</UploadId>`, UploadId: 'test-upload' },
   ...['a & b', 'a&AMP;b', '&nbsp;', '&#X41;', '&#0;', 'a\uFFFDb'].flatMap((value) => [

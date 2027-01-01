@@ -174,6 +174,8 @@ const XML_CDATA = '<![CDATA[';
 const XML_PLAIN_CODE =
   /<(?:[A-Za-z_][\w.-]*:)?Code(?:\s[^>]*)?>(?:([^<]*)<\/(?:[A-Za-z_][\w.-]*:)?Code\s*>)?/;
 const XML_SECTIONS = [[XML_CDATA, ']]>'], ['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>']] as const;
+// A declaration whose encoding is not plainly UTF-8, which every answer is decoded as.
+const XML_OTHER_ENCODING = /^\s*<\?xml\s[^<]*?\bencoding\s*=(?!\s*(["'])utf-8\1)/i;
 
 interface XmlElement {
   tag: string;
@@ -236,7 +238,9 @@ interface S3Document {
    * unreadable or contradictory, or only another element holds one. Also `null` when the
    * document has elements but no `Error`, breaks off, is malformed or holds
    * more than one root or an `Error` after the first, since another part could
-   * name something else.
+   * name something else. Also `null` when the document declares an encoding
+   * other than UTF-8, the `Error` tag is unreadable or a child of `Error` has
+   * another prefix than it.
    */
   identifier(name: string): string | null | undefined;
 }
@@ -250,7 +254,7 @@ function readS3Document(xml: string): S3Document {
   const open: XmlElement[] = [];
   let owner: XmlElement | undefined;
   let ownerClosed = false;
-  let single = true;
+  let single = !XML_OTHER_ENCODING.test(xml);
 
   function close(element: XmlElement): void {
     const { name, text, hasChildren } = element;
@@ -300,6 +304,8 @@ function readS3Document(xml: string): S3Document {
     names.add(name);
     if (parent) parent.hasChildren = true;
     if (ownerClosed && (!parent || name === 'Error')) single = false;
+    if (name === 'Error' && element.unreadable) single = false;
+    if (parent?.name === 'Error' && tag.slice(0, -name.length) !== parent.tag.slice(0, -'Error'.length)) single = false;
     if (!owner || (name === 'Error' && owner.name !== 'Error')) {
       owner = element;
       direct.clear();
