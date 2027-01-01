@@ -31,6 +31,8 @@ The four imports above total about 36 kB (4.5 kB gzipped). Adding `textarea`, `s
 
 Both forms target anatomy parts and headless state attributes, support density and RTL, and include forced-colors and reduced-motion fallbacks. Consumer CSS can override them through normal cascade layers and custom properties.
 
+- `--uifn-action-hover-bg` sets the button and toggle hover fill. Set `--uifn-action-hover-fg` alongside it for translucent fills or browsers without relative colours.
+
 On devices whose main pointer is a finger, the text in fields is at least 16px in every size, because iOS zooms the page when a focused field has smaller text. A theme with larger text sizes keeps them.
 
 Set `data-uifn-shape` to `square`, `soft`, or `round` on a themed ancestor to apply the control, panel, and tab radii. Use the same themed scope for portaled overlays. Nested panels inside card, dialog, and fieldset content use the parent radius minus its padding, floored at zero.

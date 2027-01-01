@@ -1306,6 +1306,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-action-hover-ink",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
@@ -1318,23 +1322,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-component-primary-hover-ink",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-component-solid-hover",
         "scope": "shared"
       },
       {
-        "name": "--uifn-component-solid-hover-ink",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-component-tint-hover",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-component-tint-hover-ink",
         "scope": "shared"
       },
       {
@@ -16460,6 +16452,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-action-hover-ink",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
@@ -16468,19 +16464,11 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-component-primary-hover-ink",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-component-solid-hover",
         "scope": "shared"
       },
       {
         "name": "--uifn-component-tint-hover",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-component-tint-hover-ink",
         "scope": "shared"
       },
       {

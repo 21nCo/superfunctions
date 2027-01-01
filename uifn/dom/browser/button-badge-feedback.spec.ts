@@ -351,12 +351,34 @@ test('a theme with its own hover colour uses it on the primary button and not on
   const [primary, danger] = await page.locator('[data-box]').evaluateAll((nodes) =>
     nodes.map((node) => (window as unknown as { meter: Meter }).meter.read(node)));
   expect(primary!.fill).toEqual([236, 228, 241]);
-  expect(primary!.text).toEqual([20, 20, 22]);
+  expect(primary!.text).toEqual([0, 0, 0]);
+  expect(primary!.contrast).toBeGreaterThanOrEqual(4.5);
   expect(danger!.fill).not.toEqual(primary!.fill);
   await page.mouse.move(0, 0);
   const rest = await button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
   expect(rest.fill).not.toEqual(primary!.fill);
   expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
+});
+
+test('action hover background overrides choose readable text unless the caller supplies ink', async ({ page }) => {
+  const controls = [...BUTTONS.map((variant) => attributes('button', 'root', variant)),
+    ...['false', 'true'].map((pressed) => `${attributes('toggle', 'root')} aria-pressed="${pressed}"`)];
+  await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">
+    ${['#141416', '#ece4f1'].map((fill) => `<div style="background: white">${controls.map((control) =>
+      `<button data-box ${control} style="--uifn-action-hover-bg: ${fill}">Save</button>`).join('')}</div>`).join('')}
+    <button data-box ${attributes('button', 'root', 'primary')}
+      style="--uifn-action-hover-bg: #141416; --uifn-action-hover-fg: #ffdf90">Save</button></div>`);
+  const measure = (button: ReturnType<Page['locator']>) => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+  await addMeter(page);
+  const buttons = await page.locator('[data-box]').all();
+  for (const [index, button] of buttons.entries()) {
+    await button.hover();
+    const hover = await measure(button);
+    const expectedFill = index >= controls.length && index < controls.length * 2 ? [236, 228, 241] : [20, 20, 22];
+    expect.soft(hover.fill).toEqual(expectedFill);
+    expect.soft(hover.contrast).toBeGreaterThanOrEqual(4.5);
+    if (index === buttons.length - 1) expect(hover.text).toEqual([255, 223, 144]);
+  }
 });
 
 for (const [name, hover, override] of [

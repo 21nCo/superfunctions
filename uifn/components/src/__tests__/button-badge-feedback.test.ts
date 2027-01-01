@@ -45,10 +45,8 @@ describe('button hover feedback', () => {
   it('uses the hover colour of a theme for the primary button only', () => {
     const primary = declared(`:where(${part('button')}, ${part('toggle')})`);
     expect(primary['--uifn-action-hover-bg']).toContain('var(--uifn-component-primary-hover,');
-    expect(primary['--uifn-action-hover-fg']).toContain('var(--uifn-component-primary-hover-ink,');
     const danger = declared(`:where(${part('button')}[data-uifn-variant="danger"])`);
     expect(danger['--uifn-action-hover-bg']).toBe('var(--uifn-action-solid-hover)');
-    expect(danger['--uifn-action-hover-fg']).toBe('var(--uifn-component-solid-hover-ink, var(--uifn-action-bg))');
   });
 
   it('keeps a hover colour in browsers without relative colours', () => {
@@ -61,8 +59,9 @@ describe('button hover feedback', () => {
     const shared = declared(`:where(${part('button')}, ${part('toggle')})`);
     expect(shared['--uifn-action-solid-hover']).toBe('var(--uifn-component-solid-hover, var(--uifn-action-fg))');
     expect(shared['--uifn-action-tint-hover']).toBe('var(--uifn-component-tint-hover, var(--uifn-action-fg))');
-    expect(shared['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-component-bg))');
+    expect(shared['--uifn-action-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-action-bg))');
+    expect(shared['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-component-bg))');
     const secondary = declared(part('button'), '[data-uifn-variant="secondary"]');
-    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-action-bg))');
+    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-action-bg))');
   });
 });

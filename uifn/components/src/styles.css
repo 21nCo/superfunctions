@@ -65,13 +65,12 @@
         oklch(from var(--uifn-action-bg) calc(l + clamp(0, (.3 - l) * 1000, .3) - clamp(0, (l - .75) * 1000, .18)) c h) 80%,
         oklch(from var(--uifn-action-fg) clamp(0, (.5 - l) * 1000, 1) 0 0)
       );
-      --uifn-component-solid-hover-ink: oklch(from color(from var(--uifn-component-solid-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
+      --uifn-component-action-hover-ink: oklch(from color(from var(--uifn-action-hover-bg) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
       /* Composite see-through action fills over the theme surface before choosing readable ink. */
       --uifn-component-tint-alpha: color(from var(--uifn-action-bg) srgb none none none / alpha);
       --uifn-component-tint-underlay: color(from color-mix(in srgb, var(--uifn-action-tint-surface, var(--uifn-component-bg)), var(--uifn-component-tint-alpha)) srgb r g b / calc(2 - 2 * alpha));
       --uifn-component-tint-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--uifn-component-tint-underlay)) srgb r g b / 1);
       --uifn-component-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-component-tint-base));
-      --uifn-component-tint-hover-ink: oklch(from color(from var(--uifn-component-tint-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
       /* Tint from the surface closer to the text, so the fill moves away from both surfaces. */
       --uifn-component-canvas: var(--uifn-color-surface-canvas, var(--uifn-component-bg));
       /* Keep the two surfaces' midpoint in L and their signed lightness difference in a. */
@@ -105,10 +104,6 @@
       --uifn-component-primary-hover: oklab(from color-mix(in oklab,
         oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
         oklab(from color-mix(in oklab, var(--uifn-action-solid-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
-      ) l a b / 1);
-      --uifn-component-primary-hover-ink: oklab(from color-mix(in oklab,
-        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
-        oklab(from color-mix(in oklab, var(--uifn-component-solid-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
       ) l a b / 1);
     }
   }
@@ -1140,9 +1135,9 @@
     /* Swapping the theme's own opaque fill and label keeps the same contrast without relative colours. */
     --uifn-action-solid-hover: var(--uifn-component-solid-hover, var(--uifn-action-fg));
     --uifn-action-tint-hover: var(--uifn-component-tint-hover, var(--uifn-action-fg));
-    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-component-bg));
+    --uifn-action-tint-hover-fg: var(--uifn-component-action-hover-ink, var(--uifn-component-bg));
     --uifn-action-hover-bg: var(--uifn-component-primary-hover, var(--uifn-action-solid-hover));
-    --uifn-action-hover-fg: var(--uifn-component-primary-hover-ink, var(--uifn-action-bg));
+    --uifn-action-hover-fg: var(--uifn-component-action-hover-ink, var(--uifn-action-bg));
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1231,7 +1226,6 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger"]) {
     --uifn-action-hover-bg: var(--uifn-action-solid-hover);
-    --uifn-action-hover-fg: var(--uifn-component-solid-hover-ink, var(--uifn-action-bg));
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
@@ -1247,7 +1241,7 @@
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
     --uifn-action-hover-bg: var(--uifn-action-tint-hover);
     --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
-    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-action-bg));
+    --uifn-action-tint-hover-fg: var(--uifn-component-action-hover-ink, var(--uifn-action-bg));
   }
 
   :where(
