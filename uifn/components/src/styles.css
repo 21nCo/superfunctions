@@ -997,17 +997,29 @@
   }
 
   :where([data-uifn-component="slider"][data-uifn-part="valueText"]) {
+    display: grid;
     justify-self: end;
     color: transparent;
     font-size: 0;
     font-variant-numeric: tabular-nums;
   }
 
+  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::before,
   :where([data-uifn-component="slider"][data-uifn-part="valueText"])::after {
-    content: attr(data-value) "%";
+    grid-area: 1 / 1;
+    justify-self: end;
     color: var(--uifn-component-fg-muted);
     font-size: .8125rem;
     font-weight: 650;
+  }
+
+  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::before {
+    content: "100%";
+    visibility: hidden;
+  }
+
+  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::after {
+    content: attr(data-value) "%";
   }
 
   :where([data-uifn-component="slider"][data-uifn-part="control"]) {

@@ -7,21 +7,26 @@ import { mountAdapterScenario, unmountAdapterScenario } from './scenario';
 const styles = readFileSync(join(__dirname, '../../../components/src/styles.css'), 'utf8');
 const part = (name: string) => `[data-uifn-part="${name}"]`;
 
-function sliderTextWidth(locator: Locator) {
-  return locator.evaluate((node) => {
+async function sliderTextWidth(locator: Locator) {
+  const { content, value, width } = await locator.evaluate((node) => {
     const generated = getComputedStyle(node, '::after');
     const text = document.createElement('span');
     text.style.cssText = 'position:absolute; visibility:hidden; white-space:pre';
     for (const property of ['font-family', 'font-size', 'font-weight', 'font-variant-numeric', 'letter-spacing']) {
       text.style.setProperty(property, generated.getPropertyValue(property));
     }
-    // CSSOM gives the generated string in quotes. Measure it with the same typography as the pseudo-element.
-    text.textContent = generated.content.slice(1, -1);
+    // Engines serialize attr() and adjacent strings differently.
+    const value = node.getAttribute('data-value');
+    const content = Array.from(generated.content.matchAll(/attr\(data-value\)|"([^"]*)"/g),
+      ([, literal]) => literal ?? value).join('');
+    text.textContent = content;
     document.body.append(text);
     const width = text.getBoundingClientRect().width;
     text.remove();
-    return width;
+    return { content, value, width };
   });
+  expect(content).toBe(`${value}%`);
+  return width;
 }
 
 const valuesByComponent = {
@@ -59,7 +64,6 @@ for (const component of Object.keys(valuesByComponent) as (keyof typeof valuesBy
           await page.getByRole('spinbutton', { name: 'Sample' }).fill(String(sample));
           if (component === 'slider') {
             await expect(locator).toHaveAttribute('data-value', String(sample));
-            expect(await locator.evaluate((node) => getComputedStyle(node, '::after').content)).toBe(`"${value}"`);
           } else {
             await expect(locator).toHaveText(value);
           }
