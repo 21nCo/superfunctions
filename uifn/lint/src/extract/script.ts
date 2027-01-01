@@ -1,6 +1,18 @@
 import { lex, type Entry, type Lexed, type Range } from '@superfunctions/lint';
 
-const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|\S/gu;
+const DIGITS = /\d(?:_?\d)*/.source;
+const DECIMAL = `${DIGITS}(?:\\.(?:${DIGITS})?)?|(?<!\\.)\\.${DIGITS}`;
+const NUMBER = [
+  /0(?:[xX][\da-fA-F](?:_?[\da-fA-F])*|[bB][01](?:_?[01])*|[oO][0-7](?:_?[0-7])*)n?/.source,
+  /(?:0|[1-9](?:_?\d)*)n/.source,
+  `(?:${DECIMAL})(?:[eE][+-]?${DIGITS})?`,
+].join('|');
+const TOKEN = new RegExp([
+  /[\p{ID_Start}$_][\p{ID_Continue}$]*/u.source,
+  NUMBER,
+  /&&|\|\||\?\?|\?\.(?!\d)|\S/.source,
+].join('|'), 'gu');
+const NUMBER_START = /^(?:\d|\.\d)/;
 const WHITESPACE = /\s*/y;
 const CLOSE: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
 
@@ -96,7 +108,7 @@ export function scriptSites({ code, strings }: Lexed) {
       const identifier = /^[\p{ID_Start}$_]/u.test(key.text);
       if (shorthand && identifier && end === start + 1) yield { key, value: [end, end] };
       else if (tokens[start + 1]?.text === ':' && start + 2 < end &&
-          (identifier || /^\d/.test(key.text) || (key.literal && key.text !== '`'))) {
+          (identifier || NUMBER_START.test(key.text) || (key.literal && key.text !== '`'))) {
         yield { key, value: [start + 2, end] };
       }
     }
@@ -163,8 +175,8 @@ export function scriptSites({ code, strings }: Lexed) {
     const value = tokens[start];
     const literal = end === value.after ? value.literal : undefined;
     if (literal) return value.text !== '`' || !literal.value.includes('${}');
-    return (end === start + 1 && /^\d/.test(value.text)) ||
-      (end === start + 2 && /^[+-]$/.test(value.text) && /^\d/.test(tokens[start + 1].text));
+    return (end === start + 1 && NUMBER_START.test(value.text)) ||
+      (end === start + 2 && /^[+-]$/.test(value.text) && NUMBER_START.test(tokens[start + 1].text));
   }
 
   function classes(first: number, after: number, objects: ClassObjects, found: Entry[]) {
@@ -265,10 +277,11 @@ export function scriptSites({ code, strings }: Lexed) {
   };
 }
 
-export function vueClassExpression({ value, index, offsets }: Entry, helpers: ReadonlySet<string>): Entry[] {
+export function vueExpressionClasses({ value, index, offsets }: Entry, helpers: ReadonlySet<string>, classBinding: boolean): Entry[] {
   const sites = scriptSites(lex(value, 'script'));
   const at = (position: number) => offsets?.[position] ?? index + position;
-  return sites.classExpression([0, value.length], true).concat(sites.helperClasses(helpers)).map(entry => ({
+  const classes = classBinding ? sites.classExpression([0, value.length], true) : [];
+  return classes.concat(sites.helperClasses(helpers)).map(entry => ({
     value: entry.value,
     index: at(entry.index),
     ...(entry.offsets || offsets ? {

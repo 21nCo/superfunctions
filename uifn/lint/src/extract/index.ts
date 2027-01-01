@@ -2,7 +2,7 @@ import { lex, type Entry, type LexOptions, type Range, type SourceAttribute } fr
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/decode';
 import { tokenize } from '../tokenize';
 import { cssSites, maskExpressions, variables, type StyleSite } from './css';
-import { scriptSites, vueClassExpression } from './script';
+import { scriptSites, vueExpressionClasses } from './script';
 
 export type { StyleDeclaration, StyleSite, StyleVariable } from './css';
 
@@ -10,6 +10,7 @@ const DEFAULT_HELPERS = ['cn', 'clsx', 'classnames', 'cva', 'tv', 'twMerge'];
 const SCRIPT = /^(?:[jt]sx?|[cm]js)$/;
 const JSX = /^(?:tsx|[cm]?jsx?)$/;
 const STYLED_MARKUP = /^(?:svelte|vue|astro|html)$/;
+const VUE_EXPRESSION = /^(?:[:@]|v-bind(?::|$)|v-on(?::|$))/;
 
 // JSX uses the HTML 4 names plus apos, rather than the HTML named-reference table.
 const JSX_ENTITIES = new Set(`
@@ -94,8 +95,9 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       } else if (value) classes.push(classText(from, to));
     } else if (extension === 'svelte' && name.startsWith('class:') && name.length > 6) {
       classes.push({ value: name.slice(6), index: index + 6 });
-    } else if (extension === 'vue' && name === ':class' && value?.kind === 'quoted') {
-      for (const entry of vueClassExpression(classText(from, to), helpers)) classes.push(entry);
+    } else if (extension === 'vue' && VUE_EXPRESSION.test(name) && value) {
+      const classBinding = name === ':class' && value.kind === 'quoted';
+      for (const entry of vueExpressionClasses(classText(from, to), helpers, classBinding)) classes.push(entry);
     } else if (name === 'style' && value?.kind === 'quoted') {
       const text = source.slice(from, to);
       const decoded = extension === 'html' ? decodeAttribute(text, from) : { value: text, index: from };
