@@ -370,11 +370,13 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(purchase.id)).toBeUndefined();
   });
 
-  it('accepts proof of a successful checkout retry that replaced the marked unpaid charge', async () => {
-    const { checkout, verify, paidTime } = setup();
+  it.each([false, true])('dates a retry that replaced the marked unpaid charge (webhook first: %s)', async (byWebhook) => {
+    const { checkout, verify, event, paidTime } = setup();
     const session = await checkout();
     const purchase = await verify(session, { ...unpaid, providerChargeId: 'charge-first' }, nov1);
-    await verify(session, { ...paid('charge-retry'), replacedUnpaidChargeId: 'charge-first' }, nov2);
+    const replacement = { ...paid('charge-retry'), replacedUnpaidChargeId: 'charge-first' };
+    if (byWebhook) await event(purchase, nov2, { ...replacement, paymentProviderCheckoutId: purchase.providerCheckoutId });
+    else await verify(session, replacement, nov2);
     expect(await paidTime(purchase.id)).toBe(nov2);
   });
 
@@ -485,7 +487,7 @@ describe('paid time of a subscription that renews', () => {
     await event(subscription, nov2, { ...active, providerChargeId: 'charge-year' }, { priceId: 'price-monthly' });
     expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'subscription' }]);
     expect(await paidTime(purchase.id)).toBeUndefined();
-    expect(await refundTime('charge-year')).toBe(legacy ? undefined : nov1);
+    expect(await refundTime('charge-year')).toBe(nov1);
     await event(subscription, nov3, paid('charge-month'), { priceId: 'price-monthly' });
     expect(await paidTime(purchase.id)).toBeUndefined();
 
@@ -498,7 +500,7 @@ describe('paid time of a subscription that renews', () => {
   });
 
   it('does not show a BILL-109 date for a second one-time charge that BILL-109 core stored itself', async () => {
-    const { checkout, verify, event, row, storeLegacyDate, legacyCoreReplacesCharge, paidTime } = setup();
+    const { checkout, verify, event, row, storeLegacyDate, legacyCoreReplacesCharge, paidTime, refundTime } = setup();
     const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
     await storeLegacyDate(purchase, nov1);
     const { metadata } = await row(purchase.id);
@@ -509,14 +511,15 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(purchase.id)).toBeUndefined();
     await legacyCoreReplacesCharge(purchase.id, nov3, { priceId: 'price-yearly', providerChargeId: 'charge-second-year', ...kind('one_time') });
     expect(await paidTime(purchase.id)).toBeUndefined();
+    expect(await refundTime('charge-second-year')).toBeUndefined();
     // A write of this version keeps the date and does not bind it to the second charge.
     await event({ ...purchase, providerSubscriptionId: 'sub-after-year' }, nov4, paid('charge-third-year'), { priceId: 'price-yearly' });
     expect(await paidTime(purchase.id)).toBeUndefined();
     expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toEqual({ subscriptionId: purchase.id, purchasedAt: nov1 });
   });
 
-  it('keeps showing a BILL-109 date when a charge was replaced before the payment', async () => {
-    const { checkout, verify, storeLegacyDate, legacyCoreReplacesCharge, paidTime } = setup();
+  it('keeps showing a BILL-109 date and gives it to refunds when a charge was replaced before the payment', async () => {
+    const { checkout, verify, storeLegacyDate, legacyCoreReplacesCharge, paidTime, refundTime } = setup();
     const session = await checkout('year');
     const purchase = await verify(session, {
       subscriptionStatus: 'failed', checkoutStatus: 'failed', autoRenew: false, providerChargeId: 'charge-declined'
@@ -524,6 +527,7 @@ describe('paid time of a subscription that renews', () => {
     await legacyCoreReplacesCharge(purchase.id, nov2, { status: 'active', providerChargeId: 'charge-year' });
     await storeLegacyDate(purchase, nov3);
     expect(await paidTime(purchase.id)).toBe(nov3);
+    expect(await refundTime('charge-year')).toBe(nov3);
   });
 
   it('keeps a BILL-109 unpaid one-time marker eligible after another pending verification', async () => {

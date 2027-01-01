@@ -4462,7 +4462,10 @@ async function describeChargePrice(
 ): Promise<{ price?: BillFnPriceDefinition; targetPrice: RefundTargetPrice }> {
   const charged = await readChargePrice(deps, subscription);
   const mark = await readPurchaseMark(deps, subscription);
-  const paidTime = mark?.purchasedAt && !mark.legacy && mark.providerChargeId && mark.providerChargeId === subscription.providerChargeId
+  // An unbound BILL-109 mark survives the read only when no replacement is recorded since payment.
+  const chargeId = mark?.providerChargeId ?? (mark?.legacy &&
+    (charged ? charged.priceKind : knownPriceKind(deps, subscription)) === 'one_time' ? subscription.providerChargeId : undefined);
+  const paidTime = mark?.purchasedAt && chargeId && chargeId === subscription.providerChargeId
     ? { purchasedAt: mark.purchasedAt }
     : {};
   if (charged && !charged.priceId) {

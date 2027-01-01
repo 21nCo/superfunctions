@@ -19,14 +19,14 @@ const subscriptionPath = `/subscriptions/${subscription.subscription_id}`;
 function adapter(
   payment: Record<string, unknown> = startingPayment,
   history: Array<Pick<typeof startingPayment, 'payment_id' | 'status' | 'total_amount' | 'created_at'>> = [],
-  read?: (path: string) => Response | undefined
+  read?: (path: string, params: URLSearchParams) => Response | undefined
 ) {
   return createDodoProvider({
     apiKey: 'test-dodo-api-key',
     webhookSecret: 'whsec_' + secret.toString('base64'),
     fetch: async (input) => {
       const url = new URL(String(input));
-      const override = read?.(url.pathname);
+      const override = read?.(url.pathname, url.searchParams);
       if (override) return override;
       switch (url.pathname) {
         case subscriptionPath:
@@ -34,6 +34,9 @@ function adapter(
         case `/payments/${payment.payment_id}`:
           return Response.json(payment);
         case '/payments':
+          if (url.searchParams.get('status') === 'failed') {
+            return Response.json({ items: [] });
+          }
           expect(Object.fromEntries(url.searchParams)).toEqual({
             subscription_id: subscription.subscription_id, status: 'succeeded', total_amount_gte: '1', page_size: '2'
           });
@@ -171,6 +174,39 @@ describe('subscription payment evidence', () => {
     const otherCustomer = { ...subscription.customer, customer_id: 'test-other-customer' };
     expect(await paymentWebhook(adapter(), { ...matching, customer: otherCustomer }))
       .not.toHaveProperty('paymentConfirmed');
+  });
+
+  it.each([
+    ['the same checkout', {}, false, startingPayment.payment_id],
+    ['another checkout', { checkout_session_id: 'test-other-checkout' }, false, undefined],
+    ['another customer', { customer: { customer_id: 'test-other-customer' } }, false, undefined],
+    ['another subscription', { subscription_id: 'test-other-subscription' }, false, undefined],
+    ['a charge still processing', { status: 'processing' }, false, undefined],
+    ['a previously paid subscription', {}, true, undefined]
+  ] as const)('checks a declined charge on successful retry notice: %s', async (_name, patch, previouslyPaid, replacedId) => {
+    const retry = { ...startingPayment, payment_id: 'test-replacement-payment', charge_type: 'new' };
+    const declined = { ...startingPayment, status: 'failed', ...patch };
+    const provider = adapter(declined, previouslyPaid ? [retry, startingPayment] : [retry], (path, params) => {
+      if (path === '/payments' && params.get('status') === 'failed') {
+        expect(Object.fromEntries(params)).toEqual({
+          subscription_id: subscription.subscription_id, status: 'failed', page_size: '2'
+        });
+        return Response.json({ items: [{ payment_id: declined.payment_id }] });
+      }
+    });
+    const state = await paymentWebhook(provider, retry);
+    expect(state).toMatchObject({ providerChargeId: retry.payment_id, paymentConfirmed: true });
+    expect(state?.replacedUnpaidChargeId).toBe(replacedId);
+  });
+
+  it.each([503, 404])('retries the replacement evidence read only for a temporary failure (%s)', async (status) => {
+    const provider = adapter(startingPayment, [], (path, params) => path === '/payments' && params.get('status') === 'failed'
+      ? new Response(null, { status })
+      : undefined);
+    const event = await parsePayment(provider, incomingPayment);
+    expect(event.retryPaymentEvidence).toBe(status === 503 ? true : undefined);
+    expect(event.billingState?.paymentConfirmed).toBe(status === 503 ? undefined : true);
+    expect(event.billingState?.replacedUnpaidChargeId).toBeUndefined();
   });
 
   it.each([false, true])('reads the customer omitted by the recorded notice (other customer: %s)', async (other) => {

@@ -127,6 +127,29 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       ? payment.payment_id === charge.payment_id
       : Date.parse(readString(payment, ['created_at']) ?? '') > Date.parse(readString(charge, ['created_at']) ?? '');
   };
+  /** Identifies a single declined attempt of the same checkout before accepting a replacement charge. */
+  const readReplacedStartingCharge = async (
+    subscriptionId: string,
+    subscription: Record<string, unknown>,
+    payment: Record<string, unknown>,
+    checkoutId: string
+  ) => {
+    const history = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments'], {
+      subscription_id: subscriptionId, status: 'failed', page_size: '2'
+    }), { method: 'GET', headers: createHeaders(config.apiKey) });
+    if (!Array.isArray(history.items) || history.items.length !== 1) return undefined;
+    const previousId = readString(asPlainRecord(history.items[0]) ?? {}, ['payment_id']);
+    if (!previousId || previousId === payment.payment_id) return undefined;
+
+    // Check the full payment: the list alone does not prove what the declined charge was for.
+    const previous = await getPayment(previousId);
+    if (readDodoStartingPaymentProof(previous, subscription, false, checkoutId) !== 'nothing_charged' ||
+        normalizeDodoPaymentStatus(readString(previous, ['status'])) !== 'failed' ||
+        !matchingDodoCheckout(previous, subscription, true) || !matchingDodoCheckout(previous, payment, false)) {
+      return undefined;
+    }
+    return await isBeforeOtherDodoCharges(subscriptionId, payment, true) ? previousId : undefined;
+  };
   const readWebhookPaymentEvidence = async (
     payment: Record<string, unknown>,
     state: BillFnVerifiedBillingState
@@ -158,11 +181,21 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     if (!fromStart && !await isBeforeOtherDodoCharges(providerSubscriptionId, verified, paid)) {
       return state;
     }
+    let replacedUnpaidChargeId: string | undefined;
+    if (fromStart && paid && checkoutId) {
+      try {
+        replacedUnpaidChargeId = await readReplacedStartingCharge(providerSubscriptionId, subscription, verified, checkoutId);
+      } catch (error) {
+        // Retry a temporary read failure before linking the charge. A lasting refusal leaves replacement unproven.
+        if (isRetryableDodoEvidenceRead(error)) throw error;
+      }
+    }
     return {
       ...state,
       paymentConfirmed: paid ? true : 'nothing_charged',
       billfnBillingAccountId: readMetadataString(subscription, DODO_BILLING_ACCOUNT_METADATA_KEY),
-      ...(checkoutId ? { paymentProviderCheckoutId: checkoutId } : {})
+      ...(checkoutId ? { paymentProviderCheckoutId: checkoutId } : {}),
+      ...(replacedUnpaidChargeId ? { replacedUnpaidChargeId } : {})
     };
   };
   /**
