@@ -9808,7 +9808,6 @@ function readBillingAccountMetadata(event: Pick<ParsedProviderEvent, 'raw'>, sta
 const trialStorage = {
   findBillingEvent,
   recordBillingEvent,
-  findCheckoutSessionByProviderRef,
   providerReportedProducts,
   isImportPending,
   replacedReferencesOf

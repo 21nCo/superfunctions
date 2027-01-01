@@ -24,9 +24,6 @@ type TrialDeps = {
 type TrialStorage = {
   findBillingEvent: (db: Adapter, namespace: string, id: string) => Promise<BillFnBillingEvent | null>;
   recordBillingEvent: (deps: TrialDeps, event: BillFnBillingEvent) => Promise<void>;
-  findCheckoutSessionByProviderRef: (
-    deps: TrialDeps, provider: BillingProviderName, subscriptionId?: string, chargeId?: string, checkoutId?: string
-  ) => Promise<BillFnCheckoutSession | null>;
   providerReportedProducts: (provider: BillingProviderName, state: BillFnVerifiedBillingState) => string[];
   isImportPending: (subscription: BillFnSubscription) => boolean;
   replacedReferencesOf: (deps: TrialDeps, subscription: BillFnSubscription) => Promise<string[]>;
@@ -47,12 +44,21 @@ function trialConsumedId(account: string, family: string) {
 }
 
 /** The provider's own checkout field goes before the metadata, which repeats what the checkout was created with. */
-function namedCheckoutReference({ state, checkoutReferenceId }: TrialObservation) {
+async function findNamedCheckout(deps: TrialDeps, { state, provider, billingAccountId, checkoutReferenceId }: TrialObservation) {
   const metadata = state.raw?.metadata;
   const hint = typeof metadata === 'object' && metadata !== null && 'billfn_checkout_session_id' in metadata
     ? metadata.billfn_checkout_session_id : undefined;
-  return [state.raw?.checkout_session_id, checkoutReferenceId, hint]
+  const native = state.raw?.checkout_session_id;
+  const value = [native, checkoutReferenceId, hint]
     .find((reference): reference is string => typeof reference === 'string' && reference !== '');
+  // The metadata holds BillFn's own ID. An event's reference can be either, so the provider's ID goes first.
+  const fields = value === native ? ['providerCheckoutId'] : value === hint ? ['checkoutSessionId'] : ['providerCheckoutId', 'checkoutSessionId'];
+  for (const field of value ? fields : []) {
+    const where = Object.entries({ provider, billingAccountId, [field]: value }).map(([name, value]) => ({ field: name, operator: 'eq' as const, value }));
+    const found = await deps.db.findOne<BillFnCheckoutSession>({ model: 'checkoutSessions', where, namespace: deps.namespace });
+    if (found?.billingAccountId === billingAccountId) return found;
+  }
+  return undefined;
 }
 
 async function findTrialOffer(deps: TrialDeps, storage: TrialStorage, checkout: BillFnCheckoutSession, trialShown: boolean) {
@@ -134,9 +140,7 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
   if (provider === 'apple' || !['trialing', 'active', 'grace', 'paused'].includes(status)) return;
   const trialDays = provider === 'dodo' && state.providerSubscriptionId ? state.raw?.trial_period_days : undefined;
   const trialShown = status === 'trialing' || (typeof trialDays === 'number' && trialDays > 0);
-  const reference = namedCheckoutReference(observation);
-  const named = reference && await storage.findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, reference);
-  const checkout = named && named.billingAccountId === billingAccountId && named.provider === provider ? named : undefined;
+  const checkout = await findNamedCheckout(deps, observation);
   const offer = checkout && await findTrialOffer(deps, storage, checkout, trialShown);
   if (checkout && offer) {
     if (await isTrialRecorded(deps, storage, billingAccountId, offer.family)) return;
