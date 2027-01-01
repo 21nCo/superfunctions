@@ -11,6 +11,7 @@ import type {
   BillFnVerifiedBillingState,
   BillingInterval
 } from '../types.js';
+import { providerSubscriptionId, subject as paymentOrderSubject, subscriber } from './payment-order-fixture.js';
 import { pauseStoreCall } from './refund-fixture.js';
 
 const subject = { principalId: 'account-owner' };
@@ -348,6 +349,50 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBe(dec1);
     await event(subscription, jan1, paid('charge-renewal'));
     expect(await paidTime(subscription.id)).toBe(dec1);
+  });
+
+  describe('with a renewal notice that names its charge before the payment event does', () => {
+    /** A customer whose trial's free payment is stored; the provider then names and proves charges of the subscription. */
+    async function afterTrial() {
+      const env = await subscriber(false, false);
+      const named = (state: State) => ({ subscriptionStatus: 'active', checkoutStatus: 'succeeded', autoRenew: true, providerSubscriptionId, ...state }) as const;
+      env.verify = async () => named({ providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });
+      await env.verifyCheckout();
+      const send = (type: string) => async (at: string, state: State) => {
+        env.now = at;
+        await env.deliver(named(state), at, type);
+        return (await env.billfn.services.subscriptions.list({ subject: paymentOrderSubject }))[0].purchasedAt;
+      };
+      return { stored: env.stored, renewed: send('subscription.renewed'), succeeded: send('payment.succeeded') };
+    }
+
+    it('comes with the proof of that charge, and the next renewal does not move it', async () => {
+      const { stored, renewed, succeeded } = await afterTrial();
+      expect(await renewed(nov2, silent('charge-first'))).toBeUndefined();
+      expect((await stored()).providerChargeId).toBe('charge-first');
+      // A repeated notice, and one that names no charge, leave the charge open.
+      expect(await renewed(nov3, silent('charge-first'))).toBeUndefined();
+      expect(await renewed(nov3, active)).toBeUndefined();
+      expect(await succeeded(nov4, paid('charge-first'))).toBe(nov4);
+      expect(await renewed(dec1, silent('charge-second'))).toBe(nov4);
+      expect(await succeeded(jan1, paid('charge-second'))).toBe(nov4);
+    });
+
+    it('is the time of the payment event when that comes first', async () => {
+      const { renewed, succeeded } = await afterTrial();
+      expect(await succeeded(nov2, paid('charge-first'))).toBe(nov2);
+      expect(await renewed(nov3, silent('charge-first'))).toBe(nov2);
+    });
+
+    it.each([['the notice', true], ['the payment', false]])('stays unknown when that proof never comes and the next renewal does, %s first', async (_name, noticeFirst) => {
+      const { stored, renewed, succeeded } = await afterTrial();
+      await renewed(nov2, silent('charge-first'));
+      if (noticeFirst) await renewed(dec1, silent('charge-second'));
+      expect(await succeeded(dec1, paid('charge-second'))).toBeUndefined();
+      expect(await renewed(jan1, silent('charge-second'))).toBeUndefined();
+      expect((await stored()).providerChargeId).toBe('charge-second');
+      expect(await succeeded(jan1, paid('charge-first'))).toBeUndefined();
+    });
   });
 
   it('dates a productless payment without a separate subscription event or a plan change', async () => {

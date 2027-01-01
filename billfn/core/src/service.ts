@@ -5905,7 +5905,10 @@ async function recurringPurchaseForWrite(
   const nextSubscription = next.providerSubscriptionId ?? undefined;
   const keepsCharge = nextCharge === currentCharge;
   const preserved = keepsCharge && nextSubscription === (current?.providerSubscriptionId ?? undefined) ? stored : undefined;
-  if (paymentConfirmed === undefined ||
+  // A notice can name the next charge before its payment event: only the proof of exactly that charge then gives the date.
+  const namesNextCharge = paymentConfirmed === undefined && previous && !previous.chargeOpen && !keepsCharge &&
+    providerSubscriptionId && providerChargeId;
+  if ((paymentConfirmed === undefined && !namesNextCharge) ||
       (paymentProviderCheckoutId && paymentProviderCheckoutId !== next.providerCheckoutId) ||
       (providerSubscriptionId && providerSubscriptionId !== nextSubscription) ||
       !paymentAccountMatches(identity.billingAccountId, state)) return preserved;
@@ -5920,7 +5923,7 @@ async function recurringPurchaseForWrite(
     purchasedAt: paymentConfirmed === true ? toIsoString(now) : null,
     providerSubscriptionId: nextSubscription,
     providerChargeId: nextCharge,
-    chargeOpen: paymentConfirmed === false && Boolean(nextCharge) && (!keepsCharge || previous?.chargeOpen === true),
+    chargeOpen: (paymentConfirmed ?? false) === false && Boolean(nextCharge) && (!keepsCharge || previous?.chargeOpen === true),
     waiting: awaitsPayment(next.status)
   };
   const facts = recurringPurchaseFacts(mark);
