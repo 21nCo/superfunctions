@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Adapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
+import { ConflictError, PayloadTooLargeError } from '@superfunctions/http';
 import {
   catchfn,
   CatchFnConflictError,
@@ -15,6 +16,8 @@ const HIDDEN = 'test-hidden-value';
 const USER_INFO = ['user', HIDDEN].join(':');
 const CARD = Array(4).fill('1234').join('-');
 const report = { id: 'one', timestamp: 1, title: 'Bug', severity: 'high' as const };
+/** 200 characters that redaction makes longer. */
+const GROWING = `${'x'.repeat(183)} ${'1234'.repeat(4)}`;
 const attachment = (fields: object) => ({
   attachments: [{ id: 'a', name: 'a.png', type: 'image/png', size: 1, ...fields }],
 });
@@ -72,6 +75,9 @@ describe('refused requests', () => {
   it.each([
     { id: '' }, { id: ' ' }, { timestamp: -1 }, { timestamp: 1.5 }, { timestamp: '1' }, { timestamp: 2 ** 53 },
     { title: ' ' }, { severity: 'urgent' }, { tags: [''] }, { breadcrumbs: [{ type: 'click', timestamp: 1 }] },
+    { sessionId: 'x'.repeat(201) }, { replayId: 'x'.repeat(201) }, { integration: { issueId: 'x'.repeat(201) } },
+    { id: GROWING }, { sessionId: GROWING }, { integration: { issueId: GROWING } }, { app: { name: GROWING } },
+    { id: 'a\0' }, { integration: { issueId: 'a\0' } },
     { metadata: JSON.parse(`${'{"a":'.repeat(150)}1${'}'.repeat(150)}`) },
   ])('stores nothing for an invalid report (%#)', async (change) => {
     expect((await client().post({ ...report, ...change })).status).toBe(400);
@@ -136,6 +142,22 @@ describe('redaction', () => {
     });
   });
 
+  it('keeps and redacts the fields of app that the types do not name', async () => {
+    const saved = await new CatchFnService({ db }).createBug({ ...report, app: { name: 'shop', ...{ build: 7, apiKey: HIDDEN } } });
+    expect(saved.app).toEqual({ name: 'shop', build: 7, apiKey: '[REDACTED]' });
+    expect((await rows())[0].app).toBe('shop');
+  });
+
+  it('judges a name longer than the SDK serializes by its words', async () => {
+    const plain = 'n'.repeat(11000);
+    const sensitive = [`${plain}password`, `${'n'.repeat(995)}password${plain}`];
+    const saved = await new CatchFnService({ db }).createBug({
+      ...report,
+      metadata: Object.fromEntries([plain, ...sensitive].map((name) => [name, HIDDEN])),
+    });
+    expect(Object.values(saved.metadata!)).toEqual([HIDDEN, '[REDACTED]', '[REDACTED]']);
+  });
+
   // The cases of the Python server's tests.
   it.each([
     `/reset?token=${HIDDEN}`,
@@ -148,6 +170,8 @@ describe('redaction', () => {
     `https:/\t/${USER_INFO}@example.test/`,
     `/\t/${USER_INFO}@example.test/`,
     `https:${USER_INFO}@example.test/`,
+    `https:${USER_INFO}@catchfn.invalid/`,
+    `https:/${USER_INFO}@catchfn.invalid/`,
     `postgres://${USER_INFO}@example.test/db`,
   ])('redacts the URL %j', async (url) => {
     const saved = await new CatchFnService({ db }).createBug({ ...report, metadata: { url } });
@@ -174,6 +198,7 @@ describe('attachment URLs', () => {
   it.each([
     { url: 'https://files.example.test/a.png?X-Amz-Security-Token=capability' },
     { url: 'http://files.example.test/a@2x.png' },
+    { url: 'https://[2001:db8::1]:8443/a.png' },
     { url: '/files/a.png' },
     { url: 'files/a b.png' },
     { dataUrl: 'data:image/png;base64,AAAA' },
@@ -191,6 +216,10 @@ describe('attachment URLs', () => {
     { url: `https:///${USER_INFO}@files.example.test/a.png` },
     { url: `//${USER_INFO}@files.example.test/a.png` },
     { url: '\\\\files.example.test/a.png' },
+    { url: 'https://files.example.test:65536/a.png' },
+    { url: 'https://files.example.test:port/a.png' },
+    { url: 'https://[::1/a.png' },
+    { url: 'https://files example.test/a.png' },
     { url: '' },
     { dataUrl: 'https://files.example.test/a.png' },
     { dataUrl: 'javascript:alert(1)' },
@@ -244,6 +273,26 @@ describe('app scope', () => {
       expect((await upper.listBugs()).map(({ id }) => id)).toEqual(['bug_4', 'bug_2', 'bug_0']);
     });
 
+  it.each(['SHOP', 'shop'])('keeps a new report of %s that takes an id while cleanup deletes it', async (app) => {
+    const old = withoutCase(db);
+    await new CatchFnService({ db: old, app: 'shop', now: () => 0 }).createBug(report);
+    const now = () => 3 * 86400000;
+    const reused = {
+      ...old,
+      deleteMany: async (params) => {
+        await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
+        await new CatchFnService({ db, app, now }).createBug(report);
+        return old.deleteMany(params);
+      },
+    } as Adapter;
+    expect(await new CatchFnService({ db: reused, app: 'shop', now }).cleanup(1)).toBe(0);
+    expect(await rows()).toMatchObject([{ id: report.id, app }]);
+  });
+
+  it('refuses a scope that the app column cannot hold', () => {
+    for (const app of ['x'.repeat(201), 'a\0']) expect(() => new CatchFnService({ db, app })).toThrow(/Invalid app scope/);
+  });
+
   it('answers a conflict for an id that another application holds', async () => {
     await new CatchFnService({ db, app: 'SHOP' }).createBug(report);
     const unique = { ...db, create: async () => Promise.reject(new Error('unique')) } as Adapter;
@@ -257,9 +306,13 @@ describe('app scope', () => {
   });
 });
 
-it('answers the fixed message when the database fails', async () => {
+it.each([
+  new SyntaxError(HIDDEN),
+  new ConflictError(HIDDEN, HIDDEN),
+  new PayloadTooLargeError(HIDDEN),
+])('answers the fixed message when the database fails with %o', async (error) => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const fail = async () => Promise.reject(new SyntaxError(HIDDEN));
+  const fail = async () => Promise.reject(error);
   db = { ...db, create: fail, findOne: fail, findMany: fail } as Adapter;
   const { get, post } = client();
   for (const answer of [await post(report), await get('/bugs/one'), await get('/bugs')]) {

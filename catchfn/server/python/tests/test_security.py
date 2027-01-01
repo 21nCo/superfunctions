@@ -19,6 +19,8 @@ ROUTES = [("POST", "/bugs"), ("GET", "/bugs/:id"), ("GET", "/bugs")]
 CARD = "-".join(["1234"] * 4)
 HIDDEN = "test-hidden-value"
 USER_INFO = ":".join(["user", HIDDEN])
+# 200 characters that redaction makes longer.
+GROWING = "x" * 183 + " " + "1234" * 4
 
 
 class Request:
@@ -132,6 +134,38 @@ async def test_invalid_fields_store_nothing(adapter, engine, change):
         {"error": message},
     )
     assert rows(engine) == []
+
+
+@pytest.mark.parametrize("value", ["x" * 201, GROWING, "a\x00"])
+@pytest.mark.parametrize("field", ["id", "app", "sessionId", "replayId", "integration"])
+async def test_values_a_column_cannot_hold_store_nothing(adapter, engine, field, value):
+    change = {"app": {"name": value}, "integration": {"issueId": value}}.get(
+        field, value
+    )
+    status, _ = await caller(CatchFnService(adapter))(
+        "POST", "/bugs", {**REPORT, field: change}
+    )
+    assert status == 400
+    assert rows(engine) == []
+
+
+@pytest.mark.parametrize("app", ["x" * 201, "a\x00"])
+def test_a_scope_the_app_column_cannot_hold_is_refused(adapter, app):
+    with pytest.raises(CatchFnValidationError, match="Invalid app scope"):
+        CatchFnService(adapter, app=app)
+
+
+async def test_app_fields_the_model_does_not_name_are_kept_and_redacted(
+    adapter, engine
+):
+    app = {"name": "shop", "build": 7, "apiKey": HIDDEN}
+    call = caller(CatchFnService(adapter))
+    status, created = await call("POST", "/bugs", {**REPORT, "app": app})
+    assert status == 201
+    assert created["app"] == {**app, "apiKey": "[REDACTED]"}
+    (row,) = rows(engine)
+    assert row["app"] == "shop"
+    assert json.loads(row["payload"])["app"] == created["app"]
 
 
 async def test_a_missing_field_is_named_and_callers_text_is_not(adapter):
@@ -276,6 +310,7 @@ def attachment(**fields):
     [
         {"url": "https://files.example.test/a.png?X-Amz-Security-Token=capability"},
         {"url": "http://files.example.test/a@2x.png"},
+        {"url": "https://[2001:db8::1]:8443/a.png"},
         {"url": "/files/a.png"},
         {"url": "files/a b.png"},
         {"dataUrl": "data:image/png;base64,AAAA"},
@@ -301,6 +336,10 @@ async def test_attachment_urls_are_kept(adapter, fields):
         {"url": f"https:///{USER_INFO}@files.example.test/a.png"},
         {"url": f"//{USER_INFO}@files.example.test/a.png"},
         {"url": "\\\\files.example.test/a.png"},
+        {"url": "https://files.example.test:65536/a.png"},
+        {"url": "https://files.example.test:port/a.png"},
+        {"url": "https://[::1/a.png"},
+        {"url": "https://files example.test/a.png"},
         {"url": ""},
         {"dataUrl": "https://files.example.test/a.png"},
         {"dataUrl": "javascript:alert(1)"},
@@ -314,7 +353,8 @@ async def test_other_attachment_urls_are_refused(adapter, engine, fields):
     assert rows(engine) == []
 
 
-async def test_app_scope_is_exact_in_a_case_insensitive_database(tmp_path):
+@pytest.fixture
+def caseless(tmp_path):
     engine = create_engine("sqlite:///" + str(tmp_path / "nocase.sqlite"))
     with engine.begin() as connection:
         connection.execute(
@@ -325,9 +365,13 @@ async def test_app_scope_is_exact_in_a_case_insensitive_database(tmp_path):
                 " payload TEXT)"
             )
         )
-    adapter = SQLAlchemyAdapter(engine)
-    upper = CatchFnService(adapter, app="SHOP", now=lambda: 0)
-    lower = CatchFnService(adapter, app="shop", now=lambda: 0)
+    yield SQLAlchemyAdapter(engine)
+    engine.dispose()
+
+
+async def test_app_scope_is_exact_in_a_case_insensitive_database(caseless):
+    upper = CatchFnService(caseless, app="SHOP", now=lambda: 0)
+    lower = CatchFnService(caseless, app="shop", now=lambda: 0)
     for index in range(6):
         service = lower if index % 2 else upper
         await service.create_bug(report(id=f"bug_{index}", timestamp=index))
@@ -342,10 +386,30 @@ async def test_app_scope_is_exact_in_a_case_insensitive_database(tmp_path):
     assert await ids(2, 3) == []
     with pytest.raises(CatchFnConflictError):
         await lower.create_bug(report(id="bug_0", timestamp=0))
-    later = CatchFnService(adapter, app="shop", now=lambda: 3 * 86400000)
+    later = CatchFnService(caseless, app="shop", now=lambda: 3 * 86400000)
     assert await later.cleanup(1) == 3
     assert [bug.id for bug in await upper.list_bugs()] == ["bug_4", "bug_2", "bug_0"]
-    engine.dispose()
+
+
+@pytest.mark.parametrize("app", ["SHOP", "shop"])
+async def test_cleanup_keeps_a_new_report_that_takes_a_freed_id(
+    caseless, monkeypatch, app
+):
+    await CatchFnService(caseless, app="shop", now=lambda: 0).create_bug(report())
+    later = CatchFnService(caseless, app="shop", now=lambda: 3 * 86400000)
+    delete_many = caseless.delete_many
+
+    async def reused(params):
+        monkeypatch.setattr(caseless, "delete_many", delete_many)
+        assert await later.cleanup(1) == 1
+        new = CatchFnService(caseless, app=app, now=later.now)
+        await new.create_bug(report())
+        return await delete_many(params)
+
+    monkeypatch.setattr(caseless, "delete_many", reused)
+    assert await later.cleanup(1) == 0
+    kept = await CatchFnService(caseless, app=app).get_bug("one")
+    assert kept is not None and kept.receivedAt == later.now()
 
 
 class FailingAdapter:

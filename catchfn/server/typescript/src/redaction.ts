@@ -2,6 +2,9 @@ import { redactHeaders, redactObject, redactString, redactUrl, safeSerialize } f
 
 const REDACTED = '[REDACTED]';
 const MAX_DEPTH = 100;
+/** In characters. The overlap is longer than any sensitive word. */
+const NAME_PART = 1000;
+const NAME_OVERLAP = 50;
 const HEADER_FIELDS = new Set(['requestHeaders', 'responseHeaders']);
 /** An attachment's own URL can be a presigned capability, which redaction would break. */
 const ATTACHMENT_FIELDS = new Set(['url', 'dataUrl']);
@@ -10,7 +13,15 @@ type Fields = Record<string, unknown>;
 
 export class ReportDepthError extends Error {}
 
-const isSensitive = (name: string): boolean => redactObject({ [name]: '' })[name] !== '';
+/** `redactObject` drops a name over its 10 KB limit, so a long one is checked in overlapping parts. */
+function isSensitive(name: string): boolean {
+  const characters = name.length > NAME_PART ? [...name] : [name];
+  for (let start = 0; start === 0 || start + NAME_OVERLAP < characters.length; start += NAME_PART - NAME_OVERLAP) {
+    const part = characters.slice(start, start + NAME_PART).join('');
+    if (redactObject({ [part]: '' })[part] !== '') return true;
+  }
+  return false;
+}
 
 const isPlainObject = (value: object): value is Fields => {
   const prototype = Object.getPrototypeOf(value);
@@ -23,15 +34,17 @@ function redactReportUrl(value: string): string {
   // eslint-disable-next-line no-control-regex
   const input = value.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').replace(/[\t\n\r]/g, '');
   const base = 'https://catchfn.invalid/';
+  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(input);
   let url: URL;
   try {
     // Without a base, "https:user@host" has the user information a browser would see.
-    url = /^[a-z][a-z0-9+.-]*:/i.test(input) ? new URL(input) : new URL(input, base);
+    url = absolute ? new URL(input) : new URL(input, base);
   } catch {
     return '[REDACTED_URL]';
   }
   const redacted = redactUrl(
-    url.origin === 'https://catchfn.invalid' ? input : url.href,
+    // redactUrl reads its input against a base of its own: only a relative URL goes in as written.
+    !absolute && url.origin === 'https://catchfn.invalid' ? input : url.href,
     [...url.searchParams.keys()].filter(isSensitive),
   );
   // redactUrl also normalizes: a URL with nothing to redact stays as it was sent.

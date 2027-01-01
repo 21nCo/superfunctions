@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import Field, ValidationError
+from pydantic import AnyHttpUrl, Field, TypeAdapter, ValidationError
 from superfunctions.db import (
     Adapter,
     CreateParams,
@@ -28,6 +28,8 @@ from .types import AppContext, BugReportEvent
 
 _MAX_SAFE_INTEGER = 2**53 - 1
 _SCAN_PAGE = 500
+# Parses as browsers and the TypeScript server do.
+_HTTP_URL = TypeAdapter(AnyHttpUrl)
 
 
 class CatchFnValidationError(ValueError):
@@ -59,7 +61,13 @@ def _is_attachment_url(url: str) -> bool:
         return False
     absolute = re.match(r"https?://([^/\\?#]+)", url, re.IGNORECASE)
     if absolute:
-        return "@" not in absolute.group(1)
+        if "@" in absolute.group(1):
+            return False
+        try:
+            _HTTP_URL.validate_python(url)
+        except ValidationError:
+            return False
+        return True
     return not re.match(r"[a-z][a-z0-9+.-]*:|[\\/]{2}", url, re.IGNORECASE)
 
 
@@ -76,6 +84,24 @@ def _check_report(report: BugReportEvent) -> None:
             r"data:[^,]*,", attachment.dataUrl, re.IGNORECASE
         ):
             raise CatchFnValidationError("Invalid attachment dataUrl", "attachments")
+
+
+def _fits_column(value: str) -> bool:
+    """Fits a 200 character text column. PostgreSQL stores no NUL in text."""
+    return len(value) <= 200 and "\x00" not in value
+
+
+def _check_columns(report: BugReportEvent) -> None:
+    """Takes the redacted report: a replacement can be longer than what it replaces."""
+    for field, value in (
+        ("id", report.id),
+        ("app", report.app.name if report.app else None),
+        ("sessionId", report.sessionId),
+        ("replayId", report.replayId),
+        ("integration", (report.integration or {}).get("issueId")),
+    ):
+        if value is not None and not _fits_column(value):
+            raise CatchFnValidationError(f"Invalid {field}", field)
 
 
 def _tag(value: str) -> str:
@@ -169,7 +195,10 @@ class CatchFnService:
         self.table_name = validate_table_name(table_name)
         # A scope that redaction would change could never match a stored row.
         if app is not None and (
-            not isinstance(app, str) or not app.strip() or redact_id(app) != app
+            not isinstance(app, str)
+            or not app.strip()
+            or not _fits_column(app)
+            or redact_id(app) != app
         ):
             raise CatchFnValidationError(
                 "Invalid app scope; omit app for an unscoped service"
@@ -214,6 +243,7 @@ class CatchFnService:
             size = len(payload.encode("utf-8"))
         except (ValueError, RecursionError):
             raise CatchFnValidationError("Invalid bug report") from None
+        _check_columns(canonical)
         if size > self.max_payload_size:
             raise CatchFnValidationError("Bug report exceeds max_payload_size")
         app = canonical.app.name if canonical.app else self.app or "default"
@@ -374,8 +404,9 @@ class CatchFnService:
         deleted = 0
         for start in range(0, len(ids), _SCAN_PAGE):
             batch = ids[start : start + _SCAN_PAGE]
+            # Still scoped and still old: an id can be freed and taken by a new report.
             clause = WhereClause(field="id", operator=Operator.IN, value=batch)
             deleted += await self.db.delete_many(
-                DeleteManyParams(model=self.table_name, where=[clause])
+                DeleteManyParams(model=self.table_name, where=[*where, clause])
             )
         return deleted

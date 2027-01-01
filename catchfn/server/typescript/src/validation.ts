@@ -5,6 +5,9 @@ const text = z.string().nullish();
 const time = z.number().finite();
 const stringRecord = z.record(z.string(), z.string()).nullish();
 const record = z.record(z.string(), z.unknown()).nullish();
+/** Fits a 200 character text column. PostgreSQL stores no NUL in text. */
+const fitsColumn = (value = ''): boolean => value.length <= 200 && !value.includes('\0');
+export const columnText = z.string().refine(fitsColumn);
 
 /** `http:`, `https:` or a relative path, without user information. */
 function isAttachmentUrl(url: string): boolean {
@@ -12,7 +15,7 @@ function isAttachmentUrl(url: string): boolean {
   // eslint-disable-next-line no-control-regex
   if (!url || url !== url.trim() || /[\u0000-\u001f\u007f]/.test(url)) return false;
   const absolute = /^https?:\/\/([^/\\?#]+)/i.exec(url);
-  if (absolute) return !absolute[1].includes('@');
+  if (absolute) return !absolute[1].includes('@') && URL.canParse(url);
   return !/^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i.test(url);
 }
 
@@ -29,15 +32,15 @@ const attachmentSchema = z.object({
 }).passthrough();
 
 export const reportSchema = z.object({
-  id: z.string().min(1).max(200).refine((id) => id.trim() !== ''),
+  id: columnText.refine((id) => id.trim() !== ''),
   timestamp: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   title: z.string().trim().min(1).max(2000),
   description: z.string().max(100000).nullish(),
   severity: z.enum(['critical', 'high', 'medium', 'low']),
   tags: z.array(z.string().min(1).max(200)).max(100).nullish(),
-  app: z.object({ name: z.string().min(1).max(200), version: z.string().optional() }).optional(),
-  sessionId: z.string().max(200).optional(),
-  replayId: z.string().max(200).optional(),
+  app: z.object({ name: columnText.refine((name) => name !== ''), version: z.string().optional() }).passthrough().optional(),
+  sessionId: columnText.optional(),
+  replayId: columnText.optional(),
   steps: z.array(z.string()).nullish(),
   environment: text,
   release: text,
@@ -76,6 +79,6 @@ export const reportSchema = z.object({
   }).passthrough().nullish(),
   user: z.object({ id: text, email: text, username: text }).passthrough().nullish(),
   attachments: z.array(attachmentSchema).nullish(),
-  integration: stringRecord,
+  integration: stringRecord.refine((integration) => fitsColumn(integration?.issueId)),
   metadata: record,
 }).passthrough();

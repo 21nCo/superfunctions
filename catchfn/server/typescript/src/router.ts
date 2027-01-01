@@ -29,16 +29,24 @@ function refuseMalformed(error: unknown): never {
   throw error instanceof SyntaxError ? new CatchFnValidationError('Malformed JSON') : error;
 }
 
-function respondToError(error: Error): Response {
+/** The answer to an error from the service or its database, whose text and status stay on the server. */
+function respondToServiceError(error: unknown): Response {
   if (error instanceof CatchFnValidationError) {
     return failure(error.field ? `Invalid ${error.field}` : 'Invalid request', 400);
   }
   if (error instanceof CatchFnConflictError) return failure('Bug id already exists', 409);
-  if (error instanceof PayloadTooLargeError) return failure('Payload too large', 413);
-  // The shared router's own statuses: unknown path 404, wrong method 405.
-  if (error instanceof RouterError && error.statusCode < 500) return error.toResponse();
   console.error('CatchFn request failed:', error);
   return failure('Internal Server Error', 500);
+}
+
+/** Ends service errors here: a database adapter may throw the error types of the shared router too. */
+const answered = (work: () => Promise<Response>) => work().catch(respondToServiceError);
+
+/** The answer to an error from the shared router itself: unknown path 404, wrong method 405, large body 413. */
+function respondToRouterError(error: Error): Response {
+  if (error instanceof PayloadTooLargeError) return failure('Payload too large', 413);
+  if (error instanceof RouterError && error.statusCode < 500) return error.toResponse();
+  return respondToServiceError(error);
 }
 
 export function createCatchFnRouter(service: CatchFnService, config: CatchFnRouterConfig) {
@@ -59,28 +67,29 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
   return createRouter({
     maxBodyBytes: config.maxBodyBytes ?? 262144,
     middleware: [guard],
-    onError: respondToError,
+    onError: respondToRouterError,
     routes: [
       {
         method: 'POST',
         path: '/bugs',
         handler: async (_request, context) => {
           const report = await context.json().catch(refuseMalformed);
-          return Response.json(answer(await service.storeBug(report as BugReportEvent)), { status: 201 });
+          return answered(async () =>
+            Response.json(answer(await service.storeBug(report as BugReportEvent)), { status: 201 }));
         },
       },
       {
         method: 'GET',
         path: '/bugs/:id',
-        handler: async (_request, context) => {
+        handler: (_request, context) => answered(async () => {
           const bug = await service.readBug(context.params.id);
           return bug ? Response.json(answer(bug)) : failure('Bug not found', 404);
-        },
+        }),
       },
       {
         method: 'GET',
         path: '/bugs',
-        handler: async (_request, context) => {
+        handler: (_request, context) => answered(async () => {
           const query = context.query;
           const filters: BugFilters = { tags: query.getAll('tag') };
           for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
@@ -92,7 +101,7 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
           }
           const bugs = await service.readBugs(wholeNumber(query, 'limit', 50), wholeNumber(query, 'offset', 0), filters);
           return Response.json(bugs.map(answer));
-        },
+        }),
       },
     ],
   });

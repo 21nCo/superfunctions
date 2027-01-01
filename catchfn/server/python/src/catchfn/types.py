@@ -92,6 +92,9 @@ class UserContext(BaseModel):
 
 
 class AppContext(BaseModel):
+    # Keep extension fields, as the TypeScript server does.
+    model_config = ConfigDict(extra="allow")
+
     name: str = Field(min_length=1, max_length=200)
     version: str | None = None
 

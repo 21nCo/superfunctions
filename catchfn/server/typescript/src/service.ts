@@ -2,7 +2,7 @@ import { wrapWithSchema, type Adapter, type FindManyParams, type WhereClause } f
 import { ReportDepthError, redactId, redactReport } from './redaction.js';
 import { DEFAULT_REPORT_TABLE, getCatchFnSchema } from './schema.js';
 import type { BugReportEvent, BugSeverity } from './types.js';
-import { reportSchema } from './validation.js';
+import { columnText, reportSchema } from './validation.js';
 
 const SCAN_PAGE = 500;
 
@@ -131,7 +131,7 @@ export class CatchFnService {
     }
     // A scope that redaction would change could never match a stored row.
     if (this.app !== undefined
-      && (typeof this.app !== 'string' || !this.app.trim() || redactId(this.app) !== this.app)) {
+      && (!columnText.safeParse(this.app).success || !this.app.trim() || redactId(this.app) !== this.app)) {
       throw new CatchFnValidationError('Invalid app scope; omit app for an unscoped service');
     }
     if (!Number.isFinite(this.retentionDays) || this.retentionDays < 0) {
@@ -242,7 +242,8 @@ export class CatchFnService {
     let deleted = 0;
     for (let start = 0; start < ids.length; start += SCAN_PAGE) {
       const value = ids.slice(start, start + SCAN_PAGE);
-      deleted += await this.db.deleteMany({ model, where: [{ field: 'id', operator: 'in', value }] });
+      // Still scoped and still old: an id can be freed and taken by a new report in between.
+      deleted += await this.db.deleteMany({ model, where: [...where, { field: 'id', operator: 'in', value }] });
     }
     return deleted;
   }
