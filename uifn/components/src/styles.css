@@ -8,6 +8,7 @@
  */
 @layer uifn.reset, uifn.components, uifn.preferences;
 
+
 @layer uifn.reset {
   :where([data-uifn-component][data-uifn-part]) {
     box-sizing: border-box;
@@ -21,6 +22,15 @@
 
   :where([data-uifn-component][data-uifn-part]:is(button, input, textarea, select)) {
     font: inherit;
+  }
+
+  /* The hover in uifn.components returns to this when no caller fill is set. A resting image stays. */
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), [data-uifn-unstyled="true"])) {
+    background: var(--uifn-action-bg);
+    background-color: var(--_uifn-action-default-hover);
   }
 }
 
@@ -1077,36 +1087,78 @@
     --uifn-action-bg: var(--uifn-component-accent);
     --uifn-action-fg: var(--uifn-component-accent-contrast);
     --uifn-action-border: transparent;
-    --uifn-action-hover-bg: var(--uifn-action-bg);
+    --_uifn-action-default-hover: var(--_uifn-action-derived-hover, var(--_uifn-action-fallback-hover, var(--uifn-action-bg)));
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-block-size: var(--uifn-control-block-size);
     border: var(--uifn-component-border-width) solid var(--uifn-action-border);
-    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    border-radius: min(var(--uifn-shape-control-radius, var(--uifn-component-radius-md)), calc(var(--uifn-control-block-size) * .75));
     background: var(--uifn-action-bg);
     color: var(--uifn-action-fg);
     cursor: pointer;
     gap: var(--uifn-control-gap);
     padding: var(--uifn-control-padding-block) var(--uifn-control-padding-inline);
     font-weight: var(--uifn-typography-weight-semibold, 650);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: center;
     transition:
-      background var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       border-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
+  @supports (color: color(from white xyz-d65 x calc(2 * alpha - sign(y)) z / calc(2 * alpha - sign(y)))) {
+    :where([data-uifn-component="button"][data-uifn-part="root"], [data-uifn-component="toggle"][data-uifn-part="root"]) {
+      --_uifn-action-surface: color-mix(in srgb, var(--uifn-color-surface-canvas, var(--uifn-component-bg)), var(--uifn-component-bg));
+      /* Composite translucent resting fills before calculating their hover luminance. */
+      --_uifn-action-alpha: color(from var(--uifn-action-bg) srgb none none none / alpha);
+      --_uifn-action-underlay: color(from color-mix(in srgb, var(--_uifn-action-surface), var(--_uifn-action-alpha)) srgb r g b / calc(2 - 2 * alpha));
+      --_uifn-action-hover-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--_uifn-action-underlay)) xyz-d65 x y z / none);
+      --_uifn-action-ink-luminance: color(from var(--uifn-action-fg) xyz-d65 none none none / calc(.5 + y / 2));
+      /* In the relative colour below, y is the fill luminance and alpha carries the ink luminance.
+         Near black or white, move inward for visible feedback. Bound that step at 4.65:1
+         (with room for gamut mapping and rounding), or at the resting contrast if it is already lower. */
+      --_uifn-action-ink-y: calc(2 * alpha - 1);
+      --_uifn-action-hover-side: sign(y - var(--_uifn-action-ink-y));
+      --_uifn-action-hover-y: clamp(
+        calc(min(y, 4.65 * (var(--_uifn-action-ink-y) + .05) - .05) * max(0, var(--_uifn-action-hover-side))),
+        calc(y + var(--_uifn-action-hover-side) * (1 - 2 * max(0, sign(.055 - y), sign(y - .60))) * (.045 + .2 * y)),
+        calc(1 - max(0, -1 * var(--_uifn-action-hover-side)) * (1 - max(y, (var(--_uifn-action-ink-y) + .05) / 4.65 - .05)))
+      );
+      --_uifn-action-hover-white: calc(max(0, var(--_uifn-action-hover-y) - y) / max(.00001, 1 - y));
+      --_uifn-action-hover-black: calc(max(0, y - var(--_uifn-action-hover-y)) / max(.00001, y));
+      --_uifn-action-derived-hover: color(from color-mix(in xyz-d65, var(--_uifn-action-hover-base), var(--_uifn-action-ink-luminance))
+        xyz-d65 calc(x * (1 - var(--_uifn-action-hover-black)) + (.95047 - x) * var(--_uifn-action-hover-white))
+        var(--_uifn-action-hover-y) calc(z * (1 - var(--_uifn-action-hover-black)) + (1.08883 - z) * var(--_uifn-action-hover-white)) / 1);
+    }
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:not(td *, th *, [data-uifn-size^="icon-"])) {
+    max-inline-size: 100%;
+  }
+
+  /* Bare text is an anonymous flex item, which cannot wrap a long word. */
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:not(:has(*), td *, th *, [data-uifn-size^="icon-"])) {
+    display: inline-block;
+    align-content: center;
+  }
+
   :where(a[data-uifn-component="button"][data-uifn-part="root"]) {
-    text-align: center;
     text-decoration: none;
   }
 
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
-  ):where(:hover, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-    background: var(--uifn-action-hover-bg);
+  ):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
+    background: var(--uifn-action-hover-bg, revert-layer);
     box-shadow: var(--uifn-action-hover-shadow, var(--uifn-elevation-shadow-sm, none));
   }
 
@@ -1114,30 +1166,37 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:active):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-    background: var(--uifn-action-hover-bg);
     box-shadow: inset 0 0 0 var(--uifn-component-border-width) var(--uifn-action-fg);
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="danger-outline"], [data-uifn-variant="ghost"], [data-uifn-variant="link"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ) {
+    --uifn-action-bg: transparent;
+    --uifn-action-fg: var(--uifn-component-fg);
   }
 
   :where(
     [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="danger-outline"]),
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ) {
-    --uifn-action-bg: transparent;
-    --uifn-action-fg: var(--uifn-component-fg);
     --uifn-action-border: var(--uifn-component-border-strong);
-    --uifn-action-hover-bg: var(--uifn-component-bg-muted);
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="ghost"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"]:not([aria-pressed="true"], [data-state="checked"], [data-state="on"])
+  ) {
+    --_uifn-action-fallback-hover: var(--uifn-component-bg-muted);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
     --uifn-action-border: var(--uifn-component-danger);
     --uifn-action-fg: var(--uifn-component-danger);
-    --uifn-action-hover-bg: var(--uifn-action-bg);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
-    --uifn-action-bg: transparent;
-    --uifn-action-fg: var(--uifn-component-fg);
-    --uifn-action-hover-bg: var(--uifn-component-bg-muted);
     --uifn-action-hover-shadow: none;
   }
 
@@ -1148,7 +1207,6 @@
     --uifn-action-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
     --uifn-action-fg: var(--uifn-color-accent-text, var(--uifn-component-fg));
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
-    --uifn-action-hover-bg: var(--uifn-action-bg);
   }
 
   :where(
@@ -1166,8 +1224,8 @@
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
-    --uifn-action-bg: transparent;
     --uifn-action-fg: var(--uifn-component-accent);
+    --_uifn-action-derived-hover: var(--uifn-action-bg);
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);
@@ -1176,7 +1234,7 @@
     text-underline-offset: var(--uifn-border-width-strong, 2px);
   }
 
-  :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]:hover:not(:disabled)) {
+  :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     box-shadow: none;
     text-decoration-color: currentColor;
   }
@@ -2770,13 +2828,29 @@
     max-inline-size: 100%;
     min-block-size: var(--uifn-space-6, 1.5rem);
     border: var(--uifn-component-border-width) solid transparent;
-    border-radius: var(--uifn-shape-control-radius, var(--uifn-radius-full, 999px));
+    border-radius: min(var(--uifn-shape-control-radius, var(--uifn-radius-full, 999px)), var(--uifn-space-6, 1.5rem));
     background: var(--uifn-badge-bg);
     color: var(--uifn-badge-fg);
     font-size: var(--uifn-typography-size-xs, .75rem);
     font-weight: var(--uifn-typography-weight-semibold, 650);
     line-height: 1.2;
     padding: var(--uifn-space-1, .25rem) var(--uifn-control-padding-inline);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*), td *, th *)) {
+    display: inline-block;
+    align-content: center;
+  }
+
+  /* Table layout uses the single-line width of a control, including inside wrappers. */
+  :where(:is(td, th) :is(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"],
+    [data-uifn-component="badge"][data-uifn-part="root"]
+  )) {
+    overflow-wrap: normal;
     white-space: nowrap;
   }
 
