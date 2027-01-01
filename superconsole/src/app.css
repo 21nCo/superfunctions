@@ -868,6 +868,12 @@
     @apply mt-3 flex justify-end gap-2;
   }
 
+  /* UIfn sizes this button for an icon; here it holds the word Cancel. */
+  .action-dialog__actions [data-uifn-part='close'] {
+    inline-size: auto;
+    @apply px-2 text-sm;
+  }
+
   .filter-pills {
     @apply mb-4 flex flex-wrap gap-1;
   }
@@ -1106,6 +1112,12 @@
   .command-dialog [data-uifn-component='command'] {
     inline-size: 100%;
     @apply border-0 shadow-none;
+  }
+
+  /* The search row has its own icon. */
+  .command-dialog [data-uifn-component='command']::before,
+  .command-dialog [data-uifn-component='command']::after {
+    content: none;
   }
 
   .command-dialog__search {
