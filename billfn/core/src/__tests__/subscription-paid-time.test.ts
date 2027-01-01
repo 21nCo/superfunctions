@@ -503,7 +503,7 @@ describe('paid time of a subscription that renews', () => {
   it.each([
     ['the original charge', 'charge-year', nov1],
     ['a replacement charge', 'charge-lifetime', undefined]
-  ])('passes the legacy paid time for a newly reported one-time price only on %s', async (_label, charge, expected) => {
+  ] as const)('passes the legacy paid time for a newly reported one-time price only on %s', async (_label, charge, expected) => {
     const { checkout, verify, event, row, storeLegacyDate, refundTime } = setup();
     const purchase = await verify(await checkout('year'), {
       ...paid('charge-year'), providerSubscriptionId: 'sub-year', autoRenew: false

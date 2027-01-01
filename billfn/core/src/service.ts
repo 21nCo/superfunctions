@@ -2500,14 +2500,20 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           });
         }
 
+        const receiptId = buildWebhookReceiptId(input.provider, event.providerEventId);
         if (event.retryPaymentEvidence) {
+          const existingReceipt = await deps.db.findOne<BillFnWebhookReceipt>({
+            model: TABLES.webhookReceipts,
+            where: [{ field: 'id', operator: 'eq', value: receiptId }],
+            namespace: deps.namespace
+          });
+          if (existingReceipt?.processedAt) continue;
           throw createBillFnError({
             code: 'BILLFN_PROVIDER_ERROR',
             message: 'Payment evidence could not be read. Retry the webhook delivery.',
             retryable: true
           });
         }
-        const receiptId = buildWebhookReceiptId(input.provider, event.providerEventId);
         const receipt: BillFnWebhookReceipt = {
           id: receiptId,
           provider: input.provider,
@@ -4479,7 +4485,7 @@ async function describeChargePrice(
   const mark = await readPurchaseMark(deps, subscription);
   // An unbound BILL-109 mark survives the read only when no replacement is recorded since payment.
   const chargeId = mark?.providerChargeId ?? (mark?.legacy &&
-    (charged ? charged.priceKind : knownPriceKind(deps, subscription)) === 'one_time' ? subscription.providerChargeId : undefined);
+    (charged?.priceKind ?? mark.priceKind) === 'one_time' ? subscription.providerChargeId : undefined);
   const paidTime = mark?.purchasedAt && chargeId && chargeId === subscription.providerChargeId
     ? { purchasedAt: mark.purchasedAt }
     : {};
