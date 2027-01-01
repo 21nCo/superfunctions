@@ -548,6 +548,7 @@ export interface BillFnProviderCapabilities {
   /** A declined payment leaves its checkout link usable for another attempt. */
   checkoutRetriesPayment?: boolean;
   verifyCheckout: boolean;
+  checkoutBindingProofPayment?: boolean;
   cancelSubscription: boolean;
   syncSubscription: boolean;
   /** The adapter can read an existing provider binding without a catalog price. */
@@ -743,6 +744,7 @@ export type BillFnVerifyCheckoutBindingInput = {
   kind: BillingPriceKind;
   providerSubscriptionId?: string;
   providerChargeId?: string;
+  includeProofPayment?: boolean;
 } & (
   | { providerCheckoutId: string; recordedProviderSubscriptionId?: never }
   | { providerCheckoutId?: never; recordedProviderSubscriptionId: string }
@@ -887,7 +889,8 @@ export interface BillFnProviderAdapter {
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
   /** Confirms ownership through provider records for a server-recorded checkout. Does not determine access. */
-  verifyCheckoutBinding?(input: BillFnVerifyCheckoutBindingInput): Promise<boolean>;
+  /** An object names the exact proof payment. With bare `true`, core checks only the known references. */
+  verifyCheckoutBinding?(input: BillFnVerifyCheckoutBindingInput): Promise<boolean | { providerChargeId: string }>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
   fetchLinkedSubscription?(input: BillFnLinkedSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;

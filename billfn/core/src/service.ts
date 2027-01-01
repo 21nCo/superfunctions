@@ -3916,7 +3916,7 @@ function importPendingConflict() {
  * and holds again, or one a write that lost its race on it recorded, is held.
  */
 async function isReplacedProviderReference(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   reference: string,
   holderId?: string
@@ -8476,9 +8476,28 @@ export async function resolveDodoOwnershipEvidence(
     providerProductId: checkoutSession.providerProductId || price.providerProductId,
     kind: price.kind,
     providerSubscriptionId,
-    providerChargeId
+    providerChargeId, ...(adapter.capabilities.checkoutBindingProofPayment && { includeProofPayment: true })
   });
-  return verified ? { kind: 'checkout', billingAccount, checkoutSession } : null;
+  if (!verified || (providerSubscriptionId && await isReplacedProviderReference(deps, provider, providerSubscriptionId))) return null;
+  for (const payment of new Set([
+    providerChargeId, checkoutSession.providerChargeId,
+    providerCheckoutId?.startsWith('pay_') ? providerCheckoutId : undefined,
+    typeof verified === 'object' ? verified.providerChargeId : undefined
+  ])) {
+    if (!payment) continue;
+    if (await isReplacedProviderReference(deps, provider, payment)) return null;
+    const holder = await findSubscriptionByProviderRef(deps, provider, undefined, payment);
+    if (holder && (holder.provider !== provider || holder.providerChargeId !== payment || isImportPending(holder) ||
+        holder.billingAccountId !== billingAccount.id ||
+        (holder.providerSubscriptionId && holder.providerSubscriptionId !== providerSubscriptionId))) return null;
+    for (const field of ['providerChargeId', 'providerCheckoutId'] as const) {
+      const checkouts = await deps.db.findMany<BillFnCheckoutSession>({ model: TABLES.checkoutSessions, namespace: deps.namespace,
+        where: [{ field: 'provider', operator: 'eq', value: provider }, { field, operator: 'eq', value: payment }] });
+      if (checkouts.some((row) => row.provider === provider && row[field] === payment &&
+        row.checkoutSessionId !== checkoutSession.checkoutSessionId)) return null;
+    }
+  }
+  return { kind: 'checkout', billingAccount, checkoutSession };
 }
 
 /**

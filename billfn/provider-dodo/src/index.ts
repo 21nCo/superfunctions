@@ -61,7 +61,7 @@ type DodoRefundResult = BillFnProviderOperationResult | (
   Omit<BillFnProviderOperationResult, 'operationStatus'> & { operationStatus: 'unknown' }
 );
 interface DodoProviderAdapter extends Omit<BillFnProviderAdapter, 'refundCharge'> {
-  verifyCheckoutBinding(input: BillFnVerifyCheckoutBindingInput): Promise<boolean>;
+  verifyCheckoutBinding(input: BillFnVerifyCheckoutBindingInput): Promise<boolean | { providerChargeId: string }>;
   refundCharge(input: LegacyDodoRefundInput): Promise<BillFnProviderOperationResult>;
   refundCharge(input: DodoRefundInput): Promise<DodoRefundResult>;
 }
@@ -368,6 +368,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       checkoutExpiry: { minMs: 15 * MINUTE_MS, maxMs: 1440 * MINUTE_MS, stepMs: MINUTE_MS },
       checkoutRetriesPayment: true,
       verifyCheckout: true,
+      checkoutBindingProofPayment: true,
       cancelSubscription: true,
       syncSubscription: true,
       syncLinkedSubscription: true,
@@ -525,7 +526,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
     },
     async verifyCheckoutBinding({
-      providerCheckoutId, recordedProviderSubscriptionId, providerProductId, kind, providerSubscriptionId, providerChargeId
+      providerCheckoutId, recordedProviderSubscriptionId, providerProductId, kind, providerSubscriptionId, providerChargeId, includeProofPayment
     }) {
       const recurring = kind === 'subscription';
       if (!providerProductId || (recurring ? !providerSubscriptionId : providerSubscriptionId || !providerChargeId)) {
@@ -539,6 +540,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         // Before checkout sessions, BillFn recorded the payment it created as the checkout id.
         const sessionId = providerCheckoutId && !providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX) ? providerCheckoutId : undefined;
         const paymentId = sessionId ? await getCheckoutPaymentId(sessionId) : providerCheckoutId || providerChargeId;
+        const proof = includeProofPayment && paymentId ? { providerChargeId: paymentId } : true;
         const otherChargeId = providerChargeId !== paymentId ? providerChargeId : undefined;
         if ((providerCheckoutId && !paymentId) || (otherChargeId && !providerSubscriptionId)) {
           return false;
@@ -549,7 +551,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             return false;
           }
           if (!providerSubscriptionId) {
-            return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId);
+            return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId) ? proof : false;
           }
           if (!chargesOnlyDodoSubscription(payment, providerSubscriptionId)) {
             return false;
@@ -565,7 +567,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         // A subscription-only checkout already names the purchase, even when there is no payment to read.
         if (!providerSubscriptionId) return false;
         const subscription = asPlainRecord(await get('subscriptions', providerSubscriptionId));
-        return subscription?.subscription_id === providerSubscriptionId && dodoProductMatches(subscription, true, providerProductId);
+        return subscription?.subscription_id === providerSubscriptionId && dodoProductMatches(subscription, true, providerProductId) ? proof : false;
       } catch (error) {
         // A missing record leaves ownership unproved. Other read failures remain retryable upstream.
         if ((error as { details?: { status?: number } } | null)?.details?.status === 404) {
