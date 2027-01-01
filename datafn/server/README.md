@@ -961,18 +961,17 @@ app.use("/", toExpress(server.router));
 On the first `SIGINT` (Ctrl+C) or `SIGTERM`, DataFn closes itself: it answers new
 requests with 503, closes its WebSocket clients and waits up to
 `shutdownTimeoutMs` (10 seconds by default) for requests in progress. It does not
-end the process. Your HTTP server is still open and keeps the process running, so
-close it on the same signal:
+end the process. Your HTTP server is still open and keeps the process running.
+Paste this after the `httpServer` declaration in the Quick Start to close the
+listener on the same signal:
 
 ```typescript
-const httpServer = serve({ fetch: app.fetch, port: 3000 });
-
 const stop = () => {
   process.off("SIGINT", stop);
   process.off("SIGTERM", stop);
   // Takes no new connections. Calls back once every open request is answered.
   httpServer.close(async () => {
-    await closeDatabase(); // Your own code, for example `await pool.end()`.
+    // await pool.end(); // Only for a host that owns a database pool.
   });
   // Ends the process if something stays open for too long.
   setTimeout(() => process.exit(1), 20_000).unref();
