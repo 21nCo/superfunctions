@@ -407,6 +407,7 @@ describe('a refund or dispute that carries the product of the payment it takes b
   const whole = { outcome: 'succeeded', scope: 'transaction' } as const;
   const messages = [
     ['apple', 'REFUND', 'canceled', whole], ['apple', 'REFUND', 'canceled', undefined], ['apple', 'REFUND.UNKNOWN', 'active', undefined],
+    ['apple', 'REFUND_DECLINED', 'active', undefined], ['apple', 'REFUND_REVERSED', 'active', undefined], ['apple', 'CONSUMPTION_REQUEST', 'active', undefined],
     ['apple', 'REVOKE', 'canceled', undefined], ['dodo', 'refund.succeeded', 'canceled', whole], ['dodo', 'refund.succeeded', 'active', undefined],
     ['dodo', 'dispute.lost', 'canceled', undefined], ['dodo', 'dispute.opened', 'active', undefined]
   ] as const;

@@ -8514,11 +8514,15 @@ async function applyParsedWebhookEvent(
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
   // The product of a refund or dispute is that of the payment it takes back, not the plan the subscription has.
-  const eventPrice = reversal || partialRevocation ? null
+  const refundOrDispute = reversal || (providerName === 'apple' && /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/.test(event.type));
+  const eventPrice = refundOrDispute ? null
     : await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession);
+  // Inside a mutation window the refund's product can locate the live record.
+  const readPrice = refundOrDispute && order === 'reconcile'
+    ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
-    ...(eventPrice ?? selection),
+    ...(eventPrice ?? readPrice ?? selection),
     namesPlan: Boolean(eventPrice),
     checkoutSession: projection.checkoutSession ?? undefined,
     subscription: projection.subscription ?? undefined,

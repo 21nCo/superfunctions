@@ -3072,6 +3072,45 @@ describe('mutation windows, replaced references and regained references (PR #308
     };
   }
 
+  it.each([
+    ['an upgrade', 'refundCharge', 'pdt_team_month'],
+    ['a catalog product move', 'cancelSubscription', 'pdt_pro_month']
+  ] as const)('reconciles an in-window Apple refund with a second product read after %s', async (scenario, operation, productId) => {
+    const name = `apple_refund_${operation}`;
+    const chargeId = scenario === 'an upgrade' ? `pay_${name}_upgrade` : `pay_${name}`;
+    const reads: string[] = [];
+    const read = storeKitRead(reads, 'price_team_dodo_month');
+    const env = await committedMutation(name, {
+      provider: 'apple',
+      read: async (input) => {
+        expect(input.subscription.planKey).toBe('pro');
+        return { ...(await read(input))!, subscriptionStatus: 'canceled', providerChargeId: chargeId, autoRenew: false };
+      }
+    });
+    if (scenario === 'an upgrade') {
+      const upgrade = at(name, 'upgrade', 'active', '04.000', { chargeId, productId });
+      await deliver(env.billfn, [{ ...upgrade, type: 'DID_CHANGE_RENEWAL_PREF.UPGRADE' }], 'apple');
+    } else {
+      const [pro, team] = env.config.catalog.plans;
+      pro!.prices[0]!.providerProductId = 'pdt_reassigned';
+      team!.prices[0]!.providerProductId = productId;
+    }
+    env.clock.current = new Date('2026-11-01T00:00:05.000Z');
+    expect((await runMutation(env.billfn, operation, { principalId: `${name}_user` })).ok).toBe(true);
+    expect(await env.stored()).toMatchObject({
+      planKey: 'pro', providerChargeId: chargeId, metadata: { billfnProviderMutationStartedAt: '2026-11-01T00:00:05.000Z' }
+    });
+
+    env.clock.current = new Date('2026-11-01T00:00:08.000Z');
+    const refund = at(name, 'refund', 'canceled', '06.000', { chargeId, productId });
+    expect((await deliver(env.billfn, [{ ...refund, type: 'REFUND', refund: { outcome: 'succeeded', scope: 'transaction' } }], 'apple')).ok).toBe(true);
+
+    expect(reads).toEqual(['price_pro_dodo_month', 'price_team_dodo_month']);
+    expect(await env.stored()).toMatchObject({ planKey: 'team', priceId: 'price_team_dodo_month', status: 'canceled', providerChargeId: chargeId });
+    expect(await env.watermark()).toBe('2026-11-01T00:00:08.000Z');
+    expect((await env.stored()).metadata).not.toHaveProperty('billfnProviderMutationStartedAt');
+  });
+
   it('reconciles an in-window renewal to the product the live record names', async () => {
     const reads: string[] = [];
     const env = await committedMutation('catalog', { read: committedPriceRead(reads, 'price_pro_dodo_month', { product_id: 'pdt_team_month' }) });
