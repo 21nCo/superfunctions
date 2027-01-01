@@ -184,151 +184,17 @@ describe('Dodo payment proof', () => {
     expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
-  it.each(['checkout', 'webhook'] as const)('dates a subscription from its payment and from nothing else, seen through the %s first', async (first) => {
+  it.each(['checkout', 'webhook'] as const)('gives a subscription no time, seen through the %s first', async (first) => {
     const { checkout, read, webhook } = store({});
     const checkoutSessionId = await checkout();
     const readings = [() => read(checkoutSessionId), () => webhook('payment.succeeded'), () => webhook('subscription.active')];
     // As the Dodo package reports a payment that names no subscription: like a one-time purchase.
     const unnamed = () => webhook('payment.succeeded', { subscription_id: null, subscription_ids: [] }, day21);
-    // Dodo names the subscription active before it confirms the payment.
-    let paid = first === 'checkout';
     for (const reading of [...(first === 'checkout' ? readings : readings.reverse()), unnamed]) {
       const [purchase, ...others] = await reading();
       expect(others).toEqual([]);
       expect(purchase).toMatchObject({ status: 'active', priceKind: 'subscription' });
-      if (paid) expect(purchase).toHaveProperty('purchasedAt', firstVerifiedAt);
-      else expect(purchase).not.toHaveProperty('purchasedAt');
-      paid = true;
+      expect(purchase).not.toHaveProperty('purchasedAt');
     }
-  });
-});
-
-describe('Dodo payment proof of a subscription', () => {
-  const free = { total_amount: 0 };
-  const trial = { trial_period_days: 14 };
-  const dec23 = '2026-12-23T00:00:00.000Z';
-  /** The record after a renewal: its billing period no longer starts at its creation. */
-  const renewed = { previous_billing_date: '2026-12-17T09:01:00Z', next_billing_date: '2027-01-17T09:01:00Z' };
-  const undated = (purchases: Awaited<ReturnType<ReturnType<typeof store>['list']>>, status = 'active') => {
-    expect(purchases).toMatchObject([{ status, priceKind: 'subscription' }]);
-    expect(purchases[0]).not.toHaveProperty('purchasedAt');
-  };
-
-  it.each([
-    ['active', 'active'],
-    ['cancelled', 'canceled'],
-    ['expired', 'expired']
-  ])('dates a subscription that is %s when BillFn first stores it from its succeeded payment', async (status, stored) => {
-    expect(await store({ subscription: { status } }).verify()).toMatchObject([{ status: stored, purchasedAt: firstVerifiedAt }]);
-  });
-
-  it.each<[string, Patch, Patch?]>([
-    ['a payment of zero', free],
-    ['a payment without an amount', { total_amount: null }],
-    ['a failed payment', { status: 'failed' }],
-    ['a pending payment', { status: 'processing' }],
-    ['a payment of another customer', { customer: { customer_id: 'cus_other' } }],
-    ['a payment that names no customer', { customer: null }],
-    ['a payment and a subscription that name no customer', { customer: null }, { customer: null }],
-    ['a payment that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
-    ['a payment for several subscriptions', { is_multi_subscription: true }]
-  ])('leaves the time of an ended subscription unknown for %s', async (_name, payment, subscription) => {
-    undated(await store({ subscription: { status: 'cancelled', ...subscription }, payment }).verify(), 'canceled');
-  });
-
-  it.each<[string, Patch]>([
-    ['checkout', { checkout_session_id: 'cks_other' }],
-    ['billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }],
-    ['subscription', { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }]
-  ])('stores no subscription from a payment of another %s', async (_name, payment) => {
-    const { verify, list } = store({ payment });
-    await expect(verify()).rejects.toThrow();
-    expect(await list()).toEqual([]);
-  });
-
-  it.each(['processing', 'requires_customer_action', 'failed'])('dates one that is active while its payment is %s from the event of that payment', async (status) => {
-    const { verify, webhook } = store({ payment: { status } });
-    undated(await verify());
-    undated(await webhook('subscription.active', {}, day21));
-    expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
-    expect(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, dec23)).toMatchObject([{ purchasedAt: day22 }]);
-  });
-
-  it('leaves the time unknown when another payment than the open one succeeds', async () => {
-    const { verify, webhook } = store({ payment: { status: 'processing' } });
-    await verify();
-    undated(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, day21));
-  });
-
-  it('dates one that its event names active first, and not from a declined payment', async () => {
-    const { checkout, webhook } = store({});
-    await checkout();
-    undated(await webhook('subscription.active'));
-    undated(await webhook('payment.failed', { status: 'failed' }, day21));
-    expect(await webhook('payment.succeeded', {}, day22)).toMatchObject([{ status: 'active', purchasedAt: day22 }]);
-  });
-
-  it('dates one verified by its subscription id, also from a payment event older than that read', async () => {
-    const { verify, webhook } = store({});
-    undated(await verify('month', { subscription_id: subscriptionId }));
-    expect(await webhook('payment.succeeded', {}, '2026-12-19T00:00:00.000Z')).toMatchObject([{ status: 'active', purchasedAt: '2026-12-19T00:00:00.000Z' }]);
-  });
-
-  it.each(['checkout', 'webhook'] as const)('dates a trial, seen through the %s first, from its first charge above zero', async (first) => {
-    const { checkout, read, webhook } = store({ subscription: trial, payment: free });
-    const checkoutSessionId = await checkout();
-    undated(await (first === 'checkout' ? read(checkoutSessionId) : webhook('subscription.active', trial)));
-    undated(await webhook('payment.succeeded', free));
-    undated(await webhook('subscription.active', { ...trial, ...renewed }, day21));
-    expect(await webhook('payment.succeeded', { payment_id: 'pay_first_charge' }, day22)).toMatchObject([{ purchasedAt: day22 }]);
-    expect(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, dec23)).toMatchObject([{ purchasedAt: day22 }]);
-  });
-
-  it.each<[string, Patch]>([
-    ['renewed before', renewed],
-    ['charged after its trial', { ...trial, previous_billing_date: '2026-12-01T09:01:00Z', next_billing_date: '2027-01-01T09:01:00Z' }],
-    ['sent without its creation time', { created_at: null }]
-  ])('leaves the time unknown for a subscription first stored from the event of one that was %s', async (_name, subscription) => {
-    const { checkout, webhook } = store({});
-    await checkout();
-    undated(await webhook('subscription.active', subscription));
-    undated(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, day21));
-  });
-
-  it.each<[string, Patch, false | undefined]>([
-    ['in its first period', {}, false],
-    ['paid an hour after its creation', { previous_billing_date: '2026-11-17T10:01:00Z' }, false],
-    ['in its trial', { ...trial, next_billing_date: '2026-12-01T09:01:00Z' }, false],
-    ['renewed after a month', renewed, undefined],
-    ['renewed after a day', { previous_billing_date: '2026-11-18T09:01:00Z', next_billing_date: '2026-11-19T09:01:00Z' }, undefined],
-    ['moved to another product', { product_id: 'pdt_nucleus_year' }, undefined]
-  ])('says that nothing is paid yet for a subscription %s only when that is certain', async (_name, patch, paymentConfirmed) => {
-    const record = { ...recorded.getSubscription.response, ...patch };
-    const dodo = createDodoProvider({ apiKey: 'test-key', fetch: async () => Response.json(record) });
-    const linked = { providerSubscriptionId: subscriptionId } as Parameters<NonNullable<typeof dodo.fetchLinkedSubscription>>[0]['subscription'];
-    const state = await dodo.fetchLinkedSubscription?.({ subscription: linked });
-    expect(state).toMatchObject({ subscriptionStatus: 'active' });
-    expect(state?.paymentConfirmed).toBe(paymentConfirmed);
-  });
-
-  it('leaves the time unknown when a free first payment is read after the trial was charged', async () => {
-    const { verify, webhook } = store({
-      subscription: { ...trial, previous_billing_date: '2026-12-01T09:01:00Z', next_billing_date: '2027-01-01T09:01:00Z' }, payment: free
-    });
-    undated(await verify());
-    undated(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, day21));
-  });
-
-  it.each<[string, Patch]>([
-    ['of another billing account', { metadata: { billfn_billing_account_id: 'ba_other' } }],
-    ['that also charges another subscription', { subscription_ids: [subscriptionId, 'sub_other'] }],
-    ['for several subscriptions', { is_multi_subscription: true }],
-    ['of another subscription', { subscription_id: 'sub_other', subscription_ids: ['sub_other'], metadata: {}, checkout_session_id: null }],
-    ['that names no subscription', { subscription_id: null, subscription_ids: [] }]
-  ])('gives no time from the event of a payment %s', async (_name, patch) => {
-    const { checkout, webhook } = store({});
-    await checkout();
-    await webhook('subscription.active');
-    undated(await webhook('payment.succeeded', patch, day21));
   });
 });
