@@ -113,6 +113,19 @@ const server = await createDatafnServer({
 const app = new Hono();
 app.route("/", toHono(server.router));
 const httpServer = serve({ fetch: app.fetch, port: 3000 });
+
+const stop = () => {
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  // Stop accepting new connections and let open requests finish.
+  httpServer.close(async () => {
+    // await pool.end(); // Uncomment if you add the Postgres pool below.
+  });
+  // End the process if something stays open for too long.
+  setTimeout(() => process.exit(1), 20_000).unref();
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
 ```
 
 Ask it for the open tasks:
@@ -130,8 +143,8 @@ opens every resource that has no policy. Anyone your `authorize` lets through ca
 then read and write all its fields, also in resources you add later. Use it for
 trying things out, not in production.
 
-One stop signal, such as Ctrl+C, closes DataFn but does not end this process. Add
-the code from [Stopping the server](#stopping-the-server).
+Press Ctrl+C once to stop the server, or send it `SIGTERM`. See
+[Stopping the server](#stopping-the-server) for how the host lets requests finish.
 
 ---
 
@@ -257,14 +270,21 @@ Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`
 
 When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
 as a client reaches 80% of a limit, rounded up, before the first
-`datafn.rate_limited`. To try it, put this in place of `server` and `app` in the
-[Quick Start](#quick-start):
+`datafn.rate_limited`. To try it, replace everything from `const server` through
+`app.route(...)` in the [Quick Start](#quick-start) with this block. Keep the
+`httpServer` declaration and the `stop` handler below it.
 
 ```typescript
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // Your own code keeps the user of each running request here.
 const currentUser = new AsyncLocalStorage<string>();
+
+function readUserId(_request: Request): string | null {
+  // Replace this with your own verified session or token check.
+  // Until then, everyone shares the example user's count.
+  return "example-user";
+}
 
 const server = await createDatafnServer({
   schema,
@@ -283,7 +303,7 @@ const server = await createDatafnServer({
     events: (event) => {
       if (event.type === "datafn.rate_limit_near") {
         console.warn("Close to a limit:", currentUser.getStore(), event.metadata);
-        // Close to a limit: user-1 { action: "query", limit: 100, count: 80, windowMs: 60000 }
+        // Close to a limit: example-user { action: "query", limit: 100, count: 80, windowMs: 60000 }
       }
     },
   },
@@ -298,6 +318,9 @@ app.use(async (c, next) => {
 });
 app.route("/", toHono(server.router));
 ```
+
+Run the Quick Start query 80 times within one window to see the warning. The
+101st query in that window gets a 429 response.
 
 The event itself never names the user. The receiver runs inside the request that
 reached the mark, so it can read the user from your own `currentUser`. This needs
@@ -318,12 +341,19 @@ this event nor `datafn.rate_limited`.
 
 By default each process keeps its own count in memory, and a restart sets it back
 to zero. To share one count between servers and keep it over a restart, set
-`stores.atomicKv`:
+`stores.atomicKv`. For a Postgres store, install `pg`, set `DATABASE_URL` to
+your Postgres connection string and paste this block before `const server`:
 
 ```typescript
+import pg from "pg";
 import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from "@superfunctions/db";
 
-// `pool` is your own `pg` pool. In production, create the table in a migration.
+const pool = new pg.Pool({
+  connectionString: process.env.DATABASE_URL,
+  connectionTimeoutMillis: 2_000,
+});
+pool.on("error", (error) => console.error("Counter database connection:", error));
+// In production, create the table in a migration.
 await pool.query(SQL_ATOMIC_KV_DDL.postgres);
 
 const atomicKv = createSqlAtomicKVStore({
@@ -332,7 +362,8 @@ const atomicKv = createSqlAtomicKVStore({
 });
 ```
 
-Then add `stores: { atomicKv }` to the server above. For Redis, use
+Add `stores: { atomicKv },` after `database,` in the server options and uncomment
+`await pool.end();` in the Quick Start's `stop` handler. For Redis, use
 `redisAtomicKVStore` from `@superfunctions/db/adapters`. A store of your own
 implements `AtomicKVStoreAdapter` from `@superfunctions/db`. DataFn counts with its
 `incr`, which must add and return the new value in one atomic step for all servers,
@@ -340,11 +371,19 @@ and must let the key expire after `ttlSeconds`. It also reads with `get`.
 
 Setting `stores.atomicKv` changes two defaults:
 
-- `rateLimit.mode` becomes `"strict"`: every request is counted in the store, and
-  while the store fails, requests fail too. `"local"` keeps the count in memory.
+- `rateLimit.mode` becomes `"strict"` and uses the shared store for counting.
+  `"local"` keeps the rate-limit count in memory.
 - The `serverSeq` counter for sync moves to the store as well. Set
   `serverSeq: { mode: "db" }` to keep it in the main database. Use the same setting
   on every server that shares the database.
+
+If the counter store becomes unreachable while this server is running in strict
+mode, the Quick Start query returns HTTP 500 with
+`{"error":"Internal Server Error"}` and no `Retry-After` header. The host logs
+`Router error:` followed by the store error on stderr. Check that the server can
+reach the store and restore the connection.
+Callers can retry a read after a delay and should verify the outcome of a write
+before retrying it.
 
 Set `rateLimit.nearLimit` to `{ ratio: 0.5 }` for another mark, or to `false` to
 turn the event off. `ratio` must be above 0 and at most 1. With a limit below 5,
@@ -513,6 +552,7 @@ Execute mutations with idempotency and optimistic concurrency.
   "operation": "insert",
   "clientId": "client:device-1",
   "mutationId": "m-001",
+  "id": "task:abc",
   "record": { "title": "New task", "completed": false }
 }
 ```
@@ -961,26 +1001,11 @@ app.use("/", toExpress(server.router));
 On the first `SIGINT` (Ctrl+C) or `SIGTERM`, DataFn closes itself: it answers new
 requests with 503, closes its WebSocket clients and waits up to
 `shutdownTimeoutMs` (10 seconds by default) for requests in progress. It does not
-end the process. Your HTTP server is still open and keeps the process running.
-Paste this after the `httpServer` declaration in the Quick Start to close the
-listener on the same signal:
+end the process itself. The `stop` handler already in the Quick Start closes
+the host's HTTP listener on the same signal. If the host owns a database pool,
+close it in the `httpServer.close` callback after the open HTTP requests finish.
 
-```typescript
-const stop = () => {
-  process.off("SIGINT", stop);
-  process.off("SIGTERM", stop);
-  // Takes no new connections. Calls back once every open request is answered.
-  httpServer.close(async () => {
-    // await pool.end(); // Only for a host that owns a database pool.
-  });
-  // Ends the process if something stays open for too long.
-  setTimeout(() => process.exit(1), 20_000).unref();
-};
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
-```
-
-The process then ends by itself when nothing is open any more. After the last
+The process exits once its remaining work is done. After the last
 answer, a kept-alive connection can hold it for a few seconds longer, so keep the
 deadline at least 10 seconds above `shutdownTimeoutMs`. Do not call
 `process.exit()` in the signal handler itself, because that cuts off requests in
