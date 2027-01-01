@@ -8370,6 +8370,18 @@ async function resolveProjectionContextForProviderState(
   };
 }
 
+/** A price that left the catalog fails the delivery, but the event's record can still prove the trial of its checkout. */
+async function failWithTrialRecorded(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent,
+  state: VerifiedBillingState, error: unknown, account?: string): Promise<never> {
+  if (event.signatureVerified && (isBillFnNotFoundError(error) || hasErrorCode(error, 'BILLFN_CATALOG_PRICE_NOT_FOUND'))) {
+    const billingAccountId = account ?? (await findCheckoutSessionByProviderRef(
+      deps, provider, state.providerSubscriptionId, state.providerChargeId, event.checkoutReferenceId))?.billingAccountId;
+    const checkoutReferenceId = event.trialCheckoutReference;
+    if (billingAccountId) await recordVerifiedTrial(deps, trialStorage, { billingAccountId, provider, state, checkoutReferenceId });
+  }
+  throw error;
+}
+
 async function processParsedWebhookEvent(
   deps: ServiceDeps,
   providerName: BillingProviderName,
@@ -8387,17 +8399,7 @@ async function processParsedWebhookEvent(
     provider: providerName,
     state,
     checkoutReferenceId: event.checkoutReferenceId
-  }).catch(async (error) => {
-    // The checkout's price left the catalog: the delivery fails, but its record can still prove the checkout's trial.
-    if (event.signatureVerified && (isBillFnNotFoundError(error) || hasErrorCode(error, 'BILLFN_CATALOG_PRICE_NOT_FOUND'))) {
-      const checkout = await findCheckoutSessionByProviderRef(
-        deps, providerName, state.providerSubscriptionId, state.providerChargeId, event.checkoutReferenceId);
-      if (checkout) await recordVerifiedTrial(deps, trialStorage, {
-        billingAccountId: checkout.billingAccountId, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
-      });
-    }
-    throw error;
-  });
+  }).catch((error) => failWithTrialRecorded(deps, providerName, event, state, error));
   if (!projection) {
     const outcome = await bootstrapOrStoreUnlinkedWebhookEvent(deps, providerName, event, state);
     if (!('linked' in outcome)) {
@@ -8569,6 +8571,7 @@ async function applyParsedWebhookEvent(
   const namesPlan = ordersFacts && !refundOrDispute;
   const eventPrice = namesPlan
     ? await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession)
+      .catch((error) => failWithTrialRecorded(deps, providerName, event, state, error, billingAccount.id))
     : !ordersFacts || order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
   const applied = await applyEventState(deps, {
     billingAccount: projection.billingAccount,
