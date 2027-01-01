@@ -25,9 +25,12 @@ export interface Rule {
   appliesWhen?: { package: string; range: string };
 }
 
+/** Advice in words, or replacement text. `exact` means the replacement keeps the value of the match. */
+export type Suggestion = string | { replacement: string; exact: boolean };
+
 export interface CheckContext {
   project: LintProject;
-  report(problem: { match: string; index: number; message?: string; suggestion?: string }): void;
+  report(problem: { match: string; index: number; message?: string; suggestion?: Suggestion }): void;
 }
 
 export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'> &

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
+  import { goto, invalidate } from '$app/navigation';
   import { page } from '$app/state';
   import { ButtonIcon, ButtonLabel, ButtonRoot } from '@uifn/components-svelte/button';
   import {
@@ -64,7 +64,7 @@
   {:else if data.shell.overviewError?.status === 403}
     <StatePanel kind="forbidden" title="Overview restricted" error={data.shell.overviewError} message="Your operator role can use permitted module surfaces, but not the platform overview." />
   {:else if data.shell.overviewError}
-    <StatePanel kind="error" error={data.shell.overviewError} actionHref="/" actionLabel="Retry" />
+    <StatePanel kind="error" error={data.shell.overviewError} onAction={() => void invalidate('superconsole:overview')} actionLabel="Retry" />
   {:else}
   <section class="metrics-grid" aria-label="Platform metrics">
     {#each metrics as metric (metric.id)}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.2
+
+- Update the exact `@uifn/tokens` dependency to 0.0.9.
+
 ## 0.1.0-experimental.1
 
 - The React compiler emits `readOnly` for Switch, which the component now accepts.

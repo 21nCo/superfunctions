@@ -4307,8 +4307,8 @@
         "button-solid-package",
         "button-solid-source"
       ],
-      "markdownSha256": "9ae140f7bf14f825a0d86811ba7ca346db5aca91bfaa496ce12d76b1f74e3fb5",
-      "htmlSha256": "013ddea5b6863f1d17646abcd9e7d60cfb0e0213208a11dd438ef9d8b6fe1b2e"
+      "markdownSha256": "463925f90ed2d572cbb36c6c44e886bef5248de5eb1ed53301a91f4963b1dac3",
+      "htmlSha256": "de6e5ee2885b0803e319d8179e59a5c76bd38587a8fd120c9ab528ec81ec1c07"
     },
     {
       "primitive": "carousel",
@@ -43795,8 +43795,8 @@
         "toggle-solid-package",
         "toggle-solid-source"
       ],
-      "markdownSha256": "f3fff37145ca4804a40c47b298430112cb395f9d62f8ef232da6b1acdad1a297",
-      "htmlSha256": "8c4c414d74bc42adbb379c04211dd86e99dcecb4dee1043c68d0f04e068f9f64"
+      "markdownSha256": "86991e30e69fa1f68ff1ad124ed462f6c48cece993c4eb8c2ced5a6ad3c14895",
+      "htmlSha256": "ced0b6ac585d3396eaf9527935a49ad3195a32bcbab2a45d5828da45a3f54dd2"
     },
     {
       "primitive": "toggle-group",

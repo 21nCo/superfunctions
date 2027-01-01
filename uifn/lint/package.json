@@ -1,0 +1,57 @@
+{
+  "name": "@uifn/lint",
+  "version": "0.0.2",
+  "description": "Lint rules that keep Tailwind classes on uifn design tokens",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "test": "vitest run --config vitest.config.ts",
+    "lint": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "node ../../scripts/build-outside-turbo.mjs --filter=@uifn/lint^... && npm run build"
+  },
+  "dependencies": {
+    "@superfunctions/lint": "0.1.0",
+    "@uifn/recipes": "0.0.20",
+    "@uifn/tokens": "0.0.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@uifn/theme-tailwind": "0.0.24",
+    "tsup": "^8.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "author": "21n",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "uifn/lint"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "uifn": {
+    "status": "ga-candidate",
+    "layer": "lint",
+    "schemaVersion": 1,
+    "sourcePolicy": "clean-room"
+  }
+}
