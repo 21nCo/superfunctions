@@ -280,7 +280,7 @@ main().catch(error => {console.error(error); process.exitCode = 1;});`);
   });
   it('drains all stderr lines on early exit before reporting failure', async () => {
     await fixture("process.stderr.write(Array.from({length: 200}, (_,i) => 'failure '+i+' 😀').join('\\n')+'\\n', () => process.exit(23));", async (manager, options, root) => {
-      await expect(manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 30_000 } })).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
+      await expect(manager.startSession(options)).rejects.toMatchObject({ code: 'E_DEVSERVER_EXIT_EARLY' });
       const events = (await readFile(path.join(root, '.artifacts/runs/run/devserver/stderr.ndjson'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(events).toHaveLength(200);
       expect(events[199].line).toBe('failure 199 😀');
