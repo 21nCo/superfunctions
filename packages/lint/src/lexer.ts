@@ -104,7 +104,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   const jsxMarkup: Range[] = [];
   const unterminated = new Set<number>();
   const failedJsx = new Set<number>();
-  const unclosed: Record<string, [start: number, end: number]> = {};
+  const reads: Record<string, [start: number, end: number, close: number]> = {};
   let lastJsxClose: Map<string, number> | undefined;
 
   function wordBefore(index: number): string {
@@ -143,17 +143,20 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
 
   /**
    * Where the pattern's match at `index` ends, or -1 when it does not match before `end`.
-   * Nothing closes a string or comment that starts inside an unclosed one of its kind. A regular expression
-   * that starts there, inside a class, can close only before the next bracket, where both reads meet.
+   * A string or comment that starts inside one of its kind never closes earlier, so a read that nothing closes, or
+   * that closes after `end`, answers for every later start inside it. A regular expression that starts there, inside
+   * a class, can close earlier only before the next bracket, where both reads meet.
    */
   function matchEnd(pattern: RegExp, index: number, end: number): number {
-    const read = (unclosed[pattern.source + source[index]] ??= [0, 0]);
-    if (read[0] < index && index < read[1] && !(pattern === COMMENT && source[index + 1] === '/'))
+    const line = pattern === COMMENT && source[index + 1] === '/';
+    const read = (reads[pattern.source + source[index]] ??= [0, 0, 0]);
+    if (!line && read[0] < index && index < read[1] && end < read[2])
       return pattern === REGEX ? matchEnd(REGEX_BEFORE_CLASS, index, end) : -1;
     pattern.lastIndex = index;
     const open = pattern.exec(source)?.groups?.open !== undefined;
-    if (open) [read[0], read[1]] = [index, pattern.lastIndex];
-    return !open && pattern.lastIndex > 0 && pattern.lastIndex <= end ? pattern.lastIndex : -1;
+    const close = open ? Infinity : pattern.lastIndex;
+    if (!line && close > end) [read[0], read[1], read[2]] = [index, pattern.lastIndex, close];
+    return close > 0 && close <= end ? close : -1;
   }
 
   function scanCss(start: number, end: number): void {
