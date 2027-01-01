@@ -105,6 +105,8 @@ export interface RedactionRange {
 
 /** Scan one text value so an address cannot span separate page nodes. */
 export function addressPasswordRedactions(value: string): RedactionRange[] {
+  // Every address has a scheme separator. Most page text has none, and starting the pattern costs more than this check.
+  if (!value.includes('://')) return [];
   const ranges: RedactionRange[] = [];
   for (const match of value.matchAll(ADDRESS_PASSWORD)) {
     const [start, end] = match.indices![1]!;

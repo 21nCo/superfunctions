@@ -45,7 +45,6 @@ export interface RegistryInstallPlan<Framework = RegistryFramework> {
   provenance: Array<{
     lockKey: string;
     definitionSha256: string;
-    generatorSha256: string;
     templateSha256: string;
   }>;
 }
@@ -195,7 +194,6 @@ function lockEntry(manifest: RegistryManifest, framework: RegistryFramework): Ui
       source: manifest.provenance.source,
       sourcePolicy: manifest.provenance.sourcePolicy,
       definitionSha256: manifest.definitionSha256,
-      generatorSha256: manifest.generatorSha256,
       templateSha256: target.templateSha256,
     },
   };
@@ -355,6 +353,6 @@ function planArtifacts<Framework extends RegistryFramework | 'mixed'>(
     changes: sourceChanges,
     catalogSha256: registry.trust.catalogSha256,
     signatureKeyId: registry.trust.keyId,
-    provenance: artifacts.map(({ manifest, framework }) => ({ lockKey: manifest.lockKey, definitionSha256: manifest.definitionSha256, generatorSha256: manifest.generatorSha256, templateSha256: manifest.frameworks[framework].templateSha256 })),
+    provenance: artifacts.map(({ manifest, framework }) => ({ lockKey: manifest.lockKey, definitionSha256: manifest.definitionSha256, templateSha256: manifest.frameworks[framework].templateSha256 })),
   } };
 }

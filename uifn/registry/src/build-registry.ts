@@ -1,4 +1,6 @@
-import { REGISTRY_CATALOG_PAYLOAD } from './generated/catalog';
+import ownVersions from '../generated/own-versions.json';
+import { REGISTRY_CATALOG_PAYLOAD_JSON } from './generated/catalog';
+import { fillOwnVersions } from './own-versions';
 import {
   validateDependencyGraph,
   validateManifest,
@@ -22,10 +24,32 @@ export interface BuildRegistryOptions {
   payloadOverride?: string;
 }
 
+/**
+ * The text whose UTF-8 bytes the verifier checks. JavaScript callers can pass anything: a value that is not a string can
+ * give the verifier other bytes than JSON.parse reads, and an unpaired surrogate is replaced when it is encoded.
+ */
+function signedText(payload: unknown): string {
+  if (typeof payload !== 'string') throw new TypeError('payloadOverride must be a string.');
+  return Buffer.from(payload, 'utf8').toString('utf8');
+}
+
+function readCatalog(payload: string): ReturnType<typeof fillOwnVersions> {
+  let catalog: unknown;
+  try {
+    catalog = JSON.parse(payload);
+  } catch {
+    return { artifacts: [], errors: [{ code: 'UIFN_REGISTRY_CATALOG_INVALID', field: 'catalog', message: 'The signed catalog contains invalid JSON.' }] };
+  }
+  return fillOwnVersions(catalog, ownVersions);
+}
+
 export function buildRegistry(_rootDir?: string, options: BuildRegistryOptions = {}): BuiltRegistry {
-  const artifacts = structuredClone(options.catalogOverride ?? REGISTRY_CATALOG_PAYLOAD.artifacts) as RegistryManifest[];
-  const trust = verifyRegistryCatalogSignature(options.payloadOverride);
-  const errors = artifacts.flatMap((manifest) => validateManifest(manifest).errors);
+  const payload = signedText('payloadOverride' in options ? options.payloadOverride : REGISTRY_CATALOG_PAYLOAD_JSON);
+  const trust = verifyRegistryCatalogSignature(payload);
+  // Only verified bytes are parsed, and our own versions are filled in after that.
+  const filled = trust.ok ? readCatalog(payload) : { artifacts: [], errors: [] };
+  const artifacts = options.catalogOverride && !filled.errors.length ? structuredClone([...options.catalogOverride]) : filled.artifacts;
+  const errors = [...filled.errors, ...artifacts.flatMap((manifest) => validateManifest(manifest).errors)];
   errors.push(...validateDependencyGraph(artifacts).errors);
   if (!trust.ok) errors.push({ code: 'UIFN_REGISTRY_SIGNATURE_INVALID', field: 'catalog.signature', message: 'The offline registry catalog signature is invalid.' });
   const bySlug = Object.fromEntries(artifacts.map((manifest) => [manifest.slug, manifest]));

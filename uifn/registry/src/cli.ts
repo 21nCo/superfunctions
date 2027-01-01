@@ -90,7 +90,7 @@ export async function runCli(argv = process.argv.slice(2), options: CliRunOption
       const registry = buildRegistry();
       let diff;
       try { diff = diffInstalled(rootDir); } catch (cause) { const result = { ok: false, error: { code: 'UIFN_REGISTRY_LOCK_INVALID', message: cause instanceof Error ? cause.message : String(cause) } }; printResult(result, json, stderr); return { exitCode: 1, result }; }
-      const result = { ok: registry.ok && diff.ok, catalogTrusted: registry.trust.ok, catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId, installedFiles: diff.entries.length, changed: diff.changed, errors: registry.errors };
+      const result = { ok: registry.ok && diff.ok, catalogTrusted: registry.trust.ok, catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId, installedFiles: diff.entries.length, changed: diff.changed, errors: diff.errors ?? registry.errors };
       printResult(result, json, result.ok ? stdout : stderr); return { exitCode: result.ok ? 0 : 1, result };
     }
     if (parsed.command === 'preset') {

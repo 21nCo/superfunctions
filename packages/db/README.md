@@ -276,6 +276,47 @@ Prisma throws `OperationNotSupportedError`.
 SQL adapters compile it to `lower(<column>) LIKE lower(?) ESCAPE '!'` with a
 column type check and, on PostgreSQL and MySQL, fixed collations. An ordinary index on the column does not serve it.
 
+### LIKE pattern filters
+
+Use `like`, `ilike`, `not_like` or `not_ilike` to match the whole text of a field
+against a pattern. They work with the same methods as `icontains`.
+
+```typescript
+const drafts = await adapter.findMany({
+  model: 'books',
+  where: [{ field: 'title', operator: 'ilike', value: 'draft _: %' }],
+});
+```
+
+- `%` matches any sequence, also an empty one, and `_` exactly one character,
+  counted as JavaScript counts a string's `length`: an emoji such as `😀` takes two.
+  There is no escape character: `\`, `*`, `?`, `[` and `!` match literally, and a
+  pattern cannot match a literal `%` or `_` alone. Use `icontains` for that.
+- `like` is case-sensitive on every database, and `ilike` ignores case. Results
+  agree between databases for ASCII letters. Other letters fold as the database
+  folds them, and SQLite folds ASCII only. Accents always count, whatever the
+  column's collation: `e` does not match `é`.
+- On MySQL, `_` matches a whole character, so an emoji such as `😀` takes one `_`
+  there, not two.
+- On PostgreSQL, every column that Drizzle returns as a string can be searched, such
+  as `uuid`, `numeric` or a `date` in string mode, in the form a read returns. The
+  adapter cannot see a parser that your application sets on the database driver: if
+  one turns `numeric` into a number, `not_like` and `not_ilike` can still match it.
+- On SQLite, the whole text counts, also after a NUL character. Patterns with `_`
+  are slow on SQLite databases stored as UTF-16.
+- `NULL` and values that are not read as a string match none of the four operators, so
+  `not_like` leaves them out. Add `{ operator: 'eq', value: null }` with
+  `connector: 'OR'` to include `NULL`.
+- What `icontains` says above about declared fields, `customType` columns, invalid
+  values, `upsert`, `deleteManyReturning` and the namespace column applies here too.
+- Cloudflare D1 limits the pattern it runs to 50 bytes, and Drizzle rejects a longer
+  one with `SchemaValidationError`. Each `*`, `?` and `[` takes two more bytes in
+  `like` and `not_like`. In a pattern with `_`, each emoji takes one more.
+
+Check `adapter.capabilities.operations.likePatterns === true` before using these
+operators. Memory and Drizzle support them on every dialect. Kysely and Prisma
+throw `OperationNotSupportedError`.
+
 ### JSON array membership filters
 
 Use `operator: 'json_array_contains_any'` with a `string[]` value to select rows
@@ -390,9 +431,10 @@ const tasks = await adapter.findMany({
   a row whose field is `NULL` in SQL, while the memory adapter returns it; flat
   clauses already behave this way, and groups do not change it.
   Comparing with `null` itself (`eq` or `ne`) works the same everywhere. Name the
-  `NULL` case yourself when it matters. `icontains` on PostgreSQL and SQLite, and
-  `eq_exact` on SQLite, are false for `NULL`, so `not` around them returns the row.
-  On MySQL, `not` around `icontains` leaves it out.
+  `NULL` case yourself when it matters. `icontains`, `like`, `not_like`, `ilike` and
+  `not_ilike` on PostgreSQL and SQLite, and `eq_exact` on SQLite, are false for `NULL`,
+  so `not` around them returns the row. On MySQL, `not` around `icontains` or one of
+  the four LIKE operators on a text column leaves it out.
 - The row-level namespace wrapper joins the namespace to the whole tree with AND.
   A group that filters on the namespace column is rejected with a `TypeError`.
 
@@ -658,6 +700,7 @@ const adapter = drizzleAdapter({
 - Upsert with conflict resolution
 - All where operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, starts_with, ends_with
 - `icontains` on every dialect (see [Case-insensitive substring filters](#case-insensitive-substring-filters))
+- `like`, `ilike`, `not_like` and `not_ilike` on every dialect (see [LIKE pattern filters](#like-pattern-filters))
 - `json_array_contains_any` on PostgreSQL `jsonb` columns (see [JSON array membership filters](#json-array-membership-filters))
 
 #### Native PostgreSQL transactions
