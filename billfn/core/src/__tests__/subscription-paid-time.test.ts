@@ -546,6 +546,34 @@ describe('paid time of a subscription that renews', () => {
     expect(await refundTime(charge)).toBe(expected);
   });
 
+  it.each([
+    ['a new recurring charge', 'price-monthly', false, undefined],
+    ['the original one-time price', 'price-yearly', false, nov1],
+    ['a charge with a price record', 'price-yearly', true, nov1]
+  ] as const)('uses the legacy paid time for the correct refund charge (%s)', async (_label, priceId, recordsChargePrice, expected) => {
+    const { checkout, verify, event, row, olderCoreStores, storeLegacyDate, refundTime } = setup();
+    const purchase = await verify(await checkout('year'), {
+      ...active, paymentConfirmed: true, providerSubscriptionId: 'sub-year', autoRenew: false
+    }, nov1);
+    expect(purchase.providerChargeId).toBeFalsy();
+    await storeLegacyDate(purchase, nov1);
+    const { metadata } = await row(purchase.id);
+    const charge = 'charge-after-payment';
+    await olderCoreStores(purchase.id, {
+      priceId, providerChargeId: charge, updatedAt: nov2,
+      metadata: { ...metadata, billfnPriceKind: priceId === 'price-monthly' ? 'subscription' : 'one_time' }
+    });
+    if (recordsChargePrice) {
+      await event(purchase, nov3, {
+        ...active, providerChargeId: charge, raw: { product_id: 'product-monthly' }
+      }, { type: 'subscription.active' });
+    }
+    const current = await row(purchase.id);
+    expect(current).toMatchObject({ priceId: recordsChargePrice ? 'price-monthly' : priceId, providerSubscriptionId: 'sub-year' });
+    expect(current.metadata?.billfnChargePrice).toEqual(recordsChargePrice ? expect.objectContaining({ providerChargeId: charge }) : undefined);
+    expect(await refundTime(charge)).toBe(expected);
+  });
+
   it('does not show a BILL-109 date for a second one-time charge that BILL-109 core stored itself', async () => {
     const { checkout, verify, event, row, storeLegacyDate, legacyCoreReplacesCharge, paidTime, refundTime } = setup();
     const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
