@@ -74,10 +74,12 @@
       --uifn-component-tint-hover-ink: oklch(from color(from var(--uifn-component-tint-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
       /* Tint from the surface closer to the text, so the fill moves away from both surfaces. */
       --uifn-component-canvas: var(--uifn-color-surface-canvas, var(--uifn-component-bg));
-      --uifn-component-surface-delta: oklab(from color-mix(in oklab, var(--uifn-component-canvas),
-        oklab(from var(--uifn-component-bg) calc(1 - l) 0 0)) 0 calc(l - .5) 0);
+      /* Keep the two surfaces' midpoint in L and their signed lightness difference in a. */
+      --uifn-component-surface-delta: color-mix(in oklab,
+        oklab(from var(--uifn-component-canvas) l calc((l - .5) / 2) 0),
+        oklab(from var(--uifn-component-bg) l calc((.5 - l) / 2) 0));
       --uifn-component-surface-mask: oklab(from color-mix(in oklab, var(--uifn-component-surface-delta),
-        oklab(from var(--uifn-component-fg) l 0 0)) 0 0 0 / max(0, sign(a * (l - .25))));
+        oklab(from var(--uifn-component-fg) calc(1 - l) 0 0)) 0 0 0 / max(0, sign(a * (.5 - l))));
       --uifn-component-transparent-surface: oklab(from color-mix(in oklab,
         oklab(from color-mix(in oklab, var(--uifn-component-bg), var(--uifn-component-surface-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
         oklab(from color-mix(in oklab, var(--uifn-component-canvas), var(--uifn-component-surface-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
@@ -2883,9 +2885,16 @@
     [data-uifn-component="toggle"][data-uifn-part="root"],
     [data-uifn-component="badge"][data-uifn-part="root"]
   ):not([data-uifn-unstyled="true"])) {
-    inline-size: max-content;
     max-inline-size: 50vi;
     flex-shrink: 0;
+  }
+
+  :where(:is(td, th) > :is(
+    [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"],
+    [data-uifn-component="badge"][data-uifn-part="root"]
+  ):not([data-uifn-unstyled="true"])) {
+    inline-size: max-content;
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {

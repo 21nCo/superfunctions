@@ -132,6 +132,14 @@ test.describe('text', () => {
     }
   });
 
+  test('short controls still stretch across a grid track inside a table cell', async ({ page }) => {
+    const controls = boxes('Edit').join('');
+    await open(page, table(cell(`<div style="display: grid; grid-template-columns: 160px">${controls}</div>`)));
+    const widths = await page.locator('[data-box]').evaluateAll((nodes) =>
+      nodes.map((node) => node.getBoundingClientRect().width));
+    expect(widths).toEqual(Array(widths.length).fill(160));
+  });
+
   test('an icon-only button keeps its square', async ({ page }) => {
     await open(page, ['sm', 'md', 'lg'].flatMap((size) => [ICON, '×'].map((content) =>
       `<button data-box ${attributes('button', 'root', 'ghost', `icon-${size}`)}>${content}</button>`)).join(''));
@@ -279,13 +287,14 @@ test('transparent buttons and toggles keep readable hover labels on midtone surf
   }
 });
 
-test('outline, ghost and unpressed toggles show hover on both dark surfaces', async ({ page }) => {
-  const canvas = '#1f1f1f';
-  const raised = '#000';
+for (const [name, scheme, canvas, raised, ink] of [
+  ['dark', 'dark', '#1f1f1f', '#000', '#fff'],
+  ['light with gray text', 'light', '#fbfbfb', '#e9e9e9', '#656565'],
+]) test(`outline, ghost and unpressed toggles show hover on both ${name} surfaces`, async ({ page }) => {
   const controls = ['outline', 'ghost'].map((variant) =>
     `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')
     + `<button data-box aria-pressed="false" ${attributes('toggle', 'root')}>Pin</button>`;
-  await open(page, `<main style="color-scheme: dark; --uifn-color-surface-canvas: ${canvas}; --uifn-color-surface-raised: ${raised}; --uifn-color-text-primary: #fff">
+  await open(page, `<main style="color-scheme: ${scheme}; --uifn-color-surface-canvas: ${canvas}; --uifn-color-surface-raised: ${raised}; --uifn-color-text-primary: ${ink}">
     ${[canvas, raised].map((surface) => `<div style="background: ${surface}">${controls}</div>`).join('')}
   </main>`);
   await addMeter(page);
