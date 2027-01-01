@@ -256,6 +256,21 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
+  it('applies the newer plan of an older paused event although its trial could not be written', async () => {
+    const env = await setup();
+    const own = (await env.checkout('basic', env.server(false))).checkoutSession;
+    env.setVerification(async () => observation('active'));
+    expect((await env.verify(own)).ok).toBe(true);
+    const { checkoutSession } = await env.checkout('team');
+    await env.deliver({ ...observation('canceled'), raw: {} }, last);
+    failTrialOnce(env);
+    const deliver = () => env.deliver(naming(observation('paused', 'team'), checkoutSession), later);
+    await expect(deliver()).rejects.toThrow('test trial history write failure');
+    expect(await env.subscriptions()).toMatchObject([{ planKey: 'team', status: 'canceled' }]);
+    await deliver();
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-team' } }]);
+  });
+
   it('delivers an older paused event again when its trial could not be written', async () => {
     const env = await setup();
     const { checkoutSession } = await env.checkout();

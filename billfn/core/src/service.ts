@@ -329,9 +329,7 @@ type ApplyVerificationStateInput = {
   checkoutSession?: BillFnCheckoutSession;
   /** The checkout the event's own record names, for the trial history only. */
   trialCheckoutReference?: string;
-  /** The caller has already given this state to the trial history. */
-  trialHandled?: boolean;
-  /** Takes the error of a trial that could not be written while the state lands anyway. */
+  /** Takes the error of a trial that could not be written while the state, or an older event's plan and charge, lands anyway. */
   onTrialError?: (error: unknown) => void;
   subscription?: BillFnSubscription;
   provider?: BillingProviderName;
@@ -5076,7 +5074,7 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
-    if (attempt === 0 && !input.trialHandled) {
+    if (attempt === 0) {
       // Recorded whether the state is applied, skipped or superseded: the record depends on no stored row.
       await unlessStateMustLand(input, () => recordVerifiedTrial(deps, trialStorage, {
         billingAccountId: input.billingAccount.id,
@@ -5085,7 +5083,7 @@ async function applyVerificationState(
         checkoutReferenceId: input.trialCheckoutReference
       }).catch((error) => {
         input.onTrialError?.(error);
-        throw error;
+        if (order !== 'skip' || !input.onTrialError) throw error;
       }));
     }
     // The plan and the charge each have their own time: the newest message that names one decides it.
@@ -8539,13 +8537,14 @@ async function applyParsedWebhookEvent(
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
-  if (subscription && event.signatureVerified && (order === 'skip' || (retired && !accessReduced))) {
+  // Where facts are ordered separately, an older event with a price can still name a newer plan or charge.
+  const skipped = order === 'skip' && (!projection.price || !ordersFacts);
+  if (subscription && event.signatureVerified && (skipped || (retired && !accessReduced))) {
     await recordVerifiedTrial(deps, trialStorage, {
       billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
     });
   }
-  // Where facts are ordered separately, an older event with a price can still name a newer plan or charge.
-  if (subscription && order === 'skip' && (!projection.price || !ordersFacts)) {
+  if (subscription && skipped) {
     await completeTermRevocation(deps, subscription, { state, ...eventTiming, partialRevocation });
     await recordLateCheckoutPayment(deps, projection.checkoutSession, subscription, state, {
       type: event.type, occurredAt: event.occurredAt, alreadySettledOnly: true
@@ -8578,7 +8577,6 @@ async function applyParsedWebhookEvent(
     namesPlan: namesPlan && Boolean(eventPrice),
     checkoutSession: projection.checkoutSession ?? undefined,
     trialCheckoutReference: event.trialCheckoutReference,
-    trialHandled: order === 'skip' && event.signatureVerified,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
     requiredReference: subscription ? requiredReference : undefined,
