@@ -31,7 +31,11 @@ _SCAN_PAGE = 500
 
 
 class CatchFnValidationError(ValueError):
-    pass
+    """`field` names the report field at fault; it is never text from the caller."""
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
 
 
 class CatchFnConflictError(ValueError):
@@ -62,16 +66,16 @@ def _is_attachment_url(url: str) -> bool:
 def _check_report(report: BugReportEvent) -> None:
     """Rules for new reports only: rows stored before them must stay readable."""
     if not report.id.strip():
-        raise CatchFnValidationError("Invalid id")
+        raise CatchFnValidationError("Invalid id", "id")
     if report.timestamp > _MAX_SAFE_INTEGER or not report.timestamp.is_integer():
-        raise CatchFnValidationError("Invalid timestamp")
+        raise CatchFnValidationError("Invalid timestamp", "timestamp")
     for attachment in report.attachments or []:
         if attachment.url is not None and not _is_attachment_url(attachment.url):
-            raise CatchFnValidationError("Invalid attachment url")
+            raise CatchFnValidationError("Invalid attachment url", "attachments")
         if attachment.dataUrl is not None and not re.match(
             r"data:[^,]*,", attachment.dataUrl, re.IGNORECASE
         ):
-            raise CatchFnValidationError("Invalid attachment dataUrl")
+            raise CatchFnValidationError("Invalid attachment dataUrl", "attachments")
 
 
 def _tag(value: str) -> str:

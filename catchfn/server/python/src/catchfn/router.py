@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from pydantic import ValidationError
 from superfunctions.http import HttpMethod, Request, Response, Route, RouteContext
 
 from .service import CatchFnConflictError, CatchFnService, CatchFnValidationError
@@ -48,6 +49,11 @@ def _parse(body: bytes) -> BugReportEvent:
         # Python also reads NaN and Infinity, which JSON does not have.
         data = json.loads(body, parse_constant=_refuse_constant)
         return BugReportEvent.model_validate(data)
+    except ValidationError as error:
+        location = error.errors(include_input=False, include_url=False)[0]["loc"]
+        name = location[0] if location else None
+        field = str(name) if name in BugReportEvent.model_fields else None
+        raise CatchFnValidationError("Invalid bug report", field) from None
     except (ValueError, RecursionError):
         raise CatchFnValidationError("Invalid bug report") from None
 
@@ -88,8 +94,9 @@ def create_catchfn_router(
                 return await handler(req, ctx)
             except CatchFnConflictError:
                 return _response({"error": "Bug id already exists"}, 409)
-            except CatchFnValidationError:
-                return _response({"error": "Invalid request"}, 400)
+            except CatchFnValidationError as error:
+                message = f"Invalid {error.field}" if error.field else "Invalid request"
+                return _response({"error": message}, 400)
             except Exception:
                 _logger.exception("CatchFn request failed")
                 return _response({"error": "Internal Server Error"}, 500)

@@ -13,6 +13,8 @@ Server-side implementation for [CatchFn](../../typescript), enabling self-hosted
 
 ```bash
 npm install @catchfn/server @superfunctions/http @superfunctions/db
+# For the example below
+npm install express @superfunctions/http-express kysely better-sqlite3
 ```
 
 ## Usage
@@ -21,18 +23,34 @@ npm install @catchfn/server @superfunctions/http @superfunctions/db
 
 ```typescript
 import { catchfn } from '@catchfn/server';
+import { kyselyAdapter } from '@superfunctions/db/adapters'; // or another database adapter
 import { toExpress } from '@superfunctions/http-express'; // or other adapter
+import Database from 'better-sqlite3';
 import express from 'express';
+import { Kysely, SqliteDialect } from 'kysely';
 
-// 1. Initialize DB Adapter (e.g. Postgres, SQLite)
-const db = ...;
+// 1. Create the table and initialize DB Adapter (e.g. Postgres, SQLite)
+const sqlite = new Database('reports.sqlite');
+sqlite.exec(`CREATE TABLE IF NOT EXISTS bugs (
+  "id" TEXT PRIMARY KEY, "app" TEXT NOT NULL, "timestamp" BIGINT NOT NULL, "receivedAt" BIGINT NOT NULL,
+  "severity" TEXT NOT NULL, "tags" TEXT NOT NULL, "sessionId" TEXT, "replayId" TEXT, "issueId" TEXT,
+  "payload" TEXT NOT NULL
+)`);
+const db = kyselyAdapter({
+  db: new Kysely({ dialect: new SqliteDialect({ database: sqlite }) }),
+  dialect: 'sqlite',
+  schema: { bugs: 'bugs' },
+});
 
 // 2. Initialize CatchFn Server
 const catchFn = catchfn({ tableName: 'bugs' }); // defaults to catchfn_bugs
 const { router, service } = catchFn.createServer({
   database: db,
   app: 'my-app', // optional: bind this server to one application
-  http: { authorize: (request) => isSignedIn(request) }, // your own check, required
+  http: {
+    // Required: your own check, such as a signed-in user
+    authorize: (request) => request.headers.get('x-report-key') === process.env.REPORT_KEY,
+  },
 });
 
 // 3. Mount in your app, with a request size limit and before any app.use(express.json())
@@ -41,6 +59,20 @@ app.use('/api/catchfn', express.raw({ type: '*/*', limit: '256kb' }), toExpress(
 
 app.listen(3000);
 ```
+
+Save it as `server.mjs`, start it, and send a first report from a second terminal:
+
+```bash
+REPORT_KEY=example-report-key node server.mjs
+```
+
+```bash
+curl http://127.0.0.1:3000/api/catchfn/bugs \
+  -H 'x-report-key: example-report-key' -H 'content-type: application/json' \
+  -d '{"id":"bug-1","timestamp":1700000000000,"title":"Save fails","severity":"high"}'
+```
+
+In production, create the table with your migration tool before you serve requests. `catchFn.getSchema()` lists its columns and indexes.
 
 ### With File Uploads (Screenshots/Recordings)
 
@@ -62,18 +94,16 @@ const fileFn = createFileFn({
 const catchFn = createCatchFnServer({ db, http: { authorize } });
 
 app.use('/api/files', toExpress(fileFn.router));
-app.use('/api/bugs', toExpress(catchFn.router));
+app.use('/api/bugs', express.raw({ type: '*/*', limit: '256kb' }), toExpress(catchFn.router));
 ```
-
-Create the table from `getSchema()` with your migration tool before you serve requests.
 
 ## API Endpoints
 
-- `POST /bugs` - Create a new bug report (`id`, `timestamp` in whole epoch milliseconds, `title` and `severity` are required)
+- `POST /bugs` - Create a new bug report (`id`, `timestamp` in whole epoch milliseconds, `title` and `severity` (`critical`, `high`, `medium` or `low`) are required)
 - `GET /bugs` - List bugs, newest first. Accepts `limit` (1 to 200, default 50), `offset`, `app`, `severity`, `sessionId`, `replayId`, `issueId`, a repeated `tag`, and `from` and `to` in epoch milliseconds
 - `GET /bugs/:id` - Get bug details
 
-Errors carry a fixed message: 400 for an invalid request, 401, 404, 409 for an id that exists with other content, 413 for a body over the limit, and 500. Sending the same report again returns the stored one.
+Errors carry a fixed message: 400 for an invalid request, with the name of the wrong report field, 401, 404, 409 for an id that exists with other content, 413 for a body over the limit, and 500. Sending the same report again returns the stored one.
 
 ## Access control
 

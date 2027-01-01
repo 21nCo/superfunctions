@@ -5,7 +5,7 @@ Python server implementation for CatchFn bug reporting.
 ## Installation
 
 ```bash
-pip install catchfn superfunctions-fastapi
+pip install "catchfn[sqlalchemy]" superfunctions-fastapi uvicorn
 ```
 
 ## Usage
@@ -13,18 +13,28 @@ pip install catchfn superfunctions-fastapi
 ### FastAPI Example
 
 ```python
+import os
+
+from catchfn import CatchFnService, create_catchfn_router, get_sqlalchemy_table
 from fastapi import FastAPI
-from catchfn import CatchFnService, create_catchfn_router
+from sqlalchemy import MetaData, create_engine
 from superfunctions_fastapi import create_router
+from superfunctions_sqlalchemy import SQLAlchemyAdapter
+
+# Any SQLAlchemy database. In production, create the table with your migrations.
+engine = create_engine("sqlite:///reports.sqlite")
+metadata = MetaData()
+get_sqlalchemy_table(metadata)
+metadata.create_all(engine)
+db = SQLAlchemyAdapter(engine)
 
 app = FastAPI()
-db = ...  # Your superfunctions.db adapter
-
 service = CatchFnService(db, app="my-app")  # app is optional
 
 
 async def authorize(request) -> bool:
-    return await is_signed_in(request)  # Your own check
+    # Your own check, such as a signed-in user
+    return request.headers.get("x-report-key") == os.environ["REPORT_KEY"]
 
 
 routes = create_catchfn_router(service, authorize=authorize)
@@ -32,6 +42,26 @@ routes = create_catchfn_router(service, authorize=authorize)
 # Mount the routes
 app.include_router(create_router(routes, prefix="/api/catchfn"))
 ```
+
+Save it as `main.py`, start it, and send a first report from a second terminal:
+
+```bash
+REPORT_KEY=example-report-key uvicorn main:app
+```
+
+```bash
+curl http://127.0.0.1:8000/api/catchfn/bugs \
+  -H 'x-report-key: example-report-key' -H 'content-type: application/json' \
+  -d '{"id":"bug-1","timestamp":1700000000000,"title":"Save fails","severity":"high"}'
+```
+
+## Routes
+
+- `POST /bugs` creates a report. `id`, `timestamp` (whole epoch milliseconds), `title` and `severity` (`critical`, `high`, `medium` or `low`) are required. `BugReportEvent` lists the optional fields.
+- `GET /bugs` lists reports, newest first. It accepts `limit` (1 to 200, default 50), `offset`, `app`, `severity`, `sessionId`, `replayId`, `issueId`, a repeated `tag`, and `from` and `to` in epoch milliseconds.
+- `GET /bugs/:id` returns one report.
+
+Errors carry a fixed message: 400 for an invalid request, with the name of the wrong report field, 401, 404, 409 for an id that exists with other content, 413 for a body over the limit, and 500. Sending the same report again returns the stored one.
 
 ## Features
 
@@ -41,7 +71,7 @@ app.include_router(create_router(routes, prefix="/api/catchfn"))
 
 ## Table
 
-`get_sqlalchemy_table(metadata)` adds the table and its indexes to your own SQLAlchemy metadata and migrations. Install `catchfn[sqlalchemy]` for it. The TypeScript package `@catchfn/server` serves the same routes from the same table.
+`get_sqlalchemy_table(metadata)` adds the table and its indexes to your own SQLAlchemy metadata and migrations. The TypeScript package `@catchfn/server` serves the same routes from the same table.
 
 ## Access control
 

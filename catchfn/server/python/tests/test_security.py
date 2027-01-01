@@ -124,11 +124,29 @@ async def test_a_refused_caller_gets_401(adapter, engine, authorize, method, pat
 )
 async def test_invalid_fields_store_nothing(adapter, engine, change):
     call = caller(CatchFnService(adapter))
+    (field,) = change
+    # NaN and lone surrogates fail as text, before or after the fields are checked.
+    message = "Invalid request" if field == "metadata" else f"Invalid {field}"
     assert await call("POST", "/bugs", {**REPORT, **change}) == (
         400,
-        {"error": "Invalid request"},
+        {"error": message},
     )
     assert rows(engine) == []
+
+
+async def test_a_missing_field_is_named_and_callers_text_is_not(adapter):
+    call = caller(CatchFnService(adapter))
+    assert await call("POST", "/bugs", {}) == (400, {"error": "Invalid id"})
+    url = {"id": "a", "name": "a", "type": "a", "size": 1, "url": f"{HIDDEN}:x"}
+    assert await call("POST", "/bugs", {**REPORT, "attachments": [url]}) == (
+        400,
+        {"error": "Invalid attachments"},
+    )
+    nested = {**REPORT, "integration": {HIDDEN: 1}}
+    assert await call("POST", "/bugs", nested) == (
+        400,
+        {"error": "Invalid integration"},
+    )
 
 
 @pytest.mark.parametrize(
