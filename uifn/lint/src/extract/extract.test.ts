@@ -232,7 +232,7 @@ export const page = <main title="cn('hidden')">
   it.each(['js', 'cjs', 'mjs'])('reads JSX class and style attributes in .%s', extension => {
     const source = `const smaller = x < y; const prose = "<p class='ignore' />";
       export const Button = () => <button className="p-2" style={{ color: 'red' }}>
-        <span className={'p-3'} style="width: 4px" /><span className={\`p-4 gap-\${size}\`} />
+        <span className={'p-3'} style="width: 4px" /><span className={\`p-4 gap-${'${size}'}\`} />
       </button>;`;
     const found = values(`fixture.${extension}`, source);
     expect(found.classes).toEqual(['p-2', 'p-3', 'p-4 gap-${}']);
