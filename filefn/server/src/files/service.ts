@@ -1091,10 +1091,11 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
    * throws: the file is already gone, so a retried call would not find it.
    */
   async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
+    const object = parseStorageRef(ref);
     try {
-      await storage.deleteObject(parseStorageRef(ref));
+      await storage.deleteObject(object);
     } catch (error) {
-      if (!isObjectAlreadyDeleted(error)) {
+      if (!isObjectAlreadyDeleted(error, object.key)) {
         // A failing logger must not fail the deletion: its rows are already gone.
         try {
           const sent: unknown = logger?.warn('deleted file object not deleted; it stays recorded', {

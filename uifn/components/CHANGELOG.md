@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.35
+
+- Long text in a button, toggle or badge outside a table cell wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. Labels in table cells keep their single-line layout.
+- A button, toggle or badge that holds only text is laid out as an inline block. To align the text of a wide one, set `text-align`; `justify-content` still applies as soon as it has an icon or a label part.
+- Corners of a button stop at three quarters of its control height and those of a badge at `--uifn-space-6`, so the text of a wrapped pill stays inside. Single-line pills look the same.
+- Buttons and toggles change fill when hovered, active, or expanded. The label keeps its resting colour. Link buttons use a stronger underline for their default feedback.
+
 ## 0.0.34
 
 - The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.
