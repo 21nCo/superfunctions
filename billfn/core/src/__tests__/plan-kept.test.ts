@@ -449,6 +449,45 @@ describe('a refund or dispute that carries the product of the payment it takes b
     expect(await env.customer()).toMatchObject({ priceId: 'price_plus', status: message[2], access });
   });
 
+  it.each([
+    ['REFUND_DECLINED', 'active'], ['REFUND_REVERSED', 'active'], ['CONSUMPTION_REQUEST', 'active'], ['REFUND', 'canceled']
+  ] as const)('keeps the newer charge and its paid price after an in-order Apple %s', async (type, status) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    env.now = at('03.200');
+    await env.deliver({ ...state('plus'), providerChargeId: 'pay_renewal' }, at('03'), 'DID_RENEW');
+    env.now = at('05.000');
+    env.live = { ...state('max'), providerChargeId: 'pay_renewal' };
+    env.change = async () => ({ operationStatus: 'applied', billingState: { ...state('max'), providerChargeId: 'pay_renewal' } });
+    expect((await env.ask('max')).ok).toBe(true);
+    const before = await env.stored();
+    expect(before).toMatchObject({
+      priceId: 'price_max', providerChargeId: 'pay_renewal',
+      metadata: { billfnChargePrice: { providerChargeId: 'pay_renewal', planKey: 'plus', priceId: 'price_plus' } }
+    });
+
+    env.now = at('08.200');
+    await env.deliver({ ...state('basic', status), providerChargeId: 'pay_first' }, at('08'), type);
+
+    const after = await env.stored();
+    expect.soft(after).toMatchObject({ planKey: 'max', priceId: 'price_max', status: 'active', providerChargeId: 'pay_renewal' });
+    expect.soft(after.metadata?.billfnChargePrice).toEqual(before.metadata?.billfnChargePrice);
+    expect.soft(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_renewal', planKey: 'plus', priceId: 'price_plus' });
+  });
+
+  it('links a missing charge from an in-order Apple refund notice', async () => {
+    const env = await subscriber(false, false, undefined, undefined, 'apple');
+    env.verify = async () => state('basic');
+    expect((await env.verifyCheckout()).ok).toBe(true);
+    await plan(env, 'max', '03');
+    expect((await env.stored()).providerChargeId).toBeUndefined();
+
+    env.now = at('05.200');
+    await env.deliver({ ...state('basic'), providerChargeId: 'pay_first' }, at('05'), 'CONSUMPTION_REQUEST');
+
+    expect(await env.customer()).toMatchObject({ plan: 'max', priceId: 'price_max', providerChargeId: 'pay_first' });
+  });
+
   it('still settles the refund and links a missing charge when it is late', async () => {
     const env = await subscriber(false, false, undefined, undefined, 'apple');
     env.verify = async () => state('basic');

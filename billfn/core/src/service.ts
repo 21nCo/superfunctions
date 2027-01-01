@@ -357,6 +357,7 @@ type ApplyVerificationStateInput = {
   providerEventId?: string;
   /** The type of the applied provider event, unset for a live read. */
   providerEventType?: string;
+  refundOrDispute?: boolean;
   /** Keeps an open mutation window; the caller closes it once this write's effects are recorded. */
   keepMutationWindow?: boolean;
   /**
@@ -5403,7 +5404,7 @@ async function applyVerificationState(
 
 /** The plan and the payment a message names, each unless a newer message named it. A read also loses a tie against a message. */
 async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
-  const { state, price, checkoutSession, providerEventType = '' } = input;
+  const { state, price, checkoutSession, providerEventType, refundOrDispute } = input;
   const at = input.occurredAt ?? input.committedAt ?? input.liveStateObservedAt;
   const order = (key: string) => compareFactTime(subscription, key, at);
   const tied = (key: string) => Boolean(subscription.metadata?.[key]) && order(key) === 0;
@@ -5413,7 +5414,7 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
     : await resolveNamedPlan(deps, price.provider, { type: 'subscription.read', billingState: state }, subscription, checkoutSession);
   const stored = subscription.providerChargeId;
   const charge = state.providerChargeId;
-  const pays = price && providerEventType === 'payment.succeeded' && state.providerSubscriptionId ? charge : undefined;
+  const pays = !refundOrDispute && price && providerEventType === 'payment.succeeded' && state.providerSubscriptionId ? charge : undefined;
   // Of two payments of one time the greater id wins, whichever arrives last.
   const older = order(CHARGE_OCCURRED_AT_METADATA_KEY) < 0 ||
     (tied(CHARGE_OCCURRED_AT_METADATA_KEY) && compareCodeUnits(charge ?? '', stored ?? '') < 0);
@@ -5423,7 +5424,7 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
   const repeats = input.liveStateObservedAt && (charge === input.subscription?.providerChargeId || (checkoutSession &&
     subscription.provider !== 'apple' && !awaitsPayment(subscription.status) && knownPriceKind(deps, subscription) === 'subscription'));
   // A refund or dispute names a charge without replacing the current one.
-  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || /^(refund|dispute)\./.test(providerEventType));
+  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || refundOrDispute);
   return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost };
 }
 
@@ -8442,6 +8443,13 @@ async function applyEventToLinkedSubscription(
   return applied;
 }
 
+function classifyRefundOrDispute(providerName: BillingProviderName, event: ParsedProviderEvent, state: VerifiedBillingState) {
+  const reversal = event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
+    /^(refund|dispute)\./.test(event.type);
+  const refundOrDispute = reversal || (providerName === 'apple' && /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/.test(event.type));
+  return { reversal, refundOrDispute };
+}
+
 async function applyParsedWebhookEvent(
   deps: ServiceDeps,
   providerName: BillingProviderName,
@@ -8461,13 +8469,12 @@ async function applyParsedWebhookEvent(
     untimed: event.untimed,
     accessRevokedAt: signedWebhookRevocationTime(providerName, event)
   };
-  const reversal = event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
-    event.type.startsWith('refund.') || event.type.startsWith('dispute.');
+  const { reversal, refundOrDispute } = classifyRefundOrDispute(providerName, event, state);
   const transactionScoped = accessReduced && reversal;
   const retired = subscription && !projection.price && event.signatureVerified;
   const partialRevocation = providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction';
   // A partial refund never revokes, but one inside a committed mutation window may hide a full revocation the read shows.
-  if (retired && order !== 'reconcile' && providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction') {
+  if (retired && order !== 'reconcile' && partialRevocation) {
     return null;
   }
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
@@ -8514,7 +8521,6 @@ async function applyParsedWebhookEvent(
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
   // The product of a refund or dispute is that of the payment it takes back, not the plan the subscription has.
-  const refundOrDispute = reversal || (providerName === 'apple' && /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/.test(event.type));
   const eventPrice = refundOrDispute ? null
     : await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession);
   // Inside a mutation window the refund's product can locate the live record.
@@ -8532,6 +8538,7 @@ async function applyParsedWebhookEvent(
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId,
     providerEventType: event.type,
+    refundOrDispute,
     partialRevocation
   });
   if (!applied) {
@@ -8710,12 +8717,14 @@ async function bootstrapSubscriptionFromWebhookEvent(
   }
 ) {
   // A concurrent delivery that creates the same reference first makes this an ordered update.
+  const { refundOrDispute } = classifyRefundOrDispute(providerName, event, input.state);
   const applied = await applyVerificationState(deps, {
     billingAccount: input.billingAccount,
     plan: input.plan,
     price: input.price,
     state: input.state,
-    namesPlan: true,
+    namesPlan: !refundOrDispute,
+    refundOrDispute,
     occurredAt: event.occurredAt,
     receivedAt: event.receivedAt,
     providerEventId: event.providerEventId,
