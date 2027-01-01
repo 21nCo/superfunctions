@@ -55,8 +55,8 @@
 
   /*
    * Colours for a control someone points at, worked out from the theme's own. A solid fill moves away from its label,
-   * and a very dark or very light one, which has no room left, moves the other way. The ink is black or white,
-   * whichever reads on the surface. Both keep the label at 4.5:1 when the theme's pair has it at rest.
+   * and a very dark or very light one, which has no room left, moves the other way. For opaque fills,
+   * switching to black or white at relative luminance .179 keeps at least 4.5:1 on either side.
    */
   @supports (fill: oklch(from red calc(l + .1) c h)) {
     :where([data-uifn-component]) {
@@ -66,6 +66,34 @@
         oklch(from var(--uifn-action-fg, var(--uifn-component-accent-contrast)) clamp(0, (.5 - l) * 1000, 1) 0 0)
       );
       --uifn-component-ink: oklch(from var(--uifn-component-ink-surface, var(--uifn-component-bg)) clamp(0, (.57 - l) * 1000, 1) 0 0);
+      --uifn-component-solid-hover-ink: oklch(from color(from var(--uifn-component-solid-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
+      --uifn-component-tint-hover-ink: oklch(from color(from var(--uifn-action-tint-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
+    }
+  }
+
+  @supports (fill: oklab(from red l a b / sign(hypot(a, b)))) {
+    :where([data-uifn-component]) {
+      --uifn-component-theme-accent: var(--uifn-color-accent-solid, #1d4ed8);
+      --uifn-component-theme-hover: var(--uifn-color-accent-hover, var(--uifn-component-theme-accent));
+      --uifn-component-theme-hover-ink: var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg));
+      /* Subtract in Oklab by mixing with the reflected colour. The distance from (.5, 0, 0) is half the colour difference. */
+      --uifn-component-hover-delta: color-mix(in oklab, var(--uifn-component-theme-hover), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
+      --uifn-component-accent-delta: color-mix(in oklab, var(--uifn-component-accent), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
+      /* An alpha of 1 picks the derived pair if the hover colour is too close or the component's accent is overridden. */
+      --uifn-component-use-derived-hover: color-mix(in oklab,
+        oklab(from var(--uifn-component-hover-delta) 0 0 0 / max(0, sign(.02 - hypot(l - .5, a, b)))),
+        oklab(from var(--uifn-component-accent-delta) 0 0 0 / max(0, sign(hypot(l - .5, a, b) - .001)))
+      );
+      --uifn-component-hover-mask: oklab(from var(--uifn-component-use-derived-hover) 0 0 0 / sign(alpha));
+      /* Mixing with the black mask encodes the choice in alpha. Restore the colour channels, then zero the alpha of the unused colour. */
+      --uifn-component-primary-hover: oklab(from color-mix(in oklab,
+        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
+        oklab(from color-mix(in oklab, var(--uifn-action-solid-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
+      ) l a b / 1);
+      --uifn-component-primary-hover-ink: oklab(from color-mix(in oklab,
+        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
+        oklab(from color-mix(in oklab, var(--uifn-component-solid-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
+      ) l a b / 1);
     }
   }
 
@@ -1096,8 +1124,8 @@
     --uifn-action-solid-hover: var(--uifn-component-solid-hover, color-mix(in srgb, var(--uifn-action-bg) 84%, var(--uifn-component-fg)));
     --uifn-action-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-action-bg));
     --uifn-action-tint-hover-fg: color-mix(in srgb, var(--uifn-action-fg) 65%, var(--uifn-component-ink, var(--uifn-component-fg)));
-    --uifn-action-hover-bg: var(--uifn-color-accent-hover, var(--uifn-action-solid-hover));
-    --uifn-action-hover-fg: var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg));
+    --uifn-action-hover-bg: var(--uifn-component-primary-hover, var(--uifn-color-accent-hover, var(--uifn-action-solid-hover)));
+    --uifn-action-hover-fg: var(--uifn-component-primary-hover-ink, var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg)));
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1112,9 +1140,10 @@
     padding: var(--uifn-control-padding-block) var(--uifn-control-padding-inline);
     font-weight: var(--uifn-typography-weight-semibold, 650);
     overflow-wrap: anywhere;
+    white-space: normal;
     text-align: center;
+    /* Change the fill and label together, including themes whose two label colours differ. */
     transition:
-      background var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       border-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
@@ -1169,7 +1198,7 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger"]) {
     --uifn-action-hover-bg: var(--uifn-action-solid-hover);
-    --uifn-action-hover-fg: var(--uifn-action-fg);
+    --uifn-action-hover-fg: var(--uifn-component-solid-hover-ink, var(--uifn-action-fg));
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
@@ -1189,7 +1218,7 @@
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
     --uifn-action-hover-bg: var(--uifn-action-tint-hover);
     --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
-    --uifn-component-ink-surface: var(--uifn-action-bg);
+    --uifn-action-tint-hover-fg: var(--uifn-component-tint-hover-ink, var(--uifn-component-fg));
   }
 
   :where(
@@ -2825,6 +2854,7 @@
     line-height: 1.2;
     padding: var(--uifn-space-1, .25rem) var(--uifn-control-padding-inline);
     overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*))) {

@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@mdfn/components": "0.1.3",
-    "@mdfn/components-react": "0.1.7",
+    "@mdfn/components-react": "0.1.8",
     "@uifn/components": "0.0.35",
     "@mdfn/facade": "0.1.3",
     "react": "18.3.1",

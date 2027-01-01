@@ -5526,7 +5526,7 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-react':
-        specifier: 0.1.7
+        specifier: 0.1.8
         version: link:../../components-react
       '@mdfn/facade':
         specifier: 0.1.3
@@ -5563,7 +5563,7 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-solid':
-        specifier: 0.1.7
+        specifier: 0.1.8
         version: link:../../components-solid
       '@mdfn/facade':
         specifier: 0.1.3
@@ -5591,7 +5591,7 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-svelte':
-        specifier: 0.1.8
+        specifier: 0.1.9
         version: link:../../components-svelte
       '@mdfn/facade':
         specifier: 0.1.3

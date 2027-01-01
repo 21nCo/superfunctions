@@ -60,9 +60,12 @@ test.describe('text', () => {
     'one long word': 'Donaudampfschifffahrtsgesellschaftskapitaensmuetzenabzeichenverordnung',
   };
   for (const [name, text] of Object.entries(LONG)) {
-    for (const container of ['block', 'flex', 'grid']) {
+    for (const container of ['block', 'flex', 'grid', 'styled table']) {
       test(`${name} stays inside every button and badge in a ${container} container`, async ({ page }) => {
-        await open(page, boxes(text).map((box) => `<div style="display: ${container}">${box}</div>`).join(''));
+        const body = boxes(text).map((box) => container === 'styled table'
+          ? `<table style="table-layout: fixed; width: 100%"><tr><td ${attributes('table', 'cell')}>${box}</td></tr></table>`
+          : `<div style="display: ${container}">${box}</div>`).join('');
+        await open(page, body);
         const outside = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
           const range = document.createRange();
           range.selectNodeContents(node);
@@ -147,12 +150,13 @@ async function addMeter(page: Page) {
         const behind = getComputedStyle(node.parentElement!).backgroundColor;
         const { backgroundColor, color } = getComputedStyle(node);
         const fill = paint(behind, backgroundColor);
-        return { behind: paint(behind), fill, contrast: contrast(paint(behind, backgroundColor, color), fill) };
+        const text = paint(behind, backgroundColor, color);
+        return { behind: paint(behind), fill, text, contrast: contrast(text, fill) };
       },
     } });
   });
 }
-type Reading = { behind: number[]; fill: number[]; contrast: number };
+type Reading = { behind: number[]; fill: number[]; text: number[]; contrast: number };
 type Meter = { read(node: Element): Reading; distance(a: number[], b: number[]): number };
 
 // Twice the smallest visible step, so that the change is clear.
@@ -206,8 +210,10 @@ test('solid and tinted buttons keep a visible change and readable text for any p
   };
   const steps = [0, 51, 102, 153, 204, 255];
   const fills = steps.flatMap((r) => steps.flatMap((g) => steps.map((b) => `rgb(${r} ${g} ${b})`)));
-  const TINTS = [['#ece4f1', '#7a4f93'], ['#fff', '#767676'], ['#000', '#757575'], ['#1b1029', '#9a6fd0'], ['#33203f', '#fff'], ['#fff', '#000']] as const;
+  const TINTS = [['#ece4f1', '#7a4f93'], ['#fff', '#767676'], ['#000', '#757575'], ['#1b1029', '#9a6fd0'], ['#33203f', '#fff'], ['#fff', '#000'], ['#808080', '#000']] as const;
+  const solids = [['#fff', '#2563eb'], ['#172554', '#93c5fd']] as const;
   await open(page, [...fills.flatMap((fill) => ['#fff', '#000'].map((text) => pair(fill, text, 'primary'))),
+    ...solids.map(([fill, text]) => pair(fill, text, 'primary')),
     ...TINTS.map(([fill, text]) => pair(fill, text, 'secondary'))].join(''));
   await addMeter(page);
   const { checked, failures } = await page.evaluate((clear) => {
@@ -224,9 +230,33 @@ test('solid and tinted buttons keep a visible change and readable text for any p
 });
 
 test('a theme with its own hover colour uses it on the primary button and not on danger', async ({ page }) => {
-  await open(page, `<div style="--uifn-color-accent-hover: rgb(1, 2, 3); --uifn-color-accent-hover-contrast: rgb(250, 251, 252)">${['primary', 'danger']
+  await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">${['primary', 'danger']
     .map((variant) => `<button data-box aria-expanded="true" ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`);
-  await expect(page.locator('[data-box]').first()).toHaveCSS('background-color', 'rgb(1, 2, 3)');
-  await expect(page.locator('[data-box]').first()).toHaveCSS('color', 'rgb(250, 251, 252)');
-  await expect(page.locator('[data-box]').last()).not.toHaveCSS('background-color', 'rgb(1, 2, 3)');
+  await addMeter(page);
+  const [primary, danger] = await page.locator('[data-box]').evaluateAll((nodes) =>
+    nodes.map((node) => (window as unknown as { meter: Meter }).meter.read(node)));
+  expect(primary!.fill).toEqual([236, 228, 241]);
+  expect(primary!.text).toEqual([20, 20, 22]);
+  expect(danger!.fill).not.toEqual(primary!.fill);
 });
+
+for (const [name, hover, override] of [
+  ['identical hover colour', '#252080', ''],
+  ['indistinguishable hover colour', '#262182', ''],
+  ['component accent override', '#202522', '--uifn-component-accent: #3a1b05'],
+] as const) {
+  test(`the primary button derives feedback for an ${name}`, async ({ page }) => {
+    await open(page, `<div style="background: white; --uifn-color-accent-solid: #252080; --uifn-color-accent-hover: ${hover}; --uifn-color-accent-hover-contrast: white">
+      <button data-box ${attributes('button', 'root', 'primary')} style="${override}">Save</button></div>`);
+    await addMeter(page);
+    const button = page.locator('[data-box]');
+    const measure = () => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+    const rest = await measure();
+    await button.hover();
+    const pointedAt = await measure();
+    const change = await page.evaluate(([a, b]) => (window as unknown as { meter: Meter }).meter.distance(a!, b!), [rest.fill, pointedAt.fill]);
+    expect(change).toBeGreaterThan(CLEAR);
+    expect(pointedAt.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(pointedAt.fill).not.toEqual(hover.match(/\w\w/g)!.map((channel) => parseInt(channel, 16)));
+  });
+}

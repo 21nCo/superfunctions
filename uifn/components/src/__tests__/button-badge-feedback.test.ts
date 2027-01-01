@@ -24,6 +24,7 @@ describe('button and badge text', () => {
     }
     const root = declared(part(component));
     expect(root['overflow-wrap']).toBeDefined();
+    expect(root['white-space']).toBe('normal');
     expect(root['max-inline-size']).toBe('100%');
     expect(declared(part(component), ':not(:has(*))')).toMatchObject({ display: 'inline-block', 'overflow-wrap': 'break-word' });
   });
@@ -43,11 +44,11 @@ describe('button hover feedback', () => {
 
   it('uses the hover colour of a theme for the primary button only', () => {
     const primary = declared(`:where(${part('button')}, ${part('toggle')})`);
-    expect(primary['--uifn-action-hover-bg']).toBe('var(--uifn-color-accent-hover, var(--uifn-action-solid-hover))');
-    expect(primary['--uifn-action-hover-fg']).toBe('var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg))');
+    expect(primary['--uifn-action-hover-bg']).toContain('var(--uifn-component-primary-hover,');
+    expect(primary['--uifn-action-hover-fg']).toContain('var(--uifn-component-primary-hover-ink,');
     const danger = declared(`:where(${part('button')}[data-uifn-variant="danger"])`);
     expect(danger['--uifn-action-hover-bg']).toBe('var(--uifn-action-solid-hover)');
-    expect(danger['--uifn-action-hover-fg']).toBe('var(--uifn-action-fg)');
+    expect(danger['--uifn-action-hover-fg']).toBe('var(--uifn-component-solid-hover-ink, var(--uifn-action-fg))');
   });
 
   it('keeps a hover colour in browsers without relative colours', () => {
