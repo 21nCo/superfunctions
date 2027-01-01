@@ -294,11 +294,16 @@ describe('resource list addresses', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it.each(['status_v1:latest', 'status_v1{latest}'])('keeps a literal segment (%s)', async (segment) => {
+  it.each([
+    ['status_v1:latest', 'status_v1:latest'],
+    ['status_v1{latest}', 'status_v1%7Blatest%7D'],
+  ])('keeps a literal segment (%s)', async (segment, expectedSegment) => {
     const href = `/api/admin/v1/modules/examplefn/resources/${segment}`;
     const { fetcher, result } = loadList('parentId=', href, 'integer');
     expect((await result).loadError).toBeUndefined();
-    expect(fetcher.mock.calls.map(([requested]) => requested)).toEqual([`${href}?parentId=0`]);
+    expect(fetcher.mock.calls.map(([requested]) => requested)).toEqual([
+      `/api/admin/v1/modules/examplefn/resources/${expectedSegment}?parentId=0`,
+    ]);
   });
 
   it('keeps the exact query for a list without path parameters', async () => {
