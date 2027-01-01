@@ -5472,9 +5472,14 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
   const older = order(CHARGE_OCCURRED_AT_METADATA_KEY) < 0 ||
     (tied(CHARGE_OCCURRED_AT_METADATA_KEY) && compareCodeUnits(charge ?? '', stored ?? '') < 0);
   const takesCharge = pays && !older && state.providerSubscriptionId === subscription.providerSubscriptionId &&
+    paymentAccountMatches(subscription.billingAccountId, state) &&
     !(await isProviderReferenceHeldElsewhere(deps, subscription, 'providerChargeId', pays));
   // A read or mutation repeats the charge it was asked with, and a checkout's read its first charge.
-  const repeats = input.liveStateObservedAt && (charge === input.subscription?.providerChargeId || (checkoutSession &&
+  const checkoutId = checkoutSession?.providerCheckoutId;
+  const replacesUnpaid = checkoutId && checkoutId === subscription.providerCheckoutId &&
+    (state.paymentProviderCheckoutId ?? checkoutId) === checkoutId &&
+    stored && state.replacedUnpaidChargeId === stored && paymentAccountMatches(subscription.billingAccountId, state);
+  const repeats = input.liveStateObservedAt && !replacesUnpaid && (charge === input.subscription?.providerChargeId || (checkoutSession &&
     !awaitsPayment(subscription.status) && knownPriceKind(deps, subscription) === 'subscription'));
   const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || refundOrDispute);
   return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost };
@@ -5501,8 +5506,15 @@ async function writeLateFacts(
     ...factTimes(current, at, null, { plan: Boolean(plan), charge: Boolean(charge) })
   };
   if (moved || providerChargeId !== current.providerChargeId || Object.entries(facts).some(([key, fact]) => fact !== current.metadata?.[key])) {
-    const updatedAt = nextSubscriptionUpdatedAt(deps.now(), current.updatedAt);
-    const next = { ...current, planKey, priceId, providerChargeId, updatedAt, metadata: { ...current.metadata, ...facts } };
+    const now = deps.now();
+    const linked = { ...current, planKey, priceId, providerChargeId };
+    const markedMetadata = providerChargeId !== current.providerChargeId
+      ? await unlessStateMustLand(input, () => metadataWithLatePurchaseMark(deps, current, linked, input.state, now))
+      : undefined;
+    const updatedAt = markedMetadata && !moved && asRecord(markedMetadata[PURCHASED_AT_METADATA_KEY])?.purchasedAt
+      ? nextSubscriptionVersion(current)
+      : nextSubscriptionUpdatedAt(now, current.updatedAt);
+    const next = { ...linked, updatedAt, metadata: { ...(markedMetadata ?? current.metadata), ...facts } };
     Object.assign(next, withPendingReplacements(next.metadata, await recordDroppedReferences(deps, current, next, Boolean(input.committedAt))));
     // An import records its operator before the row shows its plan.
     const wrote = await (input.importAudit ? updateSubscriptionAfterImportAudit(deps, current, next, input.importAudit) : writeOrderedSubscription(deps, current, next));
