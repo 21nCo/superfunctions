@@ -156,7 +156,6 @@ const CHARGE_OCCURRED_AT_METADATA_KEY = 'billfnChargeOccurredAt';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 const REFUND_TARGET_PRICE_METADATA_KEY = 'billfnRefundTargetPrice';
-const APPLE_REFUND_NOTICE = /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/;
 const PURCHASE_TIME_ATTESTATION = 'billfn.purchase_time.attested';
 const ACCESS_TERM_METADATA_KEY = 'billfnAccessTerm';
 const ACCESS_TERM_ATTESTATION = 'billfn.access_term.attested';
@@ -358,7 +357,6 @@ type ApplyVerificationStateInput = {
   providerEventId?: string;
   /** The type of the applied provider event, unset for a live read. */
   providerEventType?: string;
-  providerEventPriceId?: string;
   refundOrDispute?: boolean;
   /** Keeps an open mutation window; the caller closes it once this write's effects are recorded. */
   keepMutationWindow?: boolean;
@@ -3304,8 +3302,9 @@ async function fetchLiveSubscription(
       const state = await provider.fetchSubscription({
         subscription, plan: selection.plan, price: selection.price, ...(revocationNotice ? { revocationNotice } : {})
       });
+      const resolvePlanReference = ordersSubscriptionFacts(subscription.provider) ? resolveNamedPlan : resolveProviderEventPriceReference;
       const live = state
-        ? await resolveNamedPlan(deps, subscription.provider, { type: 'subscription.read', billingState: state }, subscription)
+        ? await resolvePlanReference(deps, subscription.provider, { type: 'subscription.read', billingState: state }, subscription)
         : null;
       // A read for another price counts only when the provider confirms that price.
       if (state && (live || selection === stored)) {
@@ -5014,6 +5013,7 @@ async function applyVerificationState(
 ): Promise<ProjectionResult | null> {
   if (!input.price && input.chargeUnconfirmed) return null;
   const observing = !input.price && !reducesAccess(input.state);
+  const ordersFacts = ordersSubscriptionFacts(input.price ? input.price.provider : input.subscription.provider);
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -5083,7 +5083,7 @@ async function applyVerificationState(
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
     // The plan and the charge each have their own time: the newest message that names one decides it.
-    const named = baseSubscription && await namedFacts(deps, input, baseSubscription);
+    const named = ordersFacts && baseSubscription ? await namedFacts(deps, input, baseSubscription) : null;
     // An event applied after a live read started, or at that moment, is newer than what the read returned:
     // the read only links its references and the subscription keeps the event's state.
     liveStateSuperseded = Boolean(baseSubscription && !input.occurredAt && supersededBefore &&
@@ -5162,7 +5162,7 @@ async function applyVerificationState(
     const mergedMetadata = input.keepMutationWindow ? merged : withoutMutationWindow(merged);
     const providerStateAt = providerStateTimeFor(input.occurredAt, supersededBefore, baseSubscription);
     // Catalog-free revocation keeps the current row's selection, including after a lost write.
-    const selected = baseSubscription ? named?.plan : input.price && { plan: input.plan, price: input.price };
+    const selected = ordersFacts && baseSubscription ? named?.plan : input.price && { plan: input.plan, price: input.price };
     const { planKey, priceId, provider } = selected
       ? { planKey: selected.plan.planKey, priceId: selected.price.priceId, provider: selected.price.provider }
       : (baseSubscription ?? input.subscription)!;
@@ -5174,7 +5174,8 @@ async function applyVerificationState(
       : undefined;
     const subscriptionId = baseSubscription?.id ?? deps.generateId('sub');
     const providerChargeId = (input.price && !named?.keepsCharge ? input.state.providerChargeId : undefined) ?? baseSubscription?.providerChargeId;
-    const priceKind = previousKind ?? selected?.price.kind ?? (baseSubscription && knownPriceKind(deps, baseSubscription)) ?? input.price?.kind;
+    const priceKind = previousKind ?? selected?.price.kind ??
+      (ordersFacts && baseSubscription ? knownPriceKind(deps, baseSubscription) : undefined) ?? input.price?.kind;
     const keepsRenewal = priceKind === 'subscription' && baseSubscription?.provider === 'dodo' &&
       knownPriceKind(deps, baseSubscription) === 'subscription' && isUnnamedPayment(input.providerEventType, input.state);
     const status = observing && baseSubscription ? baseSubscription.status : input.state.subscriptionStatus;
@@ -5187,11 +5188,10 @@ async function applyVerificationState(
       settlement = await checkoutSettlement(deps, checkout, baseSubscription);
     }
     const storedChargePrice = baseSubscription?.metadata?.[CHARGE_PRICE_METADATA_KEY];
-    const linksAppleCharge = named?.appleRefundNotice && providerChargeId !== baseSubscription?.providerChargeId;
-    // If the facts cannot be recorded, leave the price unknown whenever the stored price no longer identifies the charge.
-    const losesChargePrice = linksAppleCharge || (providerChargeId && baseSubscription?.providerChargeId === providerChargeId &&
+    // A charge kept through a price change that cannot be recorded has no known price, unless one is stored for it.
+    const losesChargePrice = providerChargeId && baseSubscription?.providerChargeId === providerChargeId &&
       (baseSubscription.planKey !== planKey || baseSubscription.priceId !== priceId) &&
-      asRecord(storedChargePrice)?.providerChargeId !== providerChargeId);
+      asRecord(storedChargePrice)?.providerChargeId !== providerChargeId;
     const keptFacts = {
       [PURCHASED_AT_METADATA_KEY]: baseSubscription?.metadata?.[PURCHASED_AT_METADATA_KEY],
       [CHARGE_PRICE_METADATA_KEY]: losesChargePrice ? { providerChargeId } : storedChargePrice
@@ -5200,11 +5200,7 @@ async function applyVerificationState(
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
       const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
       const purchasedAt = purchaseTimeForWrite(deps, input, priceKind, status, baseSubscription, previousPurchaseTime, writeTime);
-      const paid = linksAppleCharge && input.providerEventType ? await resolveProviderEventPriceReference(deps, provider,
-        { type: input.providerEventType, priceId: input.providerEventPriceId, billingState: input.state }, baseSubscription) : null;
-      const chargePrice = linksAppleCharge && providerChargeId ? {
-        providerChargeId, planKey: paid?.plan.planKey, priceId: paid?.price.priceId, priceKind: paid?.price.kind
-      } : await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
+      const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
       if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
         await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
       }
@@ -5244,10 +5240,10 @@ async function applyVerificationState(
             ...(input.committedAt ? { [PROVIDER_MUTATION_STARTED_AT_METADATA_KEY]: input.liveStateObservedAt } : {})
           }
         : {}),
-      ...factTimes(baseSubscription, input.occurredAt, providerStateAt, {
+      ...(ordersFacts && factTimes(baseSubscription, input.occurredAt, providerStateAt, {
         plan: Boolean(baseSubscription ? named?.plan : input.namesPlan),
         charge: providerChargeId !== baseSubscription?.providerChargeId || Boolean(named?.charge)
-      }),
+      })),
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
     };
@@ -5354,13 +5350,13 @@ async function applyVerificationState(
   }
 
   let checkoutSession = input.checkoutSession;
-  if (input.checkoutSession && liveStateSuperseded && input.state.checkoutStatus !== 'succeeded' && !awaitsPayment(subscription.status)) {
+  if (ordersFacts && input.checkoutSession && liveStateSuperseded && input.state.checkoutStatus !== 'succeeded' && !awaitsPayment(subscription.status)) {
     // The read lost to a newer state that shows the purchase, so its older answer does not reopen the checkout.
     const { providerSubscriptionId = input.checkoutSession.providerSubscriptionId } = subscription;
     checkoutSession = await updateCheckoutSession(deps, input.checkoutSession.checkoutSessionId, { providerSubscriptionId, updatedAt: timestamp });
   } else if (input.checkoutSession) {
     // A recurring purchase's checkout follows the subscription's charge; a reserved one keeps the charge that paid it.
-    const state = input.price?.kind === 'subscription' && !input.checkoutSession.expiresAt
+    const state = ordersFacts && input.price?.kind === 'subscription' && !input.checkoutSession.expiresAt
       ? { ...input.state, providerChargeId: subscription.providerChargeId ?? input.state.providerChargeId } : input.state;
     checkoutSession = await writeCheckoutSessionState(deps, input.checkoutSession, state, subscription, timestamp, input.providerEventType);
     await recordLateCheckoutPayment(deps, checkoutSession, subscription, input.state, {
@@ -5409,6 +5405,11 @@ async function applyVerificationState(
   };
 }
 
+/** Apple keeps ordering the plan and charge with the subscription state. */
+function ordersSubscriptionFacts(provider: BillingProviderName) {
+  return provider !== 'apple';
+}
+
 /** The plan and the payment a message names, each unless a newer message named it. A read also loses a tie against a message. */
 async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
   const { state, price, checkoutSession, providerEventType, refundOrDispute } = input;
@@ -5427,12 +5428,11 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
     (tied(CHARGE_OCCURRED_AT_METADATA_KEY) && compareCodeUnits(charge ?? '', stored ?? '') < 0);
   const takesCharge = pays && !older && state.providerSubscriptionId === subscription.providerSubscriptionId &&
     !(await isProviderReferenceHeldElsewhere(deps, subscription, 'providerChargeId', pays));
-  // A read or mutation repeats the charge it was asked with, and a checkout's read (Apple's names the current one) its first charge.
+  // A read or mutation repeats the charge it was asked with, and a checkout's read its first charge.
   const repeats = input.liveStateObservedAt && (charge === input.subscription?.providerChargeId || (checkoutSession &&
-    subscription.provider !== 'apple' && !awaitsPayment(subscription.status) && knownPriceKind(deps, subscription) === 'subscription'));
-  const appleRefundNotice = subscription.provider === 'apple' && APPLE_REFUND_NOTICE.test(providerEventType ?? '');
-  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || (refundOrDispute && !appleRefundNotice));
-  return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost, appleRefundNotice };
+    !awaitsPayment(subscription.status) && knownPriceKind(deps, subscription) === 'subscription'));
+  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || refundOrDispute);
+  return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost };
 }
 
 /** Writes the plan and charge of a message too old for the row's state and returns the current row, or null when it holds them. */
@@ -5449,18 +5449,14 @@ async function writeLateFacts(
   const unpriced = charge && charge !== current.providerChargeId
     ? paid && paid.providerChargeId === current.providerChargeId && compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0
     : moved && !charge && paid?.providerChargeId !== providerChargeId;
-  const boundPrice = unpriced && !charge && providerChargeId && current.provider === 'apple' && input.providerEventType &&
-    input.state.providerChargeId && input.state.providerChargeId !== providerChargeId
-    ? { providerChargeId, planKey: current.planKey, priceId: current.priceId, priceKind: storedPriceKind(current) } : undefined;
   const facts = {
     [PRICE_KIND_METADATA_KEY]: (moved && plan?.price.kind) || current.metadata?.[PRICE_KIND_METADATA_KEY],
-    [CHARGE_PRICE_METADATA_KEY]: boundPrice ?? (unpriced && providerChargeId
-      ? { providerChargeId, reported: { planKey, priceId } } : current.metadata?.[CHARGE_PRICE_METADATA_KEY]),
+    [CHARGE_PRICE_METADATA_KEY]: unpriced && providerChargeId
+      ? { providerChargeId, reported: { planKey, priceId } } : current.metadata?.[CHARGE_PRICE_METADATA_KEY],
     ...factTimes(current, at, null, { plan: Boolean(plan), charge: Boolean(charge) })
   };
   if (moved || providerChargeId !== current.providerChargeId || Object.entries(facts).some(([key, fact]) => fact !== current.metadata?.[key])) {
     const updatedAt = nextSubscriptionUpdatedAt(deps.now(), current.updatedAt);
-    if (boundPrice) await attestSubscriptionFact(deps, current, CHARGE_PRICE_ATTESTATION, chargePriceFacts(boundPrice), new Date(updatedAt));
     const next = { ...current, planKey, priceId, providerChargeId, updatedAt, metadata: { ...current.metadata, ...facts } };
     Object.assign(next, withPendingReplacements(next.metadata, await recordDroppedReferences(deps, current, next, Boolean(input.committedAt))));
     // An import records its operator before the row shows its plan.
@@ -8453,10 +8449,8 @@ async function applyEventToLinkedSubscription(
   return applied;
 }
 
-function classifyRefundOrDispute(providerName: BillingProviderName, event: ParsedProviderEvent, state: VerifiedBillingState) {
-  const reversal = event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
-    /^(refund|dispute)\./.test(event.type);
-  return { reversal, refundOrDispute: reversal || (providerName === 'apple' && APPLE_REFUND_NOTICE.test(event.type)) };
+function reportsRefundOrDispute(event: ParsedProviderEvent) {
+  return event.refund?.scope === 'transaction' || /^(refund|dispute)\./.test(event.type);
 }
 
 async function applyParsedWebhookEvent(
@@ -8478,8 +8472,9 @@ async function applyParsedWebhookEvent(
     untimed: event.untimed,
     accessRevokedAt: signedWebhookRevocationTime(providerName, event)
   };
-  const { reversal, refundOrDispute } = classifyRefundOrDispute(providerName, event, state);
-  const transactionScoped = accessReduced && reversal;
+  const ordersFacts = ordersSubscriptionFacts(providerName);
+  const refundOrDispute = reportsRefundOrDispute(event);
+  const transactionScoped = accessReduced && (refundOrDispute || (providerName === 'apple' && state.subscriptionStatus === 'canceled'));
   const retired = subscription && !projection.price && event.signatureVerified;
   const partialRevocation = providerName === 'apple' && /^REFUND(\.|$)/.test(event.type) && event.refund?.scope !== 'transaction';
   // A partial refund never revokes, but one inside a committed mutation window may hide a full revocation the read shows.
@@ -8510,15 +8505,19 @@ async function applyParsedWebhookEvent(
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
-  // With a price the older event goes on: it can still name a newer plan or charge.
-  if (subscription && order === 'skip' && !projection.price) {
+  // Where facts are ordered separately, an older event with a price can still name a newer plan or charge.
+  if (subscription && order === 'skip' && (!projection.price || !ordersFacts)) {
     await completeTermRevocation(deps, subscription, { state, ...eventTiming, partialRevocation });
     await recordLateCheckoutPayment(deps, projection.checkoutSession, subscription, state, {
       type: event.type, occurredAt: event.occurredAt, alreadySettledOnly: true
     });
     // An earlier delivery of an access-reducing notice may have saved its state before the snapshot write failed.
     if (accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
-    if (retired) await linkRetiredPriceCharge(deps, subscription, state);
+    if (projection.price) {
+      await linkSkippedEventReferences(deps, subscription, state);
+    } else if (retired) {
+      await linkRetiredPriceCharge(deps, subscription, state);
+    }
     deps.metrics.track('reconciliation.event.skipped', {
       provider: providerName,
       providerEventId: event.providerEventId,
@@ -8529,12 +8528,14 @@ async function applyParsedWebhookEvent(
   // A retained activation without a price cannot apply or hold back a later revocation.
   if (retained && !projection.price && !accessReduced) return null;
   const selection = requireProjectionSelection(deps, projection);
-  const eventPrice = !refundOrDispute ? await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession) : null;
-  const readPrice = refundOrDispute && order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
+  const namesPlan = ordersFacts && !refundOrDispute;
+  const eventPrice = namesPlan
+    ? await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession)
+    : !ordersFacts || order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
-    ...(eventPrice ?? readPrice ?? selection),
-    namesPlan: Boolean(eventPrice),
+    ...(eventPrice ?? selection),
+    namesPlan: namesPlan && Boolean(eventPrice),
     checkoutSession: projection.checkoutSession ?? undefined,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
@@ -8543,12 +8544,10 @@ async function applyParsedWebhookEvent(
     // The provider event keys its lifecycle entry, so a delivery and a replay of it record it once.
     providerEventId: event.providerEventId,
     providerEventType: event.type,
-    providerEventPriceId: event.priceId,
     refundOrDispute,
     partialRevocation
   });
   if (!applied) {
-    if (order === 'skip' && accessReduced && providerName === 'apple') await projectSubscriptionEntitlements(deps, billingAccount.id);
     deps.metrics.track('reconciliation.event.skipped', {
       provider: providerName,
       providerEventId: event.providerEventId,
@@ -8723,7 +8722,7 @@ async function bootstrapSubscriptionFromWebhookEvent(
   }
 ) {
   // A concurrent delivery that creates the same reference first makes this an ordered update.
-  const { refundOrDispute } = classifyRefundOrDispute(providerName, event, input.state);
+  const refundOrDispute = reportsRefundOrDispute(event);
   const applied = await applyVerificationState(deps, {
     billingAccount: input.billingAccount,
     plan: input.plan,
@@ -8734,7 +8733,7 @@ async function bootstrapSubscriptionFromWebhookEvent(
     occurredAt: event.occurredAt,
     receivedAt: event.receivedAt,
     providerEventId: event.providerEventId,
-    providerEventType: event.type, providerEventPriceId: event.priceId
+    providerEventType: event.type
   });
   deps.metrics.track('webhook.subscription.bootstrapped', {
     provider: providerName,

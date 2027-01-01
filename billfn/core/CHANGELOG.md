@@ -2,23 +2,23 @@
 
 ## Unreleased
 
-- A plan that the provider has already changed stays. A payment, cancel, resume
+- For providers other than Apple, a plan that the provider has already changed
+  stays. A payment, cancel, resume
   or refund that crosses the change no longer writes the old plan back, and a
   plan event that arrives late still changes the plan and the price. A late
   `payment.succeeded` can still link its charge when it wins charge ordering.
-  When an Apple refund notice links a different charge, the notice's product
-  supplies that charge's price if the catalog identifies it. A
-  refund or dispute event never changes the plan, also when it carries the
-  product of the payment it takes back, as Apple's `REFUND` does.
+  A refund or dispute event preserves the plan even when it carries the
+  product of the payment it takes back.
   When BillFn cannot establish which price the charge paid,
   `refunds.authorize` omits the charge's plan and price. Two
   payments with the same time end with the same charge in either order. A
   repeated `verifyCheckout`, for example a success page opened again, keeps the
   newest charge and a completed checkout. A restore takes the plan from the
   product in the provider's answer. The times of the plan and the charge are
-  stored in the subscription's metadata; there is no migration.
-- The first activation of a purchase whose product the catalog has since given
-  to another plan keeps the plan that its only linked checkout sold.
+  stored in the subscription's metadata without a migration. The first
+  activation of a purchase whose product the catalog has since given to
+  another plan keeps the plan that its only linked checkout sold. Apple
+  subscriptions keep their existing behavior.
 - A one-time price can give access for a fixed term: set
   `accessTerm: { unit: 'year', count: 1 }` (or `month`) on it. BillFn stores the
   start and end with the purchase and ends the access without a provider event.
