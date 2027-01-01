@@ -5,7 +5,7 @@ import {
   createDataFnAdminAdapter,
   createDataFnDomainAdminService,
 } from "../index.js";
-import { createAdminClient, createAdminDispatcher, createAdminRegistry, MemoryAdminAuditSink, validateAdminCapabilityManifest } from "@superfunctions/admin";
+import { createAdminClient, createAdminDispatcher, createAdminRegistry, MemoryAdminAuditSink, stableSerialize, validateAdminCapabilityManifest } from "@superfunctions/admin";
 import { createDatafnServer } from "@datafn/server";
 import type { DatafnExecutor } from "@datafn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters";
@@ -285,6 +285,78 @@ describe("@datafn/admin", () => {
       expect.soft(relations).toMatchObject({ ok: true, data: { items: [{ from: "tasks", to: "teams" }] } });
       if (task.ok) expect(task.data.item).not.toHaveProperty("capabilities");
       if (relations.ok) expect(relations.data.items[0]).not.toHaveProperty("capabilities");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("dispatches nested resource, relation, and shareable capability metadata", async () => {
+    const relation = {
+      from: "tasks", to: "teams", type: "many-many" as const, relation: "owners",
+      metadata: [{
+        name: "settings", type: "json" as const,
+        default: { absent: undefined, values: [undefined, null, false, 0, "", []] },
+      }],
+    };
+    const server = await createDatafnServer<{ namespace: string }>({
+      schema: {
+        capabilities: ["audit", { shareable: { levels: ["viewer"], default: "private" } }],
+        resources: [{
+          name: "tasks", version: 1, fields: [{ name: "title", type: "string", required: true }],
+          capabilities: [{
+            shareable: {
+              levels: ["viewer"], default: "private",
+              relationInheritance: { enabled: false, requireRelateConsent: false },
+            },
+          }],
+        }, {
+          name: "teams", version: 1, fields: [{ name: "name", type: "string", required: true }],
+        }],
+        relations: [relation],
+      },
+      db: memoryAdapter(),
+      namespaceProvider: { getNamespace: (value) => value.namespace },
+    });
+    try {
+      const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+        executor: server.executor, context: () => ({ namespace: "tenant_1" }),
+      }));
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+        audit: new MemoryAdminAuditSink(),
+      });
+      const shareable = {
+        levels: ["viewer"], default: "private", visibilityDefault: "private",
+        supportsScopeGrants: true, crossNsShareable: true, principalMode: "opaque-id",
+      };
+      const capabilities = [{ shareable: {
+        ...shareable, relationInheritance: { enabled: false, requireRelateConsent: false },
+      } }];
+      const relationId = stableSerialize(server.executor.schema.relations![0]);
+      const cases = {
+        resources: { id: "tasks", capabilities },
+        capabilities: { id: "tasks", capabilities, schemaCapabilities: ["audit", { shareable }] },
+        relations: {
+          id: relationId, metadata: [{
+            name: "settings", type: "json", default: { values: [null, false, 0, "", []] },
+          }],
+        },
+      };
+
+      for (const [collection, expected] of Object.entries(cases)) {
+        const list = await dispatcher.dispatch<{ items: { id: string }[] }>({
+          operationId: `datafn.${collection}.list`, input: {}, context,
+        });
+        const detail = await dispatcher.dispatch<{ item: { id: string } }>({
+          operationId: `datafn.${collection}.get`, input: { id: expected.id }, context,
+        });
+        for (const item of [
+          list.ok ? list.data.items.find(({ id }) => id === expected.id) : list,
+          detail.ok ? detail.data.item : detail,
+        ]) {
+          expect.soft(item, collection).toEqual(expect.objectContaining(expected));
+        }
+      }
     } finally {
       await server.close();
     }

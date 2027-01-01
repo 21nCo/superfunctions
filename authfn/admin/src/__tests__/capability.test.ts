@@ -74,6 +74,26 @@ describe("@authfn/admin capability", () => {
     expect(result).toMatchObject({ ok: true, data: { item: { id: "user_1" } } });
   });
 
+  it.each([undefined, null])("dispatches users whose stored email is %s", async (primaryEmail) => {
+    const { config } = await setup();
+    const now = new Date("2026-01-02");
+    await config.database.create<Omit<AuthFnUserRecord, "primaryEmail"> & { primaryEmail?: string | null }>({
+      model: "users", namespace: "authfn",
+      data: { id: "user_2", primaryEmail, createdAt: now, updatedAt: now },
+    });
+
+    const dispatcher = dispatcherFor(config);
+    const list = await dispatcher.dispatch<{ items: { id: string }[] }>({
+      operationId: "authfn.users.list", input: {}, context,
+    });
+    const detail = await dispatcher.dispatch<{ item: { id: string } }>({
+      operationId: "authfn.users.get", input: { id: "user_2" }, context,
+    });
+    const expected = { id: "user_2", emailVerifiedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() };
+    expect.soft(list.ok && list.data.items.find(({ id }) => id === "user_2")).toStrictEqual(expected);
+    expect.soft(detail.ok && detail.data.item).toStrictEqual(expected);
+  });
+
   it("dispatches an active session without a console region", async () => {
     const { config } = await setup();
     const now = new Date("2026-01-01");

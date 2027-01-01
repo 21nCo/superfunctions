@@ -100,7 +100,20 @@ interface DataFnSchemaDocuments {
 }
 
 function withoutUndefined(value: object): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [key, withoutNestedUndefined(field)]),
+  );
+}
+
+function withoutNestedUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.filter((item) => item !== undefined).map(withoutNestedUndefined);
+  }
+  if (value === null || typeof value !== "object") return value;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null ? withoutUndefined(value) : value;
 }
 
 function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSchemaDocuments {
@@ -128,8 +141,8 @@ function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSc
     capabilities: executor.schema.resources.map((resource) => ({
       id: resource.name,
       resource: resource.name,
-      capabilities: resource.capabilities ?? [],
-      schemaCapabilities: executor.schema.capabilities ?? [],
+      capabilities: withoutNestedUndefined(resource.capabilities ?? []),
+      schemaCapabilities: withoutNestedUndefined(executor.schema.capabilities ?? []),
     })),
   };
 }

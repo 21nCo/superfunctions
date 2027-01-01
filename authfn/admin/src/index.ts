@@ -438,7 +438,7 @@ function prepareCapabilityConfig(config: AuthFnRuntimeConfig): { config: AuthFnR
 function iso(value: Date | string | null | undefined): string | null { return value == null ? null : new Date(value).toISOString(); }
 function userView(user: AuthFnUserRecord | AuthFnAdminUserSummary): AuthFnUserAdminView {
   const region = 'regionProfile' in user ? user.regionProfile : undefined;
-  return { id: user.id, primaryEmail: user.primaryEmail, emailVerifiedAt: iso(user.emailVerifiedAt), createdAt: iso(user.createdAt)!, updatedAt: iso(user.updatedAt)!, ...(region ? { regionId: region.regionId, authority: region.authority } : {}) };
+  return { id: user.id, ...(user.primaryEmail == null ? {} : { primaryEmail: user.primaryEmail }), emailVerifiedAt: iso(user.emailVerifiedAt), createdAt: iso(user.createdAt)!, updatedAt: iso(user.updatedAt)!, ...(region ? { regionId: region.regionId, authority: region.authority } : {}) };
 }
 function sessionView(session: AuthFnSessionRecord, regionId?: string): AuthFnSessionAdminView { return { id: session.id, userId: session.userId, methods: [...session.methods], expiresAt: iso(session.expiresAt)!, revokedAt: iso(session.revokedAt), createdAt: iso(session.createdAt)!, updatedAt: iso(session.updatedAt)!, ...(regionId === undefined ? {} : { regionId }) }; }
 
