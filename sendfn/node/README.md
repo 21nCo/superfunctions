@@ -3,8 +3,8 @@
 The Node.js server entry point of [SendFn](https://www.npmjs.com/package/sendfn): the database-backed client and the
 Amazon SES, APNs and FCM providers.
 
-In this version `@sendfn/node` exports the same names as the matching `sendfn` entries, from the same code. A client or
-an error from one is the same as from the other when both resolve to one installed copy of `sendfn`.
+In this version `@sendfn/node` exports the same names as the matching `sendfn` entries, from the same code. With one
+installed `sendfn`, errors are the same class in both; clients only if both are loaded by `import` or both by `require`.
 
 ## Install
 
