@@ -35,10 +35,9 @@ const { router, service } = catchFn.createServer({
   http: { authorize: (request) => isSignedIn(request) }, // your own check, required
 });
 
-// 3. Mount in your app, with a request size limit
+// 3. Mount in your app, with a request size limit and before any app.use(express.json())
 const app = express();
-app.use(express.json({ limit: '256kb' }));
-app.use('/api/catchfn', toExpress(router));
+app.use('/api/catchfn', express.raw({ type: '*/*', limit: '256kb' }), toExpress(router));
 
 app.listen(3000);
 ```
@@ -87,6 +86,8 @@ Report ids are unique across the table, so an id that another application holds 
 ## Limits
 
 A request body and a stored report may each hold 256 KiB; change this with `http.maxBodyBytes` and `maxPayloadSize`. Also set a request size limit in the framework that mounts the router: it may read the whole body before the router sees it.
+
+In Express, `express.raw()` passes the body on unparsed, so the router checks `authorize` first and answers malformed JSON itself. `express.json()` would answer that before `authorize`. Express also answers a body over its own limit itself, with a stack trace unless `NODE_ENV` is `production` or your app has an error handler.
 
 ## What is stored
 
