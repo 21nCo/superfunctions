@@ -109,8 +109,17 @@ test('prune nested positive subjects and preserve relations, negative tests and 
 test('custom property registrations stay in the base stylesheet', () => {
   const registration = '@property --example { syntax: "<percentage>"; inherits: false; initial-value: 0%; }';
   const result = splitStyles(`${order};${registration}`);
-  assert.ok(result.get('base').includes(registration));
-  assert.ok(!result.get('button').includes(registration));
+  const registrations = (file) => {
+    const found = [];
+    postcss.parse(result.get(file)).walkAtRules('property', (rule) => {
+      found.push([rule.params, rule.nodes.map(({ prop, value }) => [prop, value])]);
+    });
+    return found;
+  };
+  assert.deepEqual(registrations('base'), [['--example', [
+    ['syntax', '"<percentage>"'], ['inherits', 'false'], ['initial-value', '0%'],
+  ]]]);
+  assert.deepEqual(registrations('button'), []);
 });
 
 test('keyframes stay whole and follow exclusive or shared animation users', () => {
