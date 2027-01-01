@@ -205,12 +205,15 @@ test('solid and tinted buttons keep a visible change and readable text for any p
     const colours = variant === 'primary'
       ? { '--uifn-color-accent-solid': fill, '--uifn-color-accent-contrast': text }
       : { '--uifn-color-accent-subtle': fill, '--uifn-color-accent-text': text };
-    return `<div style="background: #fff; ${css(colours)}">${['false', 'true'].map((expanded) =>
+    return `<div style="background: #fff; --uifn-color-surface-raised: #fff; ${css(colours)}">${['false', 'true'].map((expanded) =>
       `<button data-box aria-expanded="${expanded}" ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`;
   };
   const steps = [0, 51, 102, 153, 204, 255];
   const fills = steps.flatMap((r) => steps.flatMap((g) => steps.map((b) => `rgb(${r} ${g} ${b})`)));
-  const TINTS = [['#ece4f1', '#7a4f93'], ['#fff', '#767676'], ['#000', '#757575'], ['#1b1029', '#9a6fd0'], ['#33203f', '#fff'], ['#fff', '#000'], ['#808080', '#000']] as const;
+  const TINTS = [
+    ['#ece4f1', '#7a4f93'], ['#fff', '#767676'], ['#000', '#757575'], ['#1b1029', '#9a6fd0'],
+    ['#33203f', '#fff'], ['#fff', '#000'], ['#808080', '#000'], ['rgb(37 99 235 / 10%)', '#1d4ed8'],
+  ] as const;
   const solids = [['#fff', '#2563eb'], ['#172554', '#93c5fd']] as const;
   await open(page, [...fills.flatMap((fill) => ['#fff', '#000'].map((text) => pair(fill, text, 'primary'))),
     ...solids.map(([fill, text]) => pair(fill, text, 'primary')),
@@ -231,13 +234,20 @@ test('solid and tinted buttons keep a visible change and readable text for any p
 
 test('a theme with its own hover colour uses it on the primary button and not on danger', async ({ page }) => {
   await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">${['primary', 'danger']
-    .map((variant) => `<button data-box aria-expanded="true" ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`);
+    .map((variant) => `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`,
+  '[data-box] { transition: revert-layer; }');
   await addMeter(page);
+  const button = page.locator('[data-box]').first();
+  await button.hover();
   const [primary, danger] = await page.locator('[data-box]').evaluateAll((nodes) =>
     nodes.map((node) => (window as unknown as { meter: Meter }).meter.read(node)));
   expect(primary!.fill).toEqual([236, 228, 241]);
   expect(primary!.text).toEqual([20, 20, 22]);
   expect(danger!.fill).not.toEqual(primary!.fill);
+  await page.mouse.move(0, 0);
+  const rest = await button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+  expect(rest.fill).not.toEqual(primary!.fill);
+  expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
 });
 
 for (const [name, hover, override] of [
@@ -245,7 +255,7 @@ for (const [name, hover, override] of [
   ['indistinguishable hover colour', '#262182', ''],
   ['component accent override', '#202522', '--uifn-component-accent: #3a1b05'],
 ] as const) {
-  test(`the primary button derives feedback for an ${name}`, async ({ page }) => {
+  test(`the primary button derives feedback for ${name}`, async ({ page }) => {
     await open(page, `<div style="background: white; --uifn-color-accent-solid: #252080; --uifn-color-accent-hover: ${hover}; --uifn-color-accent-hover-contrast: white">
       <button data-box ${attributes('button', 'root', 'primary')} style="${override}">Save</button></div>`);
     await addMeter(page);
