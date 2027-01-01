@@ -106,6 +106,13 @@ test('prune nested positive subjects and preserve relations, negative tests and 
   assert.match(local, /color:currentColor\s*!important/);
 });
 
+test('custom property registrations stay in the base stylesheet', () => {
+  const registration = '@property --example { syntax: "<percentage>"; inherits: false; initial-value: 0%; }';
+  const result = splitStyles(`${order};${registration}`);
+  assert.ok(result.get('base').includes(registration));
+  assert.ok(!result.get('button').includes(registration));
+});
+
 test('keyframes stay whole and follow exclusive or shared animation users', () => {
   const expected = new Map();
   original.walkAtRules('keyframes', (node) => { expected.set(node.params, node.toString()); });
@@ -291,7 +298,7 @@ function matcher(document) {
 function collect(sheet, match) {
   const blocks = [];
   function visit(node, selectors, layer, conditions, depth = 0) {
-    if (node.name === 'keyframes') return;
+    if (node.name === 'keyframes' || node.name === 'property') return;
     if (node.name === 'layer' && node.params === 'base') {
       assert.ok(layer >= 0);
       depth++;
