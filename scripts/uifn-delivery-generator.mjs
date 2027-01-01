@@ -14,15 +14,16 @@ const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost
 const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'success'];
 // Fixture composition picks one parent. These additional compound paths are supported by the adapters.
 const ADDITIONAL_CANVAS_PARENTS = {
+  combobox: { content: ['root'], input: ['root'] },
   command: { item: ['list'] },
-  'context-menu': { item: ['group', 'submenuContent'] },
+  'context-menu': { content: ['root'], item: ['group', 'submenuContent'] },
   dialog: { content: ['root'] },
   listbox: { item: ['group'] },
-  menu: { groupLabel: ['content'], item: ['group', 'submenuContent'] },
+  menu: { content: ['root'], groupLabel: ['content'], item: ['group', 'submenuContent'] },
   menubar: { item: ['submenuContent'] },
   pagination: { ellipsis: ['list'] },
   popover: { content: ['root'] },
-  select: { content: ['root'], item: ['group'] },
+  select: { content: ['root'], item: ['group'], trigger: ['root'] },
   table: { row: ['header', 'footer'] },
   tooltip: { content: ['root'] },
   'tree-view': { item: ['branch'] },
@@ -55,6 +56,12 @@ const CANVAS_PROP_TYPES = {
   'toggle-group': { type: '"single" | "multiple"' },
   tooltip: { placement: OVERLAY_PLACEMENT_TYPE },
   'tree-view': { selectionMode: '"none" | "single" | "multiple"' },
+};
+
+// Slot values whose public type differs from the shared fixture value. Canvas metadata only: the fixture values also feed the published demos.
+const CANVAS_SLOT_VALUE_TYPES = {
+  marquee: { item: 'number' },
+  'scroll-area': { scrollbar: AXIS_TYPE, thumb: AXIS_TYPE },
 };
 
 function literalUnion(values) {
@@ -716,7 +723,8 @@ export function readCanonicalPrimitives(root) {
 function canvasSlotProps(primitive, part, valueProp) {
   if (!valueProp) return [];
   const { required } = valueProp;
-  const type = valueProp.type === 'string' ? typeof componentPartValue(primitive, part) : valueProp.type;
+  const type = CANVAS_SLOT_VALUE_TYPES[primitive]?.[part]
+    ?? (valueProp.type === 'string' ? typeof componentPartValue(primitive, part) : valueProp.type);
   return [{ name: 'value', type, required }];
 }
 
@@ -726,6 +734,7 @@ function canvasRootProps(id, rootProps) {
     ...rootProps.filter(({ name }) => name !== 'multiple'),
     { name: 'type', type: '"single" | "multiple"', required: false },
     { name: 'items', type: 'string[]', required: false },
+    { name: 'orientation', type: AXIS_TYPE, required: false },
   ];
 }
 

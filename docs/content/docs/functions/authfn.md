@@ -19,10 +19,10 @@ AuthFn is a self-hosted authentication and session kernel you mount on your own 
 ## Install
 
 ```sh
-npm install authfn @superfunctions/db@0.3.4
+npm install authfn@0.13.1 @superfunctions/db@0.3.4
 ```
 
-`@superfunctions/db@0.3.4` matches the database adapter version used by `authfn`. Add only the plugins you need (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`) and `@authfn/client` or `@authfn/svelte` for browsers. See [Package map](/docs/packages) for shared package releases.
+`@superfunctions/db@0.3.4` matches the database adapter version used by `authfn@0.13.1`. Add only the plugins you need (`@authfn/password`, `@authfn/email-otp`, `@authfn/social-oauth`, `@authfn/api-keys`, `@authfn/two-factor`) and `@authfn/client` or `@authfn/svelte` for browsers. See [Package map](/docs/packages) for shared package releases.
 
 ## Smallest example
 

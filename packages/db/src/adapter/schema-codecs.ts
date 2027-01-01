@@ -54,7 +54,9 @@ function registeredSchema(adapter: object): TableSchemaMap | undefined {
 }
 export function registerAdapterCodecs<T extends object>(adapter: T, schema: TableSchemaMap): T {
   codecSchemas.set(adapter, schema);
-  Object.defineProperty(adapter, codecSchemaKey, { value: schema, configurable: true });
+  // Inherited get/set properties would turn this data descriptor into an invalid accessor.
+  const descriptor = { __proto__: null, value: schema, configurable: true };
+  Object.defineProperty(adapter, codecSchemaKey, descriptor);
   return adapter;
 }
 /** Preserve codecs already applied by a delegating adapter's underlying methods. */
