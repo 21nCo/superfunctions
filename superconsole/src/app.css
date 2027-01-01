@@ -673,6 +673,9 @@
     @apply border-0 bg-transparent shadow-none outline-none;
   }
 
+  /* UIfn's own placeholder colour is close to typed text. */
+  [data-uifn-part]::placeholder { color: var(--uifn-color-text-muted); }
+
   .resource-toolbar__count {
     @apply px-2 text-xs;
     color: var(--uifn-color-text-muted);
