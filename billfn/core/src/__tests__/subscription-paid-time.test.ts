@@ -92,15 +92,22 @@ function setup() {
   /** Delivers an event about the subscription at `at`; `occurredAt` is earlier for a late one. */
   async function event(
     subscription: BillFnSubscription, at: string, state: State,
-    { occurredAt = at, id = `event-${at}-${state.providerChargeId}`, priceId, by = billfn }: { occurredAt?: string; id?: string; priceId?: string; by?: typeof billfn } = {}
+    { occurredAt = at, id = `event-${at}-${state.providerChargeId}`, type = 'payment.succeeded', priceId, by = billfn }:
+      Pick<BillFnParsedWebhookEvent, 'occurredAt' | 'priceId'> & { id?: string; type?: string; by?: typeof billfn } = {}
   ) {
     time = at;
+    const raw = state.raw ?? {};
     events = [{
-      providerEventId: id, type: 'payment.succeeded', occurredAt, signatureVerified: true, priceId,
-      billingState: { ...active, providerSubscriptionId: subscription.providerSubscriptionId, ...state }, raw: {}
+      providerEventId: id, type, occurredAt, signatureVerified: true, priceId,
+      checkoutReferenceId: typeof raw.checkout_session_id === 'string' ? raw.checkout_session_id : undefined,
+      billingState: { ...active, providerSubscriptionId: subscription.providerSubscriptionId, ...state }, raw: { data: raw }
     }];
     expect((await by.handleWebhook({ provider: 'dodo', rawBody: '{}', headers: new Headers() })).ok).toBe(true);
   }
+  const oneTimePayment = (subscription: BillFnSubscription, at: string, charge: string, product: string) => event(subscription, at, {
+    ...paid(charge), providerSubscriptionId: undefined, autoRenew: false,
+    raw: { subscription_id: null, product_cart: [{ product_id: product, quantity: 1 }], checkout_session_id: subscription.providerCheckoutId }
+  });
   const row = async (id: string) => {
     const found = await db.findOne<BillFnSubscription>({
       model: 'subscriptions', where: [{ field: 'id', operator: 'eq', value: id }], namespace: 'billfn'
@@ -147,7 +154,7 @@ function setup() {
     expect(response.status).toBe(200);
     return authorize.mock.lastCall?.[0].purchasedAt;
   }
-  return { db, billfn, instance, checkout, verify, start, event, row, olderCoreStores, storeLegacyDate, legacyCoreReplacesCharge, list, paidTime, refundTime };
+  return { db, billfn, instance, checkout, verify, start, event, oneTimePayment, row, olderCoreStores, storeLegacyDate, legacyCoreReplacesCharge, list, paidTime, refundTime };
 }
 
 describe('paid time of a subscription that renews', () => {
@@ -258,7 +265,14 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBe(dec1);
   });
 
-  it('does not move with a renewal, a repeated or late event, a refund, a plan change or the end', async () => {
+  it('dates a productless payment without a separate subscription event or a plan change', async () => {
+    const { start, event, list } = setup();
+    const subscription = await start();
+    await event(subscription, nov2, paid('charge-first'));
+    expect(await list()).toMatchObject([{ id: subscription.id, priceId: subscription.priceId, purchasedAt: nov2 }]);
+  });
+
+  it.each(['provider order', 'payment delivered first'] as const)('does not move with a renewal, a repeated or late event, a refund, a plan change or the end (%s)', async (order) => {
     const { start, event, list, paidTime, refundTime } = setup();
     const subscription = await start();
     await event(subscription, nov2, paid('charge-first'), { id: 'event-first' });
@@ -268,10 +282,14 @@ describe('paid time of a subscription that renews', () => {
     await unmoved();
     expect(await refundTime('charge-first')).toBe(nov2);
     await unmoved();
-    await event(subscription, nov4, unpaid, { priceId: 'price-larger' });
+    const renew = () => event(subscription, dec1, paid('charge-renewal'));
+    if (order === 'payment delivered first') await renew();
+    await event(subscription, order === 'provider order' ? nov4 : dec1, {
+      ...unpaid, raw: { product_id: 'product-larger' }
+    }, { type: 'subscription.plan_changed', occurredAt: nov4 });
     expect(await list()).toMatchObject([{ priceId: 'price-larger' }]);
     await unmoved();
-    await event(subscription, dec1, paid('charge-renewal'));
+    if (order === 'provider order') await renew();
     await event(subscription, dec1, unpaid, { id: 'event-late', occurredAt: nov1 });
     await unmoved();
     await event(subscription, jan1, { subscriptionStatus: 'canceled' });
@@ -488,21 +506,23 @@ describe('paid time of a subscription that renews', () => {
   });
 
   it.each([false, true])('does not transfer a one-time date to a subscription or a new charge (BILL-109 date: %s)', async (legacy) => {
-    const { checkout, verify, event, row, list, paidTime, refundTime, storeLegacyDate } = setup();
+    const { checkout, verify, event, oneTimePayment, row, list, paidTime, refundTime, storeLegacyDate } = setup();
     const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
     if (legacy) await storeLegacyDate(purchase, nov1);
     expect(await paidTime(purchase.id)).toBe(nov1);
     const subscription = { ...purchase, providerSubscriptionId: 'sub-after-year' };
     const stored = (await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY];
 
-    await event(subscription, nov2, { ...active, providerChargeId: 'charge-year' }, { priceId: 'price-monthly' });
+    await event(subscription, nov2, {
+      ...active, providerChargeId: 'charge-year', raw: { product_id: 'product-monthly' }
+    }, { type: 'subscription.active' });
     expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'subscription' }]);
     expect(await paidTime(purchase.id)).toBeUndefined();
     expect(await refundTime('charge-year')).toBe(nov1);
-    await event(subscription, nov3, paid('charge-month'), { priceId: 'price-monthly' });
+    await event(subscription, nov3, paid('charge-month'));
     expect(await paidTime(purchase.id)).toBeUndefined();
 
-    await event(subscription, nov4, paid('charge-second-year'), { priceId: 'price-yearly' });
+    await oneTimePayment(subscription, nov4, 'charge-second-year', 'product-yearly');
     expect(await list()).toMatchObject([{ id: purchase.id, priceKind: 'one_time' }]);
     expect(await paidTime(purchase.id)).toBeUndefined();
     expect(await refundTime('charge-second-year')).toBeUndefined();
@@ -514,13 +534,13 @@ describe('paid time of a subscription that renews', () => {
     ['the original charge', 'charge-year', nov1],
     ['a replacement charge', 'charge-lifetime', undefined]
   ] as const)('passes the legacy paid time for a newly reported one-time price only on %s', async (_label, charge, expected) => {
-    const { checkout, verify, event, row, storeLegacyDate, refundTime } = setup();
+    const { checkout, verify, oneTimePayment, row, storeLegacyDate, refundTime } = setup();
     const purchase = await verify(await checkout('year'), {
       ...paid('charge-year'), providerSubscriptionId: 'sub-year', autoRenew: false
     }, nov1);
     await storeLegacyDate(purchase, nov1);
 
-    await event(purchase, nov2, { ...paid(charge), autoRenew: false }, { priceId: 'price-lifetime' });
+    await oneTimePayment(purchase, nov2, charge, 'product-lifetime');
 
     expect(await row(purchase.id)).toMatchObject({ priceId: 'price-lifetime', providerChargeId: charge });
     expect(await refundTime(charge)).toBe(expected);
