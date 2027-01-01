@@ -33,7 +33,7 @@ export interface CheckContext {
   report(problem: {
     match: string; index: number; message?: string; suggestion?: Suggestion;
     /** Used when project policy has no adoption decision or matching override. */
-    defaultSeverity?: LintSeverity;
+    defaultSeverity?: Exclude<LintSeverity, 'off'>;
   }): void;
 }
 

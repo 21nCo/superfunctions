@@ -59,7 +59,7 @@ export function createPolicy(project: LintProject, today: string) {
   function hasAdoptionDecision(cwd: string, fn: string): boolean {
     return scopes.some(({ scope, config }) => contains(scope.cwd, cwd) && (
       Object.hasOwn(config.decline ?? {}, fn) ||
-      (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.includes('lint.adopt'))
+      (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.some(source => source === 'lint.adopt' || source === 'adapter'))
     ));
   }
 
@@ -90,7 +90,7 @@ export function createPolicy(project: LintProject, today: string) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
     const severities = new Map<string, LintSeverity | undefined>();
 
-    function evaluate(rule: string, fn?: string, fallback?: LintSeverity, defaultSeverity?: LintSeverity): LintSeverity | undefined {
+    function evaluate(rule: string, fn?: string, fallback?: LintSeverity, defaultSeverity?: Exclude<LintSeverity, 'off'>): LintSeverity | undefined {
       const adoption = fn ? adoptionFor(ancestors, file, fn, ignoreAdoptionPaths) : undefined;
       if (adoption?.declined) return 'off';
       for (const { scope, config } of ancestors) {
@@ -115,7 +115,8 @@ export function createPolicy(project: LintProject, today: string) {
       return adoption ? (adoption.adopted ? 'error' : 'info') : fallback;
     }
 
-    return (rule: string, fn?: string, fallback?: LintSeverity, defaultSeverity?: LintSeverity) => {
+    return (rule: string, fn?: string, fallback?: LintSeverity, packDefault?: unknown) => {
+      const defaultSeverity = packDefault === 'info' || packDefault === 'warn' || packDefault === 'error' ? packDefault : undefined;
       const key = JSON.stringify([rule, fn, fallback, defaultSeverity]);
       if (!severities.has(key)) severities.set(key, evaluate(rule, fn, fallback, defaultSeverity));
       return severities.get(key);

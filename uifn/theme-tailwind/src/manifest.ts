@@ -71,12 +71,12 @@ export interface VersionedUtilityManifest {
   readonly manifestVersion: 1;
   readonly themeName: string;
   readonly utilities: Readonly<Record<Exclude<keyof UtilityManifest['utilities'], 'color'>, readonly VersionedUtilityManifestEntry[]>> & {
-    readonly color: Readonly<Record<string, readonly VersionedUtilityManifestEntry[]>>;
+    readonly color: Readonly<Partial<Record<string, readonly VersionedUtilityManifestEntry[]>>>;
     readonly tracking?: readonly VersionedUtilityManifestEntry[];
   };
   readonly presetUtilityCategories: readonly (keyof VersionedUtilityManifest['utilities'])[];
   readonly recipeClasses: readonly string[];
-  readonly colorRolePrefixes: Readonly<Record<string, readonly string[]>>;
+  readonly colorRolePrefixes: Readonly<Partial<Record<string, readonly string[]>>>;
   readonly spacingUnit?: string;
   readonly spacingOverrides?: readonly string[];
   readonly colorScaleOverrides?: readonly string[];

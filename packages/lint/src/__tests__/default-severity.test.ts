@@ -62,6 +62,28 @@ it.each<{ name: string; config: LintConfig; severities: string[] }>([
   expect(findings.filter(finding => finding.rule === rule).map(finding => finding.severity)).toEqual(severities);
 });
 
+it.each(['off', 'unknown'])('ignores the JavaScript pack default %s', async defaultSeverity => {
+  const [original] = pack.rules;
+  const runtimeRule: Pack['rules'][number] = {
+    ...original,
+    check(file, { report }) {
+      Reflect.apply(report, undefined, [{ match: file.text, index: 0, defaultSeverity }]);
+    },
+  };
+  const findings = await runLint({ ...await options(), packs: [{ ...pack, rules: [runtimeRule] }] });
+  expect(findings.map(finding => finding.severity)).toEqual(['info']);
+});
+
+it.each([
+  { name: 'a configured adapter', config: { adapter: { type: 'drizzle' } }, severities: ['error', 'error', 'error'] },
+  { name: 'dependency inference alone', config: {}, severities: ['error', 'error', 'warn'] },
+])('resolves finding defaults with $name', async ({ config, severities }) => {
+  await writeFile(join(cwd, 'package.json'), JSON.stringify({ name: 'web', dependencies: { '@superfunctions/db': '0.0.1' } }));
+  await writeFile(join(cwd, 'superfunctions.config.json'), JSON.stringify(config));
+  const findings = await runLint({ ...await options(), packs: [{ ...pack, fn: 'db' }] });
+  expect(findings.filter(finding => finding.rule === rule).map(finding => finding.severity)).toEqual(severities);
+});
+
 it('honors inline disables before rendering or saving findings', async () => {
   await writeFile(join(cwd, 'page.ts'), `// sfs-lint-disable-next-line ${rule} -- UIF-60\n${source}`);
   const result = await runLintRatchet(await options(), { ratchet: 'all' });
