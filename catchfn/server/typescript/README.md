@@ -96,7 +96,8 @@ const fileFn = createFileFn({
   auth
 });
 
-const catchFn = createCatchFnServer({ db, http: { authorize } });
+// The table that db maps, and your own check: see Basic Setup
+const catchFn = createCatchFnServer({ db, tableName: 'bugs', http: { authorize } });
 
 app.use('/api/files', toExpress(fileFn.router));
 app.use('/api/bugs', express.raw({ type: '*/*', limit: '256kb' }), toExpress(catchFn.router), bodyError); // bodyError: see Basic Setup
