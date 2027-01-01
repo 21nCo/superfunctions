@@ -371,14 +371,17 @@ describe('Super Console server composition', () => {
     expect(await result.json()).toMatchObject({ error: { code: 'INVALID_ADMIN_PATH' } });
   });
 
-  it('preserves an encoded separator inside a route parameter value', async () => {
+  it.each([
+    ['team/support', 'team%2Fsupport'],
+    ['team/support %', 'team%2Fsupport%20%25'],
+  ])('preserves the identifier %s inside a route parameter', async (id, encodedId) => {
     const { console, handler } = installation({ destructive: true });
-    const result = await console.handle(request('/api/admin/v1/modules/examplefn/resources/records/team%2Fsupport', {
+    const result = await console.handle(request(`/api/admin/v1/modules/examplefn/resources/records/${encodedId}`, {
       method: 'DELETE',
       headers: { 'idempotency-key': 'encoded-id', 'x-admin-confirmation': 'bound-token' },
     }));
     expect(result.status).toBe(200);
-    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ input: { id: 'team/support' } }));
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ input: { id } }));
   });
 
   it('does not route an encoded separator embedded in a literal segment', async () => {
