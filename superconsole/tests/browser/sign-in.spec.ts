@@ -1,9 +1,9 @@
-import { expect, test, type Locator, type Page } from 'playwright/test';
+import { expect, test, type Locator, type Page, type Request } from 'playwright/test';
 
 const modules = ['AccountsFn', 'RecordsFn', 'MessagesFn'];
 
-async function submitPassword(page: Page, email: string) {
-  await page.goto('/sign-in', { waitUntil: 'networkidle' });
+async function submitPassword(page: Page, email: string, scope = '') {
+  await page.goto(`/sign-in${scope}`, { waitUntil: 'networkidle' });
   // A full page load clears this marker, so the overview must appear without one.
   await page.evaluate(() => { document.documentElement.dataset.sameDocument = 'true'; });
   await page.getByLabel('Email').fill(email);
@@ -11,8 +11,8 @@ async function submitPassword(page: Page, email: string) {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
-async function expectSignedInOverview(page: Page) {
-  await expect(page).toHaveURL('/');
+async function expectSignedInOverview(page: Page, scope = '') {
+  await expect(page).toHaveURL(`/${scope}`);
   await expect(page.locator('.operator-sidebar--desktop').getByText('Test Operator')).toBeVisible();
   for (const name of modules) await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   await expect(page.getByText('Authentication required')).toHaveCount(0);
@@ -43,6 +43,11 @@ function frameOf(locator: Locator) {
 test('signs in with a password and shows the overview without a reload', async ({ page }) => {
   await submitPassword(page, 'operator@example.test');
   await expectSignedInOverview(page);
+});
+
+test('signs in with a scope in the address and keeps it without a reload', async ({ page }) => {
+  await submitPassword(page, 'operator@example.test', '?workspaceId=test-workspace');
+  await expectSignedInOverview(page, '?workspaceId=test-workspace');
 });
 
 test('signs in with a second factor and shows the overview without a reload', async ({ page }) => {
@@ -117,20 +122,22 @@ test('keeps the page Back opens while the refresh after sign-in is pending', asy
 
   let release = () => {};
   const released = new Promise<void>((resolve) => { release = resolve; });
-  let refreshes = 0;
-  await page.route('**/api/admin/v1/registry*', async (route) => {
-    if (++refreshes === 1) await released;
-    await route.continue();
-  });
-  const held = page.waitForRequest('**/api/admin/v1/registry*');
+  const refresh: Request[] = [];
+  for (const path of ['registry', 'overview']) {
+    await page.route(`**/api/admin/v1/${path}*`, async (route) => {
+      refresh.push(route.request());
+      await released;
+      await route.continue();
+    }, { times: 1 });
+  }
   await page.locator('.sign-in-form').getByRole('button', { name: 'Sign in', exact: true }).click();
-  const refresh = await held;
+  await expect.poll(() => refresh.length).toBe(2);
   await page.goBack();
   await expect(page.locator('.operator-sidebar--desktop').getByText('Test Operator')).toBeVisible();
 
   release();
-  await (await refresh.response())!.finished();
-  // A full round trip later, a sign-in page that still opens the overview has done so.
+  // Nothing the sign-in page waits for is pending after both answers and a further round trip.
+  for (const request of refresh) await (await request.response())!.finished();
   await page.evaluate(async () => { await (await fetch('/sign-in')).text(); });
   await expect(page).toHaveURL('/?focus=alerts');
 });
