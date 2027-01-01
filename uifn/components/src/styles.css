@@ -2878,11 +2878,11 @@
 
   /* Give auto tables the intrinsic width of a word, even inside action wrappers.
      A non-percentage cap takes effect during intrinsic sizing, leaving room for other columns. */
-  :where(td, th) :where(
+  :where(:is(td, th) :is(
     [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
     [data-uifn-component="toggle"][data-uifn-part="root"],
     [data-uifn-component="badge"][data-uifn-part="root"]
-  ):where(:not([data-uifn-unstyled="true"])) {
+  ):not([data-uifn-unstyled="true"])) {
     max-inline-size: 60vi;
     overflow-wrap: break-word;
   }
