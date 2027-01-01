@@ -1286,6 +1286,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-canvas",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
@@ -16389,6 +16393,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-color-focus-ring",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-surface-canvas",
         "scope": "shared"
       },
       {

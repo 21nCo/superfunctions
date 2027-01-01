@@ -2,6 +2,7 @@
 
 ## 0.2.0-experimental.24
 
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
 - Update the exact `@uifn/components` dependency to 0.0.35.
 
 ## 0.2.0-experimental.23
