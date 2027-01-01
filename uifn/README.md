@@ -22,6 +22,7 @@
 | `@uifn/theme` | styling | Theme contracts and mounting |
 | `@uifn/recipes` | styling | Framework-neutral part recipes |
 | `@uifn/theme-tailwind` | styling | Generated Tailwind integration |
+| `@uifn/lint` | lint | Tailwind class rules for UIfn tokens |
 | `@uifn/components` | styled-neutral | Framework-neutral contracts, CSS, recipes, and metadata |
 | `@uifn/components-react` | styled adapter | React styled-package boundary |
 | `@uifn/components-svelte` | styled adapter | Svelte styled-package boundary |

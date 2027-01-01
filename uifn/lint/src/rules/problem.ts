@@ -3,7 +3,7 @@ import type { ClassToken } from '../tokenize';
 
 export interface Problem {
   message: string;
-  /** Missing only where the manifest has no token for the utility. */
+  /** Present when the replacement can take the place of the match. */
   suggestion?: Suggestion;
 }
 

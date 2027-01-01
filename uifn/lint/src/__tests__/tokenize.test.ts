@@ -17,9 +17,9 @@ it.each([
   ['-mt-4', { important: false, negative: true, utility: 'mt-4' }],
   ['bg-red-500/50', { utility: 'bg-red-500', modifier: '50' }],
   ['bg-[#fff]/[0.5]!', { utility: 'bg', value: '#fff', modifier: '[0.5]', after: '/[0.5]!' }],
-  ['text-[length:12px]', { utility: 'text', value: '12px' }],
+  ['text-[length:12px]', { utility: 'text', value: '12px', typeHint: 'length', valueOffset: 13 }],
   ["content-['a:b/c']", { utility: 'content', value: "'a:b/c'", modifier: undefined }],
-  ['[mask-type:luminance]', { utility: '', property: 'mask-type', value: 'luminance' }],
+  ['[mask-type:luminance]', { utility: '', property: 'mask-type', value: 'luminance', valueOffset: 11 }],
 ])('reads %s', (value, expected) => {
   const [token, ...rest] = tokenize(value);
   expect(rest).toEqual([]);

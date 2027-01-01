@@ -52,11 +52,11 @@ Without the last line, the script exits with 0 whatever it finds. `formatJson(fi
 | `uifn/require-static-classes` | A class that code puts together, which Tailwind cannot find | `bg-${color}` |
 | `uifn/token-misuse` | A token on the wrong utility, a `--uifn-*` variable that does not exist or has a utility of its own, a cryptic token name, or a decorative colour used for text | `bg-uifn-text-primary` becomes `bg-uifn-surface-canvas` |
 
-A finding has `suggestion: { replacement, exact }`. `exact` is `true` only when the replacement has the same value, so review every other replacement before you use it. A replacement keeps the variants, `!` and modifier of the class. There is no suggestion when no token covers the utility, as in `top-[3px]`, or when a class such as `${name}` gives no hint of the utility.
+A finding can have `suggestion: { replacement, exact }`. An exact replacement sets the same CSS declaration to the same value in the theme of the manifest. A literal colour can be exact in that theme and change in another. Review other replacements before using them. A replacement keeps the variants, importance and modifier of the class.
 
-Colours are replaced by role, not by how they look. Sizes in `px` and `rem` are replaced by the nearest token, with 16 pixels to a rem. A value that cannot be compared, such as `50%`, gets an example from the same scale. UIfn has no letter-spacing tokens, so `tracking-[…]` gets the nearest Tailwind name.
+Colour suggestions use semantic roles. For sizes, the pack compares px and rem using a root font size of 16px. Values it cannot compare, such as `50%`, `calc()`, an app variable or a font, get an example from the relevant scale when one is available. The example appears only in the message. For letter spacing, the examples are built-in Tailwind names.
 
-`require-static-classes` applies the same check as `assertSafeTailwindClassFragments()` in `@uifn/theme-tailwind`. That check refuses every `+`, template literal and `${}` that it is given, also where the names are complete, as in `[&+p]:mt-2` or `` `flex ${className}` ``. Join complete names with a helper instead: `cn('flex', className)`. It does not report `concat` or `join`.
+`require-static-classes` applies the same check as `assertSafeTailwindClassFragments()` in `@uifn/theme-tailwind`. The rule also reports a `+` outside arbitrary values, template literals, and `${}` when class names are complete, as in `[&+p]:mt-2` or `` `flex ${className}` ``. Join complete names with a helper instead: `cn('flex', className)`. It does not report `concat` or `join`.
 
 ## Options
 
@@ -67,6 +67,8 @@ Colours are replaced by role, not by how they look. Sizes in `px` and `rem` are 
 | `manifest` | required | The utilities that classes may use |
 | `classes` | required | Finds the class strings of a file |
 | `allowArbitrary` | `LAYOUT_UTILITIES`: `grid-cols`, `grid-rows`, `aspect`, `z`, `translate-*`, `content` | Utilities that may have a value in brackets. Your list replaces the default. Write an arbitrary property as `[mask-type]` |
-| `knownVariables` | `[]` | More `--uifn-*` variables that exist, such as those your components set |
+| `knownVariables` | `[]` | Additional `--uifn-*` variables the app uses |
+
+Include documented UIfn component variables that your app uses in `knownVariables`. For example, pass `knownVariables: ['--uifn-component-accent']`.
 
 The Tailwind preset registers the colour utilities only. The Tailwind 4 CSS from `themeToTailwind4Css()` also registers sizes, spacing, radii and shadows. Neither registers line height (`leading-uifn-*`) or font weight (such as `font-uifn-semibold`), and the preset has no `/50` forms of UIfn colours. Register a utility in your theme before you use a replacement that needs it.

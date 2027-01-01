@@ -1,70 +1,93 @@
 import { CRYPTIC_PUBLIC_TOKEN_NAMES } from '@uifn/tokens';
-import { replaceUtility, utilityOf, type Catalog, type Suggestion, type UtilityEntry } from '../catalog';
+import { replaceUtility, utilityOf, type Catalog, type UtilityEntry } from '../catalog';
 import type { ClassToken } from '../tokenize';
-import { COLOR_UTILITY, onlyVariable } from '../value';
+import { COLOR_UTILITY, colorSlot, keepsAffixes, onlyVariable } from '../value';
 import type { ClassRule, Problem } from './problem';
 
 export function isCryptic(name: string): boolean {
   return name.split('-').some((part) => CRYPTIC_PUBLIC_TOKEN_NAMES.has(part));
 }
 
-function roleOf({ tokenPath }: UtilityEntry): string | undefined {
-  const [group, role] = tokenPath.split('.');
-  return group === 'color' ? role : undefined;
+function isColor({ tokenPath }: UtilityEntry): boolean {
+  return tokenPath.startsWith('color.');
 }
 
-/** A utility the manifest allows here, near the role of the token that was used. */
-function allowed(token: ClassToken, utility: string, catalog: Catalog, entry?: UtilityEntry): Suggestion | undefined {
-  const example = catalog.color(utility, entry && roleOf(entry), utility === 'text' ? ['text', 'solid'] : ['solid']) ?? catalog.example(utility);
-  return example === undefined ? undefined : { replacement: replaceUtility(token, `${token.negative ? '-' : ''}${example}`), exact: false };
+function advice(message: string, example: string | undefined): Problem {
+  return { message: example ? `${message} Prefer a utility such as ${example}.` : message };
 }
 
-function describe(problem: string, suggestion: Suggestion | undefined): Problem {
-  return suggestion ? { suggestion, message: `${problem} Use ${suggestion.replacement}.` } : { message: problem };
+function replace(message: string, replacement: string, exact = false): Problem {
+  return { message: `${message} Use ${replacement}.`, suggestion: { replacement, exact } };
 }
 
-function wrongPrefix(token: ClassToken, utility: string, catalog: Catalog, entries: UtilityEntry[]): Problem | undefined {
+function wrongPrefix(token: ClassToken, utility: string, catalog: Catalog, entry: UtilityEntry): Problem {
   const prefix = catalog.prefixOf(utility);
-  if (prefix === undefined || entries.some(({ prefixes }) => prefixes.includes(prefix))) return undefined;
-  const decorative = prefix === 'text-' && entries.find(({ decorativeOnly }) => decorativeOnly);
-  return describe(
-    decorative ? `${decorative.name} is for decoration only and has too little contrast for text.` : `${entries[0].name} is not a token for ${prefix} utilities.`,
-    allowed(token, utility, catalog, entries[0]),
-  );
+  const message = utility === 'text' && entry.decorativeOnly ?
+    `${entry.name} is for decoration only and has too little contrast for text.` : `${entry.name} is not a token for ${prefix ?? token.property ?? utility} utilities.`;
+  const example = catalog.example(utility, colorSlot(token));
+  const color = colorSlot(token) && (utility !== 'shadow' || token.value === undefined || token.typeHint === 'color');
+  if (example && isColor(entry) && color && keepsAffixes(token, utility, true) &&
+      (token.value === undefined || !onlyVariable(token.value)?.hasFallback)) {
+    const replacement = catalog.color(utility, entry.tokenPath.split('.')[1], utility === 'text' ? ['text', 'solid'] : ['solid']);
+    if (replacement) return replace(message, replaceUtility(token, replacement));
+  }
+  return advice(message, example);
 }
+
+// Ignore strings and URLs. Tailwind also accepts subtraction without spaces inside calc().
+const VARIABLE = /\\.|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|url\([^)]*(?:\)|$)|(?:(?<![\w-])|(?<=[)%]-)|(?<=\d[a-z]{0,4}-))var\([_\s]*(--[\w-]+)(?=[,)_\s])/g;
 
 export const tokenMisuse: ClassRule = (token, catalog) => {
   const utility = utilityOf(token);
-  if (token.value === undefined) {
+  const { value } = token;
+  if (value === undefined) {
     if (isCryptic(token.utility)) {
-      const [name] = token.utility.split('-').filter((part) => CRYPTIC_PUBLIC_TOKEN_NAMES.has(part));
-      return describe(`${name} is not a public token name.`, allowed(token, token.utility.split('-', 1)[0], catalog));
+      const name = token.utility.split('-').find((part) => CRYPTIC_PUBLIC_TOKEN_NAMES.has(part));
+      return advice(`${name} is not a public token name.`, catalog.example(token.utility.split('-', 1)[0]));
     }
     const found = catalog.find(token.utility);
-    return found && wrongPrefix(token, found.utility, catalog, found.entries);
-  }
-
-  for (const [name] of token.value.matchAll(/--[\w-]+/g)) {
-    if (isCryptic(name)) return describe(`${name} is not a public token name.`, allowed(token, utility, catalog));
-    if (!name.startsWith('--uifn-') || catalog.variables.has(name)) continue;
-    const meant = catalog.closestVariable(name);
-    const entry = meant === undefined ? undefined : catalog.byVariable.get(meant);
+    if (!found) return undefined;
+    const { entries, utility } = found;
     const prefix = catalog.prefixOf(utility);
-    if (entry && prefix !== undefined && entry.prefixes.includes(prefix) && onlyVariable(token.value)) {
-      return describe(`${name} is not a UIfn variable.`, { replacement: replaceUtility(token, `${token.negative ? '-' : ''}${utility}-${entry.name}`), exact: false });
-    }
-    return describe(`${name} is not a UIfn variable.`, meant !== undefined && !entry
-      ? { replacement: token.raw.replace(name, meant), exact: false }
-      : allowed(token, utility, catalog, entry));
+    if (entries.some((entry) => entry.prefixes.includes(prefix ?? '') ||
+        (isColor(entry) && COLOR_UTILITY.test(utility) && (utility === 'shadow' || entry.prefixes.includes(catalog.colorPrefix(utility)))))) return undefined;
+    return prefix === undefined ? undefined : wrongPrefix({ ...token, utility }, utility, catalog, entries[0]);
   }
 
-  const variable = onlyVariable(token.value);
-  const entry = variable && catalog.byVariable.get(variable.name);
+  for (const match of value.matchAll(VARIABLE)) {
+    const [, name] = match;
+    if (!name) continue;
+    if (isCryptic(name)) return advice(`${name} is not a public token name.`, catalog.example(utility, colorSlot(token)));
+    if (!name.startsWith('--uifn-') || catalog.variables.has(name)) continue;
+    const message = `${name} is not a UIfn token.`;
+    const meant = catalog.closestVariable(name);
+    if (meant === undefined || !keepsAffixes(token, utility, colorSlot(token))) return advice(message, catalog.example(utility, colorSlot(token)));
+    const start = token.valueOffset! + match.index + match[0].length - name.length;
+    return replace(message, token.raw.slice(0, start) + meant + token.raw.slice(start + name.length));
+  }
+
+  const variable = onlyVariable(value);
+  if (!variable) return undefined;
+  const entry = catalog.byVariable.get(variable.name);
   // A token without a utility, such as a control size, can only be used through its variable.
   if (!entry) return undefined;
-  const prefix = catalog.prefixOf(utility);
-  const isColor = roleOf(entry) !== undefined && COLOR_UTILITY.test(utility);
-  if (prefix === undefined ? !isColor : !entry.prefixes.includes(prefix)) return wrongPrefix(token, utility, catalog, [entry]);
-  const replacement = replaceUtility(token, `${token.negative ? '-' : ''}${utility}-${entry.name}`);
-  return describe(`${variable.name} has a utility of its own.`, { replacement, exact: !variable.hasFallback && token.modifier === undefined });
+  const color = isColor(entry);
+  if (token.property === 'background' && color) {
+    return advice(`${variable.name} is used in the background shorthand.`, catalog.color('bg'));
+  }
+  const prefix = color && COLOR_UTILITY.test(utility) ? catalog.colorPrefix(utility) : catalog.prefixOf(utility);
+  if (prefix === undefined) return undefined;
+  if (!color && /^(?:typography\.(?:family|weight|lineHeight)|elevation\.shadow)\./.test(entry.tokenPath) && entry.prefixes.includes(prefix)) {
+    return advice(`${variable.name} has a utility of its own.`, `${utility}-${entry.name}`);
+  }
+  const fits = color ? colorSlot(token) && (utility !== 'shadow' || token.typeHint === 'color') :
+    (token.typeHint === 'length' || /^(?:font-size|padding|margin|gap|(?:min-|max-)?(?:width|height)|border-radius)$/.test(token.property ?? '') ||
+      (token.typeHint === undefined && token.property === undefined && !COLOR_UTILITY.test(utility) && utility !== 'font'));
+  if (!fits || (!entry.prefixes.includes(prefix) && !(color && utility === 'shadow'))) return wrongPrefix(token, utility, catalog, entry);
+
+  const example = `${utility}-${entry.name}`;
+  const message = `${variable.name} has a utility of its own.`;
+  if (variable.hasFallback || !keepsAffixes(token, utility, color)) return advice(message, example);
+  return replace(message, replaceUtility(token, `${token.negative ? '-' : ''}${example}`),
+    entry.name !== 'uifn-focus-ring' && utility !== 'shadow' && token.modifier === undefined);
 };

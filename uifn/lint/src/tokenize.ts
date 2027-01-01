@@ -11,6 +11,9 @@ export interface ClassToken {
   utility: string;
   /** The text in the brackets, without a type hint such as `length:`. */
   value?: string;
+  typeHint?: string;
+  /** Offset of the value within raw. */
+  valueOffset?: number;
   /** The property of `[property:value]`. */
   property?: string;
   /** The text after the slash, such as `50`. */
@@ -21,7 +24,7 @@ export interface ClassToken {
 }
 
 const SPACE = /\s/;
-const TYPE_HINT = /^[a-z][a-z-]*:/;
+const TYPE_HINT = /^([a-z][a-z-]*):/;
 
 /** Splits a class string into Tailwind classes in one pass. Quotes outside brackets separate classes too. */
 export function tokenize(text: string): ClassToken[] {
@@ -86,10 +89,13 @@ function read(
   const inner = text.slice(bracket + 1, to - 1);
   if (bracket === from) {
     const colon = inner.indexOf(':');
-    if (colon > 0) Object.assign(token, { utility: '', property: inner.slice(0, colon), value: inner.slice(colon + 1) });
+    if (colon > 0) Object.assign(token, { utility: '', property: inner.slice(0, colon), value: inner.slice(colon + 1), valueOffset: bracket - start + colon + 2 });
   } else if (text[bracket - 1] === '-') {
     token.utility = text.slice(from, bracket - 1);
-    token.value = inner.replace(TYPE_HINT, '');
+    const hint = TYPE_HINT.exec(inner);
+    if (hint) token.typeHint = hint[1];
+    token.value = inner.slice(hint?.[0].length ?? 0);
+    token.valueOffset = bracket - start + 1 + (hint?.[0].length ?? 0);
   }
   return token;
 }

@@ -1,7 +1,7 @@
 import { buttonRecipe, surfaceHover } from '@uifn/recipes';
 import { cssVariableName, PUBLIC_TOKEN_GROUPS } from '@uifn/tokens';
 import type { ClassToken } from './tokenize';
-import { COLOR_UTILITY, measure, normalize } from './value';
+import { COLOR_UTILITY, keepsAffixes, normalize, pixels } from './value';
 
 export interface UtilityEntry {
   name: string;
@@ -24,7 +24,7 @@ export interface Suggestion {
   exact: boolean;
 }
 
-type Candidate = Pick<UtilityEntry, 'name' | 'value' | 'prefixes'>;
+type Candidate = Pick<UtilityEntry, 'name' | 'value' | 'prefixes'> & { tokenPath?: string };
 
 // UIfn has no letter-spacing token, so these are the names Tailwind comes with.
 const TRACKING: Candidate[] = Object.entries({
@@ -32,7 +32,7 @@ const TRACKING: Candidate[] = Object.entries({
 }).map(([name, value]) => ({ name, value, prefixes: ['tracking-'] }));
 
 const PROPERTY_UTILITIES = new Map(Object.entries({
-  color: 'text', background: 'bg', 'background-color': 'bg', 'border-color': 'border', 'outline-color': 'outline', fill: 'fill', stroke: 'stroke',
+  color: 'text', 'background-color': 'bg', 'border-color': 'border', 'outline-color': 'outline', fill: 'fill', stroke: 'stroke',
   'font-size': 'text', 'font-weight': 'font', 'font-family': 'font', 'line-height': 'leading', 'letter-spacing': 'tracking',
   padding: 'p', margin: 'm', gap: 'gap', width: 'w', height: 'h', 'min-width': 'min-w', 'min-height': 'min-h', 'max-width': 'max-w', 'max-height': 'max-h',
   'border-radius': 'rounded', 'box-shadow': 'shadow',
@@ -42,7 +42,7 @@ const DEFAULT_COLORS: Record<string, [role: string, leaf: string]> = {
   'bg-': ['surface', 'canvas'], 'text-': ['text', 'primary'], 'border-': ['border', 'default'], 'divide-': ['border', 'default'],
   'outline-': ['focus', 'ring'], 'ring-': ['focus', 'ring'], 'fill-': ['accent', 'solid'], 'stroke-': ['accent', 'solid'],
 };
-const LONGEST_TYPO = 6;
+const LONGEST_TYPO = 2;
 
 /** The utility a class sets, also when it is written as an arbitrary property. */
 export function utilityOf({ utility, property }: ClassToken): string {
@@ -54,19 +54,7 @@ export function replaceUtility(token: ClassToken, utility: string): string {
   return token.before + utility + token.after;
 }
 
-function isShadow(entry: Candidate): boolean {
-  return entry.prefixes.includes('shadow-');
-}
-
-/** A shadow is compared by its blur, and any other value as a whole. */
-function sizeOf(value: string, shadow: boolean) {
-  const text = normalize(value).toLowerCase();
-  if (!shadow) return measure(text);
-  // The first shadow of a list, without its colour.
-  const [first] = text.split(',', 1);
-  return first.split(' ').flatMap((part) => measure(part) ?? [])[2];
-}
-
+// This bounded edit distance stays local because the lint package cannot depend on @searchfn/core.
 /** Counts the edits between two names, or gives up with `limit` once there are that many. */
 function editDistance(left: string, right: string, limit: number): number {
   let start = 0;
@@ -124,7 +112,7 @@ export class Catalog {
   prefixOf(utility: string): string | undefined {
     const prefix = `${utility}-`;
     if (this.prefixes.has(prefix)) return prefix;
-    const side = /^(border|rounded)-[a-z]{1,2}-$/.exec(prefix)?.[1];
+    const side = /^(border|rounded)-(?:[xytrblse]|tl|tr|bl|br|ss|se|es|ee)-$/.exec(prefix)?.[1];
     return side !== undefined && this.prefixes.has(`${side}-`) ? `${side}-` : undefined;
   }
 
@@ -142,7 +130,7 @@ export class Catalog {
   /** The colour to use with a utility: one of the wanted role, or else the usual one for the utility. */
   color(utility: string, role?: string, leaves: readonly string[] = ['solid']): string | undefined {
     if (!COLOR_UTILITY.test(utility)) return undefined;
-    const prefix = this.prefixOf(utility) ?? (/^(?:caret|decoration|placeholder)$/.test(utility) ? 'text-' : 'bg-');
+    const prefix = this.colorPrefix(utility);
     const allowed = this.colors.filter((entry) => entry.prefixes.includes(prefix) && !entry.decorativeOnly);
     const wanted = [...role === undefined ? [] : leaves.map((leaf) => [role, leaf]), DEFAULT_COLORS[prefix] ?? []];
     for (const [wantedRole, leaf] of wanted) {
@@ -154,54 +142,55 @@ export class Catalog {
 
   /** The colour utility whose token has exactly this value. */
   sameColor(utility: string, value: string): string | undefined {
-    const prefix = this.prefixOf(utility);
-    const text = normalize(value).toLowerCase();
-    const entry = this.colors.find((entry) => prefix !== undefined && entry.prefixes.includes(prefix) && normalize(entry.value).toLowerCase() === text);
+    const prefix = this.colorPrefix(utility);
+    const text = normalize(value);
+    const entry = this.colors.find((entry) => entry.prefixes.includes(prefix) && normalize(entry.value) === text);
     return entry && `${utility}-${entry.name}`;
   }
 
-  /** The size, radius, shadow or font utility nearest to an arbitrary value. */
+  colorPrefix(utility: string): string {
+    if (/^(?:caret|decoration|placeholder)$/.test(utility)) return 'text-';
+    const prefix = this.prefixOf(utility);
+    return prefix === undefined || prefix === 'shadow-' ? 'bg-' : prefix;
+  }
+
+  /** Compare only lengths that can be converted to the same unit. */
   nearest(token: ClassToken): Suggestion | undefined {
     const utility = utilityOf(token);
     const prefix = this.prefixOf(utility);
-    const candidates = this.sizes.filter(({ prefixes }) => prefix !== undefined && prefixes.includes(prefix));
-    if (token.value === undefined || candidates.length === 0) return undefined;
-    const shadow = candidates.some(isShadow);
-    const spacing = prefix !== 'tracking-' && !shadow;
-    const text = normalize(token.value).toLowerCase();
-    const wanted = sizeOf(token.value, shadow);
-    const flips = spacing && wanted !== undefined && wanted.amount < 0;
-    const amount = wanted && (flips ? -wanted.amount : wanted.amount);
+    const wanted = pixels(normalize(token.value ?? ''));
+    if (wanted === undefined || (token.typeHint !== undefined && token.typeHint !== 'length')) return undefined;
+    const negative = token.negative !== (wanted < 0);
+    if (!keepsAffixes({ ...token, negative: token.negative || wanted < 0 }, utility, false)) return undefined;
 
-    let best: { entry: Candidate; distance: number; exact: boolean } | undefined;
+    const candidates = this.sizes.filter(({ prefixes }) => prefix !== undefined && prefixes.includes(prefix));
+    const full = prefix === 'rounded-' && candidates.find(({ name }) => name === 'uifn-full');
+    let best: { entry: Candidate; distance: number } | undefined;
+    let largest = 0;
     for (const entry of candidates) {
-      if (normalize(entry.value).toLowerCase() === text) {
-        best = { entry, distance: 0, exact: true };
-        break;
-      }
-      const size = sizeOf(entry.value, shadow);
-      if (!size || !wanted || amount === undefined) continue;
-      // A line height without a unit is a multiple of the font size, taken as 16 pixels.
-      const distance = size.isLength === wanted.isLength ? Math.abs(size.amount - amount) :
-        Math.abs(size.amount * (size.isLength ? 1 : 16) - amount * (wanted.isLength ? 1 : 16));
-      const exact = !shadow && size.isLength === wanted.isLength && distance < 1e-9;
-      if (!best || distance < best.distance) best = { entry, distance, exact };
+      const size = pixels(normalize(entry.value));
+      if (size === undefined || entry === full) continue;
+      largest = Math.max(largest, size);
+      const distance = Math.abs(size - Math.abs(wanted));
+      if (!best || distance < best.distance) best = { entry, distance };
     }
-    // A value such as `50%` or `Inter` has no nearest token. Name a font family for a font, or else the middle of the scale, as an example.
-    const entry = best?.entry ?? (prefix === 'font-' ? candidates.find(({ value }) => !measure(value)) : undefined) ??
-      candidates.find(({ name }) => name.endsWith('-md')) ?? candidates[0];
-    const negative = token.negative !== flips;
+    const pill = full && largest > 0 && Math.abs(wanted) >= 2 * largest && pixels(full.value) !== undefined;
+    const entry = pill ? full : best?.entry;
+    if (!entry) return undefined;
     return {
       replacement: replaceUtility(token, `${negative ? '-' : ''}${utility}-${entry.name}`),
-      exact: best?.exact === true && token.modifier === undefined && prefix !== 'tracking-',
+      exact: token.modifier === undefined && (pill ? pixels(entry.value) === wanted : best?.distance === 0),
     };
   }
 
-  /** A class the manifest allows for a utility. */
-  example(utility: string): string | undefined {
+  /** A class from the named scale, where the caller knows what the utility sets. */
+  example(utility: string, color = COLOR_UTILITY.test(utility), property?: string): string | undefined {
+    if (color) return this.color(utility);
     const prefix = this.prefixOf(utility);
-    const size = this.sizes.find(({ prefixes }) => prefix !== undefined && prefixes.includes(prefix));
-    return this.color(utility) ?? (size && `${utility}-${size.name}`);
+    const path = property === 'font-weight' ? 'typography.weight.' : utility === 'font' ? 'typography.family.' : '';
+    const size = this.sizes.find((entry) => prefix !== undefined && entry.prefixes.includes(prefix) &&
+      (path === '' || entry.tokenPath?.startsWith(path)));
+    return size && `${utility}-${size.name}`;
   }
 
   /** The known variable that a misspelled one most likely means. */

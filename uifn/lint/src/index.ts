@@ -29,12 +29,24 @@ export interface UifnPackOptions {
 export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTILITIES, knownVariables = [] }: UifnPackOptions): Pack {
   const catalog = new Catalog(manifest, knownVariables);
   // The rules of one run read the same file, so split its classes once.
-  const read = new WeakMap<LintFile, { entry: Entry; tokens: ClassToken[] }[]>();
+  const read = new WeakMap<LintFile, {
+    entry: Entry;
+    tokens: { token: ClassToken; misuse: Problem | undefined; color: Problem | undefined }[];
+    dynamic: (Problem & { match: string; offset: number })[];
+  }[]>();
 
   function tokensOf(file: LintFile) {
     const known = read.get(file);
     if (known) return known;
-    const tokens = file.facet('classes').map((entry) => ({ entry, tokens: tokenize(entry.value).filter(({ raw }) => !raw.includes('${')) }));
+    const tokens = file.facet('classes').map((entry) => {
+      const classes = tokenize(entry.value);
+      const dynamic = [...requireStaticClasses(entry.value, catalog, classes)];
+      const offsets = new Set(dynamic.map(({ offset }) => offset));
+      return { entry, dynamic, tokens: classes.filter(({ offset }) => !offsets.has(offset)).map((token) => {
+        const misuse = tokenMisuse(token, catalog);
+        return { token, misuse, color: misuse ? undefined : noRawColor(token, catalog) };
+      }) };
+    });
     read.set(file, tokens);
     return tokens;
   }
@@ -47,10 +59,10 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
     id, message,
     check(file, ctx) {
       for (const { entry, tokens } of tokensOf(file)) {
-        for (const token of tokens) {
-          const found = find(token, catalog);
+        for (const { token, misuse, color } of tokens) {
+          const found = find === tokenMisuse ? misuse : find === noRawColor ? color : misuse || color ? undefined : find(token, catalog);
           const changes = found?.suggestion?.exact === false;
-          report(ctx, entry, token.offset, token.raw, changes ? { ...found, message: `${found.message} It is not the same value, so review it first.` } : found);
+          report(ctx, entry, token.offset, token.raw, changes ? { ...found, message: `${found.message} Review this replacement before using it.` } : found);
         }
       }
     },
@@ -67,7 +79,16 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
         id: 'uifn/require-static-classes',
         message: 'Write complete class names, so that Tailwind can find them.',
         check(file, ctx) {
-          for (const entry of file.facet('classes')) report(ctx, entry, 0, entry.value, requireStaticClasses(entry.value, catalog));
+          for (const { entry, dynamic } of tokensOf(file)) {
+            for (const { match, offset, ...problem } of dynamic) {
+              const start = entry.offsets?.[offset] ?? entry.index + offset;
+              const end = entry.offsets?.[offset + match.length];
+              // A cooked template can put ${} in place of the original expression.
+              const source = end === undefined ? undefined : file.source.slice(start, end);
+              const patchable = source || !file.source || file.source.startsWith(match, start);
+              report(ctx, entry, offset, source || match, patchable ? problem : { message: problem.message });
+            }
+          }
         },
       },
       classRule('uifn/token-misuse', 'Use a UIfn token where the manifest allows it.', tokenMisuse),
