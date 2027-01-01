@@ -5409,7 +5409,7 @@ async function applyVerificationState(
   };
 }
 
-/** Applies an event's state. When it lands without its trial written, the event then fails, so that it is tried again. */
+/** Applies the state of an event or a read. When it lands without its trial written, the event or read then fails, so that it is tried again. */
 async function applyEventState(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput) {
   const failures: unknown[] = [];
   const applied = await applyVerificationState(deps, { ...input, onTrialError: (error) => failures.push(error) });
@@ -9592,7 +9592,7 @@ async function applyLiveProviderState(
       entitlements: await projectSubscriptionEntitlements(deps, input.billingAccount.id)
     });
   }
-  const result = await applyVerificationState(deps, input);
+  const result = (options.onReplayDeferred ? await applyVerificationState(deps, input) : await applyEventState(deps, input))!;
   if (!options.onReplayDeferred) {
     await replayUnlinkedWebhookEventsOrThrow(deps, result.subscription);
     return refreshProjectionAfterReplay(deps, result);
