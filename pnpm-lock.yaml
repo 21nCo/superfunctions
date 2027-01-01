@@ -8850,7 +8850,7 @@ importers:
         specifier: 0.0.17
         version: link:../uifn/theme
       '@uifn/theme-tailwind':
-        specifier: 0.0.24
+        specifier: 0.0.25
         version: link:../uifn/theme-tailwind
       svelte:
         specifier: 5.59.2
@@ -9733,7 +9733,7 @@ importers:
         specifier: ^22.0.0
         version: 22.20.8
       '@uifn/theme-tailwind':
-        specifier: 0.0.24
+        specifier: 0.0.25
         version: link:../theme-tailwind
       tsup:
         specifier: ^8.0.0

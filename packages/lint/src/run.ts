@@ -10,7 +10,7 @@ import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
 import { checkVersionLag, type LagEvidence } from './lag.js';
 import { compile } from './match.js';
-import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule, type Suggestion } from './pack.js';
+import { declares, ENGINE_VERSION, satisfies, type CheckContext, type LintProject, type Pack, type Rule, type Suggestion } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
 import { checkSupply, SUPPLY_RULES, type SupplyFinding } from './supply.js';
 
@@ -181,23 +181,16 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
       const { appliesWhen } = rule;
       if (appliesWhen && !scopes.some(scope => scope.dependencies.some(item => declares(item, appliesWhen)))) continue;
       checkedRules.add(rule.id);
-      const reported: Finding[] = [];
       const fn = packFunctions.get(pack.id);
-      const emit = ({ match, index, message = rule.message, suggestion }: {
-        match: string; index: number; message?: string; suggestion?: Suggestion;
-      }) => {
-        reported.push(report(rule.id, pack.id, { match, index, message, suggestion, fn }));
+      const emit: CheckContext['report'] = ({ match, index, message = rule.message, suggestion, defaultSeverity }) => {
+        const finding = report(rule.id, pack.id, { match, index, message, suggestion, fn });
+        const severity = disabled.get(finding.line)?.has(rule.id) ? 'off' : severityFor(rule.id, fn, undefined, defaultSeverity);
+        if (severity !== undefined) finding.severity = severity;
       };
       const result = test?.(file);
       // A rule of `not` alone matches the file as a whole.
       if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) emit({ match: value, index });
       await rule.check?.(file, { project, report: emit });
-      if (reported.length === 0) continue;
-      const severity = severityFor(rule.id, fn);
-      for (const finding of reported) {
-        if (disabled.get(finding.line)?.has(rule.id)) finding.severity = 'off';
-        else if (severity !== undefined) finding.severity = severity;
-      }
     }
   }
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
