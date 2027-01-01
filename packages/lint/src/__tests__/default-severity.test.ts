@@ -84,6 +84,13 @@ it.each([
   expect(findings.filter(finding => finding.rule === rule).map(finding => finding.severity)).toEqual(severities);
 });
 
+it('keeps findings at error for a configured library', async () => {
+  await writeFile(join(cwd, 'superfunctions.config.json'), JSON.stringify({ libraries: ['server.ts'] }));
+  await writeFile(join(cwd, 'server.ts'), "import { authfn } from 'authfn'; authfn({});");
+  const findings = await runLint({ ...await options(), packs: [{ ...pack, fn: 'authfn' }] });
+  expect(findings.filter(finding => finding.rule === rule).map(finding => finding.severity)).toEqual(['error', 'error', 'error']);
+});
+
 it('honors inline disables before rendering or saving findings', async () => {
   await writeFile(join(cwd, 'page.ts'), `// sfs-lint-disable-next-line ${rule} -- UIF-60\n${source}`);
   const result = await runLintRatchet(await options(), { ratchet: 'all' });

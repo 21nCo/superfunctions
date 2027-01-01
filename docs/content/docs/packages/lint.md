@@ -25,7 +25,7 @@ Both findings default to warning severity.
 
 ## Finding severity
 
-A rule's `check(file, ctx)` can set `defaultSeverity` to `info`, `warn`, or `error` on an individual `ctx.report()` call. Project rule overrides, adoption decisions (including configured adapters), adoption scopes, allow entries, exceptions, and inline disables take precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
+A rule's `check(file, ctx)` can set `defaultSeverity` to `info`, `warn`, or `error` on an individual `ctx.report()` call. Project rule overrides, adoption decisions (including configured adapters and libraries), adoption scopes, allow entries, exceptions, and inline disables take precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
 
 ## Suggestions
 

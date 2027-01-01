@@ -31,7 +31,7 @@ process.stdout.write(formatText(findings));
 
 Each rule can use a declarative `match`, a `check(file, ctx)` callback, or both. Combine matchers with `any`, `all` and `not`. Use `appliesWhen` to gate a rule on a declared package version and pack-level `facets` to expose custom source data to callbacks. Give custom facets names that are unique across the packs in a run.
 
-A rule's `check` can pass `info`, `warn`, or `error` as `defaultSeverity` to `ctx.report()` for an individual finding. A rule override, adoption decision (including a configured adapter), adoption scope, allow entry, exception, or inline disable takes precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
+A rule's `check` can pass `info`, `warn`, or `error` as `defaultSeverity` to `ctx.report()` for an individual finding. Project rule overrides, adoption decisions (including configured adapters and libraries), adoption scopes, allow entries, exceptions, and inline disables take precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
 
 Rule IDs must be unique across all packs in a run because fingerprints use the rule ID.
 

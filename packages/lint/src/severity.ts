@@ -59,7 +59,7 @@ export function createPolicy(project: LintProject, today: string) {
   function hasAdoptionDecision(cwd: string, fn: string): boolean {
     return scopes.some(({ scope, config }) => contains(scope.cwd, cwd) && (
       Object.hasOwn(config.decline ?? {}, fn) ||
-      (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.some(source => source === 'lint.adopt' || source === 'adapter'))
+      (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.includes('lint.adopt'))
     ));
   }
 
@@ -90,6 +90,13 @@ export function createPolicy(project: LintProject, today: string) {
     const ancestors = scopes.filter(({ scope }) => contains(scope.cwd, file));
     const severities = new Map<string, LintSeverity | undefined>();
 
+    function hasProjectAdoptionDecision(fn: string): boolean {
+      return hasAdoptionDecision(file, fn) || ancestors.some(({ scope, config }) => (
+        Object.hasOwn(config.scopes ?? {}, fn) ||
+        (Object.hasOwn(scope.adoption, fn) && scope.adoption[fn].sources.some(source => source !== 'dependency'))
+      ));
+    }
+
     function evaluate(rule: string, fn?: string, fallback?: LintSeverity, defaultSeverity?: Exclude<LintSeverity, 'off'>): LintSeverity | undefined {
       const adoption = fn ? adoptionFor(ancestors, file, fn, ignoreAdoptionPaths) : undefined;
       if (adoption?.declined) return 'off';
@@ -108,9 +115,7 @@ export function createPolicy(project: LintProject, today: string) {
         if (config.rules && Object.hasOwn(config.rules, rule)) return config.rules[rule];
       }
       if (adoption?.inScope === false) return 'info';
-      if (defaultSeverity !== undefined && (!fn || (
-        !hasAdoptionDecision(file, fn) && !ancestors.some(({ config }) => Object.hasOwn(config.scopes ?? {}, fn))
-      ))) return defaultSeverity;
+      if (defaultSeverity !== undefined && (!fn || !hasProjectAdoptionDecision(fn))) return defaultSeverity;
       if (fallback === 'info' || fallback === 'warn') return fallback;
       return adoption ? (adoption.adopted ? 'error' : 'info') : fallback;
     }
