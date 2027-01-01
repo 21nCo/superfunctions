@@ -48,15 +48,17 @@ export interface LexOptions {
 const WORD = /[\w$\u0080-\uffff]/;
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
   'return throw typeof void yield').split(' '));
-const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
-const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*'/y;
-const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
+// These also match text that nothing closes, and then set the group `open`. `matchEnd` reads such text once.
+const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]?|[^/\\[\r\n])+(?:\/[a-z]*|(?<open>[^]?))/y;
+const REGEX_BEFORE_CLASS = /\/(?:\\.|[^/\\[\]\r\n])+(?:\/[a-z]*|(?<open>[^]?))/y;
+const STRING = /(?:"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*)(?:["']|(?<open>[^]?))/y;
+const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?(?:\*\/|(?<open>$))/y;
 const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
 const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
 const JSX_SELF_CLOSE = /\/\s*>/y;
 const HTML_VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
-const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
-const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
+const ARROW_PARAMETERS = />\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
+const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*/g;
 const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ATTRIBUTE_NAME = /[^\s"'=<>{}/`]+/y;
@@ -102,6 +104,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   const jsxMarkup: Range[] = [];
   const unterminated = new Set<number>();
   const failedJsx = new Set<number>();
+  const unclosed: Record<string, [start: number, end: number]> = {};
   let lastJsxClose: Map<string, number> | undefined;
 
   function wordBefore(index: number): string {
@@ -138,10 +141,19 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
     return !')]}</\'"`'.includes(previous);
   }
 
-  /** Where the pattern's match at `index` ends, or -1 when it does not match before `end`. */
+  /**
+   * Where the pattern's match at `index` ends, or -1 when it does not match before `end`.
+   * Nothing closes a string or comment that starts inside an unclosed one of its kind. A regular expression
+   * that starts there, inside a class, can close only before the next bracket, where both reads meet.
+   */
   function matchEnd(pattern: RegExp, index: number, end: number): number {
+    const read = (unclosed[pattern.source + source[index]] ??= [0, 0]);
+    if (read[0] < index && index < read[1] && !(pattern === COMMENT && source[index + 1] === '/'))
+      return pattern === REGEX ? matchEnd(REGEX_BEFORE_CLASS, index, end) : -1;
     pattern.lastIndex = index;
-    return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
+    const open = pattern.exec(source)?.groups?.open !== undefined;
+    if (open) [read[0], read[1]] = [index, pattern.lastIndex];
+    return !open && pattern.lastIndex > 0 && pattern.lastIndex <= end ? pattern.lastIndex : -1;
   }
 
   function scanCss(start: number, end: number): void {
@@ -366,7 +378,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         }
         if (index >= end) return -1;
         if (!selfClosing) {
-          if (matchEnd(ARROW_PARAMETERS, index + 1, end) !== -1) return -1;
+          if (matchEnd(ARROW_PARAMETERS, index, end) !== -1) return -1;
           // Generic arrows can look like open tags. Avoid repeatedly scanning the
           // rest of the file when there is no possible matching close.
           lastJsxClose ??= new Map(Array.from(source.matchAll(new RegExp(JSX_CLOSE.source, 'gu')),
@@ -550,8 +562,10 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   }
 
   function scanSql(): void {
-    for (const { 0: token, index } of source.matchAll(SQL)) {
-      if (token[0] === '-' || token[0] === '/') comments.push([index, index + token.length]);
+    for (let match; (match = SQL.exec(source)); ) {
+      const { 0: token, index } = match;
+      const close = token === '/*' ? matchEnd(COMMENT, index, source.length) : SQL.lastIndex;
+      if (close !== -1 && '-/'.includes(token[0])) comments.push([index, SQL.lastIndex = close]);
       else if (token[0] === "'") literals.push([index + 1, index + token.length - 1]);
     }
   }
