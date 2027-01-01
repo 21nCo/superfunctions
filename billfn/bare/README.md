@@ -18,7 +18,7 @@ The core design is entitlement-first:
 npm install billfn@0.9.4 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
 ```
 
-BillFn also accepts DB `0.2.x`, `0.4.x`, `0.5.x` and `0.6.x`. If you use
+BillFn also accepts DB `0.2.x`, `0.4.x` and `0.6.x`. If you use
 `@superfunctions/queue` for reconciliation, install `@superfunctions/db` as a
 direct dependency: `^0.3.1` with queue `0.2.x`, or any version from `0.3.1` to
 `0.6.x` with queue `0.3.1`. Add it when upgrading if npm previously installed DB

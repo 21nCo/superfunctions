@@ -13,7 +13,7 @@ adapter.
 npm install @billfn/core@0.9.4 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
 ```
 
-BillFn also accepts DB `0.2.x`, `0.4.x`, `0.5.x` and `0.6.x`. If you use
+BillFn also accepts DB `0.2.x`, `0.4.x` and `0.6.x`. If you use
 `@superfunctions/queue` for reconciliation, install `@superfunctions/db` as a
 direct dependency: `^0.3.1` with queue `0.2.x`, or any version from `0.3.1` to
 `0.6.x` with queue `0.3.1`. Add it when upgrading if npm previously installed DB
@@ -64,7 +64,7 @@ const billfn = createBillFn({
 ```
 
 This example targets Dodo's test mode, the adapter's default: use a test mode key (`dodo_test_...`). Production sets
-`environment: "live_mode"` with a live key; see [server setup](../docs/content/docs/server/setup.mdx).
+`environment: "live_mode"` with a live key; see [server setup](https://github.com/21nCo/superfunctions/blob/dev/billfn/docs/content/docs/server/setup.mdx).
 
 `createBillFn()` returns a service instance with:
 
@@ -86,5 +86,5 @@ none of them fails.
 The router needs `auth.resolveSubject` to know who a request acts for; a `subject` in the request body or query string
 is ignored when it is set. Without a resolver the account routes answer 401, unless you set
 `auth.allowClientSubject: true` for trusted server-to-server callers. See
-[getting started](../docs/content/docs/getting-started.mdx) and [routes](../docs/content/docs/server/routes.mdx).
+[getting started](https://github.com/21nCo/superfunctions/blob/dev/billfn/docs/content/docs/getting-started.mdx) and [routes](https://github.com/21nCo/superfunctions/blob/dev/billfn/docs/content/docs/server/routes.mdx).
 <!-- endregion:configuration -->
