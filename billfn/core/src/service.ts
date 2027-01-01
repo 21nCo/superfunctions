@@ -5198,8 +5198,8 @@ async function applyVerificationState(
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
       const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
       const purchasedAt = purchaseTimeForWrite(deps, input, priceKind, status, baseSubscription, previousPurchaseTime, writeTime);
-      const chargePrice = named?.appleRefundNotice && providerChargeId && providerChargeId !== baseSubscription?.providerChargeId &&
-        !providerReportedProducts('apple', input.state).includes(input.price?.providerProductId ?? '')
+      const chargePrice = named?.appleRefundNotice && baseSubscription?.providerChargeId &&
+        providerChargeId && providerChargeId !== baseSubscription.providerChargeId
         ? { providerChargeId } : await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
       if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
         await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
