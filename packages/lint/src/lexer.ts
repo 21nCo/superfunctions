@@ -219,10 +219,13 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         if (close === -1) return;
         attribute.value = { kind: 'expression', range: [index + 1, close] };
         index = close + 1;
-      } else if (char === '`' && sites === 'astro' && !jsxTag) {
+      } else if (char === '`' && sites === 'astro') {
         const close = scanTemplate(index, end);
         if (close === -1) return;
-        scripts.push([index, close + 1]);
+        if (jsxTag) {
+          jsxMarkup.push([markupStart, index]);
+          markupStart = close + 1;
+        } else scripts.push([index, close + 1]);
         attribute.value = { kind: 'expression', range: [index, close + 1] };
         index = close + 1;
       } else {

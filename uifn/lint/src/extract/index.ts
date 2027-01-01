@@ -1,4 +1,5 @@
 import { lex, type Entry, type LexOptions, type Range, type SourceAttribute } from '@superfunctions/lint';
+import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/decode';
 import { tokenize } from '../tokenize';
 import { cssSites, maskExpressions, variables, type StyleSite } from './css';
 import { scriptSites, vueClassExpression } from './script';
@@ -9,6 +10,7 @@ const DEFAULT_HELPERS = ['cn', 'clsx', 'classnames', 'cva', 'tv', 'twMerge'];
 const SCRIPT = /^(?:[jt]sx?|[cm]js)$/;
 const JSX = /^(?:tsx|[cm]?jsx?)$/;
 const STYLED_MARKUP = /^(?:svelte|vue|astro|html)$/;
+const TYPED_SCRIPT = /^(?:tsx?|svelte|vue|astro)$/;
 
 export interface ExtractOptions {
   /** Replaces the default set of class helper names. */
@@ -29,7 +31,7 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
     const markup = STYLED_MARKUP.test(extension);
     const sites = markup ? extension as LexOptions['sites'] : JSX.test(extension) ? 'jsx' : undefined;
     const lexed = lex(source, markup ? 'markup' : 'script', { sites });
-    const scripts = scriptSites(lexed);
+    const scripts = scriptSites(lexed, TYPED_SCRIPT.test(extension));
     for (const entry of scripts.helperClasses(helpers)) classes.push(entry);
     for (const attribute of lexed.attributes) addAttribute(attribute, scripts);
     for (const [start, end] of lexed.styles) addCss(source.slice(start, end), start);
@@ -66,14 +68,14 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
         for (const entry of scripts.classExpression(value.range)) classes.push(entry);
       } else if (expressions.length) {
         addQuotedClasses(from, to, expressions, scripts);
-      } else if (value) classes.push({ value: source.slice(from, to), index: from });
+      } else if (value) classes.push(classText(from, to));
     } else if (extension === 'svelte' && name.startsWith('class:') && name.length > 6) {
       classes.push({ value: name.slice(6), index: index + 6 });
     } else if (extension === 'vue' && name === ':class' && value?.kind === 'quoted') {
-      for (const entry of vueClassExpression(source.slice(from, to), from, helpers)) classes.push(entry);
+      for (const entry of vueClassExpression(classText(from, to), helpers)) classes.push(entry);
     } else if (name === 'style' && value?.kind === 'quoted') {
       const text = source.slice(from, to);
-      const decoded: Entry = extension === 'html' ? decodeStyleAttribute(text, from) : { value: text, index: from };
+      const decoded = extension === 'html' ? decodeAttribute(text, from) : { value: text, index: from };
       addCss(decoded.value, from, true, expressions, decoded.offsets);
       for (const range of expressions) addVariables(scripts.expressionLiterals(range));
     } else if (name === 'style' && value?.kind === 'expression') {
@@ -91,10 +93,11 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       styles.push({
         kind: 'declaration', property, index: index + 6,
         value: source.slice(index + 6, to + Number(value?.kind === 'expression' || value?.kind === 'quoted')),
-        valueIndex: from, literal: (value?.kind === 'quoted' && expressions.length === 0) ||
+        valueIndex: from, literal: value?.kind === 'unquoted' || (value?.kind === 'quoted' && expressions.length === 0) ||
           (literal !== undefined && !literal.value.includes('${}')),
       });
       if (value?.kind === 'expression') addVariables(scripts.expressionLiterals(value.range));
+      if (value?.kind === 'unquoted') addVariables([{ value: source.slice(from, to), index: from }]);
       if (value?.kind === 'quoted') {
         addVariables([{ value: maskExpressions(source.slice(from, to), from, expressions), index: from }]);
         for (const range of expressions) addVariables(scripts.expressionLiterals(range));
@@ -102,11 +105,14 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
     }
   }
 
+  function classText(from: number, to: number): Entry {
+    return decodeAttribute(source.slice(from, to), from, JSX.test(extension) ? DecodingMode.Strict : DecodingMode.Attribute);
+  }
+
   function addQuotedClasses(from: number, to: number, expressions: Range[], scripts: ReturnType<typeof scriptSites>) {
     let value = '';
     let offsets: number[] = [];
     let end = from;
-    let start = from;
     const flush = () => {
       if (value) classes.push({ value, index: offsets[0], offsets: [...offsets, end] });
       value = '';
@@ -123,12 +129,15 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       }
     };
 
-    for (const range of expressions) {
+    let chunk = classText(from, expressions[0][0] - 1);
+    for (const [index, range] of expressions.entries()) {
       const [body, close] = range;
       const open = body - 1;
-      append({ value: source.slice(start, open), index: start });
-      const touchesText = (open > from && /\S/.test(source[open - 1])) ||
-        (close + 1 < to && /\S/.test(source[close + 1]));
+      append(chunk);
+      const next = expressions[index + 1];
+      const following = classText(close + 1, next ? next[0] - 1 : to);
+      const touchesText = (chunk.value ? /\S$/.test(chunk.value) : open > from) ||
+        (following.value ? /^\S/.test(following.value) : close + 1 < to);
       const literal = touchesText ? scripts.literal(range) : undefined;
       if (literal) append(literal);
       else {
@@ -137,37 +146,33 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
         }
         for (const branch of scripts.classExpression(range)) classes.push(branch);
       }
-      start = close + 1;
+      chunk = following;
     }
-    append({ value: source.slice(start, to), index: start });
+    append(chunk);
     flush();
   }
 }
 
-// Named references that affect CSS tokenization, plus numeric references.
-const STYLE_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&', apos: "'", bsol: '\\', colon: ':', comma: ',', equals: '=', excl: '!', gt: '>',
-  lbrace: '{', lbrack: '[', lcub: '{', lowbar: '_', lpar: '(', lsqb: '[', lt: '<',
-  NewLine: '\n', num: '#', period: '.', plus: '+', quot: '"', rbrace: '}', rbrack: ']',
-  rcub: '}', rpar: ')', rsqb: ']', semi: ';', sol: '/', Tab: '\t',
-  AMP: '&', GT: '>', LT: '<', QUOT: '"',
-};
-
-function decodeStyleAttribute(text: string, start: number): Entry {
+function decodeAttribute(text: string, start: number, mode = DecodingMode.Attribute): Entry {
+  let ampersand = text.indexOf('&');
+  if (ampersand === -1) return { value: text, index: start };
   let value = '';
   const offsets: number[] = [];
   let end = 0;
-  for (const match of text.matchAll(/&(?:#(?:[xX]([0-9a-fA-F]+)|(\d+));?|([a-zA-Z][a-zA-Z0-9]*);|((?:amp|gt|lt|quot|AMP|GT|LT|QUOT))(?![a-zA-Z0-9=]))/g)) {
-    const [reference, hex, decimal, named, legacy] = match;
-    const index = match.index;
-    const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
-    const decoded = named || legacy ? (Object.hasOwn(STYLE_ENTITIES, named ?? legacy) ? STYLE_ENTITIES[named ?? legacy] : undefined) :
-      code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
-    if (decoded === undefined) continue;
-    value += text.slice(end, index) + decoded;
-    for (; end < index; end++) offsets.push(start + end);
-    for (let pos = 0; pos < decoded.length; pos++) offsets.push(start + index);
-    end += reference.length;
+  let decoded = '';
+  const decoder = new EntityDecoder(htmlDecodeTree, code => { decoded += String.fromCodePoint(code); });
+  while (ampersand !== -1) {
+    decoded = '';
+    decoder.startEntity(mode);
+    const consumed = decoder.write(text, ampersand + 1);
+    const length = consumed < 0 ? decoder.end() : consumed;
+    if (length > 0) {
+      value += text.slice(end, ampersand) + decoded;
+      for (; end < ampersand; end++) offsets.push(start + end);
+      for (let pos = 0; pos < decoded.length; pos++) offsets.push(start + ampersand);
+      end += length;
+    }
+    ampersand = text.indexOf('&', Math.max(end, ampersand + 1));
   }
   if (end === 0) return { value: text, index: start };
   value += text.slice(end);

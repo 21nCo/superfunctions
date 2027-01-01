@@ -4,6 +4,15 @@ import { join } from 'node:path';
 import { loadProject } from '@superfunctions/project';
 import { expect, it } from 'vitest';
 import { runLint, type Pack } from '../index.js';
+import { readFile } from '../facets.js';
+
+it('keeps CSS calls out of script facets in the lexer-only reader', () => {
+  const directive = '/* sfs-lint-disable-next-line test/call -- UIF-59 */';
+  const file = readFile('source.css', `${directive}\n.box { width: calc(100% - 1rem); }`);
+  expect(file.comments).toEqual([[0, directive.length]]);
+  expect(file.facet('calls')).toEqual([]);
+  expect(file.facet('imports')).toEqual([]);
+});
 
 it('scans additional source types only when at least one pack requests them', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'lint-extensions-'));

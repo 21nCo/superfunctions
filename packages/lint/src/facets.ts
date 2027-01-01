@@ -190,13 +190,14 @@ function createdTables(sql: string): Entry[] {
 /** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */
 export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile & { comments: Range[] } {
   const isSql = path.endsWith('.sql');
+  const isCss = /\.css$/i.test(path);
   const lexed = /\.html$/i.test(path) ? lex(source, 'markup', { sites: 'html' }) :
-    lex(source, isSql ? 'sql' : /\.css$/i.test(path) ? 'css' : MARKUP_FILE.test(path) ? 'markup' : 'script');
+    lex(source, isSql ? 'sql' : isCss ? 'css' : MARKUP_FILE.test(path) ? 'markup' : 'script');
   const { text, strings } = lexed;
   let references: References | undefined;
 
   function readReferences(): References {
-    if (isSql) return { imports: [], calls: [] };
+    if (isSql || isCss) return { imports: [], calls: [] };
     if (typescript) try { return parse(path, source, lexed, typescript); } catch (error) {
       // Code nested too deeply for the recursive parser still has its tokens.
       if (!(error instanceof RangeError)) throw error;

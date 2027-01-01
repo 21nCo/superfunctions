@@ -1,6 +1,6 @@
 import { lex, type Entry, type Lexed, type Range } from '@superfunctions/lint';
 
-const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|\S/gu;
+const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|=>|[<>]=|\S/gu;
 const WHITESPACE = /\s*/y;
 const CLOSE: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
 
@@ -23,14 +23,16 @@ export interface Property {
 type ClassObjects = 'none' | 'keys' | 'values';
 
 /** Reads just literals, balanced containers and their comma-separated items. */
-export function scriptSites({ code, strings }: Lexed) {
+export function scriptSites({ code, strings }: Lexed, typed = false) {
   const tokens: Token[] = [];
   const starts = new Map<number, number>();
   const ends = new Map<number, number>();
   const opening: number[] = [];
   const questions: number[][] = [[]];
+  const angles: number[][] = [[]];
   const conditionalEnds = new Map<number, number>();
   const templateEnds = new Map<number, number>();
+  const typeEnds = new Map<number, number>();
   const literals = new Map(strings.map(entry => [entry.index - 1, entry]));
   const pattern = new RegExp(TOKEN);
   for (let match = pattern.exec(code); match; match = pattern.exec(code)) {
@@ -53,9 +55,11 @@ export function scriptSites({ code, strings }: Lexed) {
       tokens[last].after = index + 1;
       opening.pop();
       questions.pop();
+      angles.pop();
     } else if (Object.hasOwn(CLOSE, text)) {
       opening.push(index);
       questions.push([]);
+      angles.push([]);
     } else {
       const pending = questions[opening.length];
       if (text === '?') pending.push(index);
@@ -63,6 +67,14 @@ export function scriptSites({ code, strings }: Lexed) {
         const question = pending.pop();
         if (question !== undefined) conditionalEnds.set(question, index);
       } else if (text === ',' || text === ';') pending.length = 0;
+      if (typed) {
+        const typeStarts = angles[opening.length];
+        if (text === '<') typeStarts.push(index);
+        else if (text === '>') {
+          const typeStart = typeStarts.pop();
+          if (typeStart !== undefined) typeEnds.set(typeStart, index + 1);
+        } else if (text === ';') typeStarts.length = 0;
+      }
     }
   }
 
@@ -210,12 +222,14 @@ export function scriptSites({ code, strings }: Lexed) {
       const found: Entry[] = [];
       for (let index = 0; index < tokens.length; index++) {
         const { text, literal } = tokens[index];
-        const open = tokens[index + 1];
         const previous = tokens[index - 1]?.text;
-        if (literal || !helpers.has(text) || open?.text !== '(' || open.after === index + 2 ||
-          previous === '.' || previous === 'function' || previous === 'new') continue;
-        for (const [from, to] of items(index + 2, open.after - 1)) {
-          if ((text === 'tv' || (text === 'cva' && from > index + 2)) && isContainer(from, to, '{')) recipe(from, to, text, found);
+        if (literal || !helpers.has(text) || previous === '.' || previous === 'function' || previous === 'new') continue;
+        const openIndex = typeEnds.get(index + 1) ?? index + 1;
+        const open = tokens[openIndex];
+        if (open?.text !== '(' || open.after === openIndex + 1) continue;
+        const start = openIndex + 1;
+        for (const [from, to] of items(start, open.after - 1)) {
+          if ((text === 'tv' || (text === 'cva' && from > start)) && isContainer(from, to, '{')) recipe(from, to, text, found);
           else classes(from, to, 'keys', found);
         }
       }
@@ -255,11 +269,14 @@ export function scriptSites({ code, strings }: Lexed) {
   };
 }
 
-export function vueClassExpression(value: string, offset: number, helpers: ReadonlySet<string>): Entry[] {
-  const sites = scriptSites(lex(value, 'script'));
+export function vueClassExpression({ value, index, offsets }: Entry, helpers: ReadonlySet<string>): Entry[] {
+  const sites = scriptSites(lex(value, 'script'), true);
+  const at = (position: number) => offsets?.[position] ?? index + position;
   return sites.classExpression([0, value.length], true).concat(sites.helperClasses(helpers)).map(entry => ({
     value: entry.value,
-    index: offset + entry.index,
-    ...(entry.offsets && { offsets: entry.offsets.map(index => offset + index) }),
+    index: at(entry.index),
+    ...(entry.offsets || offsets ? {
+      offsets: entry.offsets?.map(at) ?? offsets?.slice(entry.index, entry.index + entry.value.length + 1),
+    } : {}),
   }));
 }

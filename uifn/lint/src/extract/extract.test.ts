@@ -75,6 +75,14 @@ describe('class helpers', () => {
     expect(values('fixture.ts', source).classes).toEqual(['hidden', 'p-1', 'p-2']);
   });
 
+  it.each(['ts', 'tsx'])('reads runtime arguments of typed class helpers in .%s', extension => {
+    const source = `cva<{ tone: Record<string, string> }>('bg-red-500', { variants: { tone: { danger: 'p-[12px]' } } });
+      cn<() => 'ignore', ['also-ignore']>('p-3');`;
+    expect(extract(`fixture.${extension}`, source).classes).toMatchObject(
+      ['bg-red-500', 'p-[12px]', 'p-3'].map(value => ({ value, index: source.indexOf(value) })),
+    );
+  });
+
   it.each([
     "cva('grid', { variants: { cols: { 1: 'p-1', 2: 'p-2' } } })",
     "tv({ variants: { cols: { 1: { icon: 'p-1' }, 2: { icon: 'p-2' } } } })",
@@ -113,6 +121,30 @@ describe('markup sites', () => {
     const source = '<!-- <div class="hidden"> --><div title=class data-lead=class data-class="hidden"' +
       ' class="p-1" className=\'p-2\'>cn("prose") and class="hidden" <a href="https://example.test/class=hidden"></a></div>';
     expect(values(`fixture.${extension}`, source).classes).toEqual(['p-1', 'p-2']);
+  });
+
+  it.each(['html', 'vue', 'svelte', 'astro', 'tsx'])('decodes class attribute references in .%s', extension => {
+    const source = '<div class="p-1&#32;bg-red-500 p-&lsqb;12px&rsqb;" />';
+    const [entry] = extract(`fixture.${extension}`, source).classes;
+    expect(entry.value).toBe('p-1 bg-red-500 p-[12px]');
+    expect(entry.offsets?.[entry.value.indexOf('bg')]).toBe(source.indexOf('bg'));
+    expect(entry.offsets?.[entry.value.indexOf('[')]).toBe(source.indexOf('&lsqb;'));
+  });
+
+  it('decodes Vue class bindings in one pass and maps escaped values back to source', () => {
+    const source = String.raw`<div :class="[&quot;p-&lsqb;12px&rsqb;\ntext-red-500&quot;, &apos;p-&amp;lsqb;8px&apos;]" />`;
+    const [first, second] = extract('fixture.vue', source).classes;
+    expect(first.value).toBe('p-[12px]\ntext-red-500');
+    expect(first.offsets?.[first.value.indexOf('[')]).toBe(source.indexOf('&lsqb;'));
+    expect(first.offsets?.[first.value.indexOf('text-')]).toBe(source.indexOf('text-'));
+    expect(second.value).toBe('p-&lsqb;8px');
+  });
+
+  it('uses decoded whitespace between Svelte class fragments', () => {
+    const source = `<p class="p-1&#32;{ready ? 'p-2' : 'p-3'}&#32;p-4" />`;
+    expect(extract('fixture.svelte', source).classes).toMatchObject(
+      ['p-1', 'p-2', 'p-3', 'p-4'].map(value => ({ value, index: source.indexOf(value) })),
+    );
   });
 
   it('reads Svelte classes inside each and if blocks with exact locations', () => {
@@ -225,6 +257,14 @@ export const page = <main title="cn('hidden')">
     expect(found.styles).toMatchObject([{ property: 'width' }]);
   });
 
+  it('keeps class templates and sibling styles on Astro tags inside expressions', () => {
+    const source = '{items.map(() => <div class=`p-[12px]` style="width: 4px" />)}';
+    expect(extract('fixture.astro', source)).toMatchObject({
+      classes: [{ value: 'p-[12px]', index: source.indexOf('p-[') }],
+      styles: [{ property: 'width', literal: true, valueIndex: source.indexOf('4px') }],
+    });
+  });
+
   it('reads Astro void elements and skips HTML comments inside expressions', () => {
     const source = '<ul>{items.map(i => <li class="p-1"><br class="p-2"><!-- <p class="ignore" /> -->' +
       '<span class="p-3">{i}</span></li>)}</ul><p class="p-4" />';
@@ -281,6 +321,14 @@ describe('style sites', () => {
     ]);
   });
 
+  it('reads variables in unquoted Svelte style directives', () => {
+    const source = '<p style:color=var(--uifn-text)/>';
+    expect(values('fixture.svelte', source).styles).toMatchObject([
+      { property: 'color', value: 'color=var(--uifn-text)', literal: true, valueIndex: source.indexOf('var(') },
+      { kind: 'variable', value: '--uifn-text', index: source.indexOf('--uifn-text') },
+    ]);
+  });
+
   it('reads style shorthand and variable references from conditional results', () => {
     const source = `<p style={{color, background: check('var(--uifn-ignore)') ? 'var(--uifn-active)' : 'var(--uifn-muted)'}} />`;
     expect(values('fixture.jsx', source).styles).toMatchObject([
@@ -310,6 +358,15 @@ describe('style sites', () => {
       { property: 'width', value: 'width: 4px', valueIndex: source.indexOf('4px') },
       { property: 'color', index: source.indexOf('color:') },
       { kind: 'variable', value: '--uifn-color', index: source.indexOf('&#x2d;') },
+    ]);
+  });
+
+  it('decodes named and numeric HTML references without creating CSS declaration boundaries', () => {
+    const source = '<p style="font-family: Caf&eacute;Sans, A&#x1f600;B; color: var(--uifn-text)">';
+    expect(values('fixture.html', source).styles).toMatchObject([
+      { property: 'font-family', value: 'font-family: CaféSans, A😀B', valueIndex: source.indexOf('Caf') },
+      { property: 'color', index: source.indexOf('color:') },
+      { kind: 'variable', value: '--uifn-text', index: source.indexOf('--uifn-text') },
     ]);
   });
 
