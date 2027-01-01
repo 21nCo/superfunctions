@@ -2151,8 +2151,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         });
         if (projection && projection.billingAccount.id !== billingAccount.id) continue;
         const candidate = projection?.checkoutSession;
-        const providerCheckoutId = input.provider === 'dodo' ? state.raw?.checkout_session_id : undefined;
-        const namedCheckout = Boolean(candidate?.providerCheckoutId && providerCheckoutId === candidate.providerCheckoutId);
+        const namedCheckout = Boolean(candidate?.providerCheckoutId && state.raw?.checkout_session_id === candidate.providerCheckoutId);
         const holdsProviderReference = candidate && (
           (state.providerSubscriptionId && candidate.providerSubscriptionId === state.providerSubscriptionId) ||
           (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
@@ -2164,7 +2163,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
             ? state.providerChargeId && !state.providerSubscriptionId
             : input.provider !== 'apple' && input.provider !== 'dodo' && (state.providerSubscriptionId || state.providerChargeId)) &&
           await checkoutReferenceMatchesSession(deps, input.provider, { type: '', raw: {}, billingState: state }, state, candidate);
-        const boundElsewhere = candidate?.providerSubscriptionId && state.providerSubscriptionId &&
+        const boundElsewhere = !(namedCheckout && candidate?.status !== 'succeeded') && candidate?.providerSubscriptionId && state.providerSubscriptionId &&
           candidate.providerSubscriptionId !== state.providerSubscriptionId;
         if (candidate && (candidate.billingAccountId !== billingAccount.id || candidate.provider !== input.provider || boundElsewhere ||
           (!namedCheckout && !holdsProviderReference && !verifiedOpenCheckout))) {
