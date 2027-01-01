@@ -507,6 +507,32 @@ describe('a refund or dispute that carries the product of the payment it takes b
   });
 });
 
+describe('a late first payment', () => {
+  it.each([
+    ['dodo', undefined], ['dodo', null], ['apple', undefined], ['apple', null]
+  ] as const)('keeps the paid price for %s with a %s charge', async (provider, providerChargeId) => {
+    const env = await subscriber(false, false, undefined, undefined, provider);
+    env.now = at('01.200');
+    env.verify = async () => state('basic');
+    expect((await env.verifyCheckout()).ok).toBe(true);
+    await plan(env, 'basic', '05');
+    const { id, metadata } = await env.stored();
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: id }],
+      data: { providerChargeId, metadata: { ...metadata, billfnChargeOccurredAt: at('02') } }
+    });
+    expect((await env.stored()).providerChargeId).toBe(providerChargeId);
+
+    env.now = at('06.200');
+    await env.deliver({
+      ...payment('pay_first'), providerProductId: 'pdt_basic', currentPeriodStart: at('03')
+    }, at('04'), provider === 'apple' ? 'DID_RENEW' : 'payment.succeeded');
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_first' });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_first', planKey: 'basic', priceId: 'price_basic' });
+  });
+});
+
 describe('Apple renewal charges', () => {
   const renewal = (planKey: string, providerChargeId: string, second: string) => ({
     ...state(), providerProductId: `pdt_${planKey}`, providerChargeId, currentPeriodStart: at(second)
@@ -564,6 +590,23 @@ describe('Apple renewal charges', () => {
     expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
     expect(env.approvals.at(-1)?.planKey).toBe(paidPlan);
     expect(env.approvals.at(-1)?.priceId).toBe(paidPlan && `price_${paidPlan}`);
+  });
+
+  it.each([
+    [undefined, 'pay_renewal', '04'], [at('03'), 'pay_renewal', '04'], [at('04.500'), 'pay_first', '04.500']
+  ] as const)('orders a purchase before the stored state time with charge time %s', async (chargeAt, charge, expectedAt) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    const { id, metadata } = await env.stored();
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: id }],
+      data: { metadata: { ...metadata, billfnProviderEventOccurredAt: at('05'), billfnChargeOccurredAt: chargeAt } }
+    });
+    env.now = at('08.200');
+    await env.deliver(renewal('basic', 'pay_renewal', '04'), at('08'), 'DID_RENEW.BILLING_RECOVERY');
+
+    expect((await env.stored()).metadata?.billfnChargeOccurredAt).toBe(at(expectedAt));
+    expect(await refund(env)).toEqual({ status: 200, charge });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: charge, planKey: 'basic', priceId: 'price_basic' });
   });
 
   it('leaves the paid price unknown when a newer plan hides the plan of the late renewal', async () => {

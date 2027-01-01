@@ -5415,7 +5415,9 @@ function chargeFactTime({ price, state }: ApplyVerificationStateInput | RetiredP
 async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
   const { state, price, checkoutSession, providerEventType, refundOrDispute } = input;
   const at = input.occurredAt ?? input.committedAt ?? input.liveStateObservedAt;
-  const order = (key: string) => compareFactTime(subscription, key, key === CHARGE_OCCURRED_AT_METADATA_KEY && providerEventType ? chargeFactTime(input, at) : at);
+  const chargeAt = providerEventType && readString(subscription.metadata ?? {}, CHARGE_OCCURRED_AT_METADATA_KEY)
+    ? chargeFactTime(input, at) : at;
+  const order = (key: string) => compareFactTime(subscription, key, key === CHARGE_OCCURRED_AT_METADATA_KEY ? chargeAt : at);
   const tied = (key: string) => Boolean(subscription.metadata?.[key]) && order(key) === 0;
   const tieLost = Boolean(input.liveStateObservedAt && !input.committedAt) && (tied(PLAN_OCCURRED_AT_METADATA_KEY) || tied(CHARGE_OCCURRED_AT_METADATA_KEY));
   const takesPlan = price && input.namesPlan !== false && order(PLAN_OCCURRED_AT_METADATA_KEY) >= 0 && !tieLost;
@@ -5449,7 +5451,8 @@ async function writeLateFacts(
   const paid = asRecord(current.metadata?.[CHARGE_PRICE_METADATA_KEY]);
   // A late charge has no known price if the row's plan cannot be matched to the payment.
   const unpriced = charge && charge !== current.providerChargeId
-    ? (paid?.providerChargeId === current.providerChargeId && compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0) ||
+    ? (current.providerChargeId && paid?.providerChargeId === current.providerChargeId &&
+        compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0) ||
       (input.price?.provider === 'apple' && (input.price.priceId !== priceId ||
         (input.state.providerProductId && input.state.providerProductId !== input.price.providerProductId)))
     : moved && !charge && paid?.providerChargeId !== providerChargeId;
