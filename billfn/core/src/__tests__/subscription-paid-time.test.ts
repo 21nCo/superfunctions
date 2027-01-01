@@ -305,6 +305,16 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBe(nov4);
   });
 
+  it('gives refunds the time of the first positive charge that arrived after a newer state update', async () => {
+    const { start, event, row, refundTime } = setup();
+    const subscription = await start({ ...active, providerChargeId: 'charge-free', paymentConfirmed: 'nothing_charged' });
+    await event(subscription, nov3, active);
+    await event(subscription, nov4, paid('charge-real'), { occurredAt: nov2 });
+
+    expect(await row(subscription.id)).toMatchObject({ providerChargeId: 'charge-real', status: 'active' });
+    expect(await refundTime('charge-real')).toBe(nov4);
+  });
+
   it('keeps the current unpaid charge when a zero payment from the trial arrives late', async () => {
     const { start, event, row, paidTime } = setup();
     const subscription = await start();
