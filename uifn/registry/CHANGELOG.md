@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.57
+
+- Refresh the UIfn component and adapter versions used by the installer.
+
 ## 0.0.56
 
 - Use the updated UIfn package versions for preset and component installation.

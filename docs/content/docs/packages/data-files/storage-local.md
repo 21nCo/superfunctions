@@ -39,6 +39,8 @@ try {
 
 Use object keys relative to `rootDir`. The adapter supports both upload and download streams. It has no signed URLs or multipart upload API.
 
+Starting in 0.3.2, `statObject` returns the on-disk spelling in `key` and marks the result when it differs from the requested key, for example when `external//a.txt` opens `external/a.txt`. On a miss it throws `STORAGE_NOT_FOUND` with the normalized spelling in `key`, using the on-disk names of any existing path segments. The error includes the original request in `Key` when the storage root exists as a directory.
+
 ## Main exports
 
 - `createLocalStorageAdapter(config)` constructs the adapter. `createLocalStorage` is an alias.

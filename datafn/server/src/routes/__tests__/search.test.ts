@@ -44,6 +44,12 @@ function enableNativeSearch(db: any): void {
   db.capabilities.operations.fulltext = true;
 }
 
+async function createTasks(db: any, count: number): Promise<void> {
+  for (let i = 0; i < count; i++) {
+    await db.create({ model: "tasks", data: { id: `t${i}`, title: "test" }, namespace: "datafn" });
+  }
+}
+
 describe("TV-HTTP-001: POST /datafn/search — basic routing", () => {
   let server: any;
   let db: any;
@@ -52,6 +58,7 @@ describe("TV-HTTP-001: POST /datafn/search — basic routing", () => {
   beforeEach(async () => {
     db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
 
     await db.create({ model: "tasks", data: { id: "t1", title: "hello world", status: "active" }, namespace: "datafn" });
 
@@ -307,6 +314,7 @@ describe("TV-VLIM-005: limitPerResource validation", () => {
   beforeEach(async () => {
     const db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
     const searchProvider = makeSearchProvider({ searchAll: vi.fn().mockResolvedValue([]) });
     server = await createDatafnServer({ allowUnknownResources: true, schema, database: db, searchProvider });
   });
@@ -315,19 +323,22 @@ describe("TV-VLIM-005: limitPerResource validation", () => {
     const provider = makeSearchProvider({ searchAll: vi.fn().mockResolvedValue([]) });
     const db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
+    await createTasks(db, 1001);
     server = await createDatafnServer({ allowUnknownResources: true, schema, database: db, searchProvider: provider });
 
     const req = new Request("http://localhost/datafn/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "test", limitPerResource: 1001 }),
+      body: JSON.stringify({ query: "test", limit: 2000, limitPerResource: 1001 }),
     });
 
     const res = await server.router.handle(req);
     const body = await readJson(res);
 
     expect(body.ok).toBe(true);
-    expect((provider.searchAll as any).mock.calls[0][0].limitPerResource).toBe(1000);
+    expect(body.result.results).toHaveLength(1000);
+    expect(provider.searchAll).not.toHaveBeenCalled();
   });
 
   it("accepts limitPerResource of exactly 1000", async () => {
@@ -362,6 +373,8 @@ describe("TV-VLIM-005: limitPerResource validation", () => {
     const provider = makeSearchProvider({ searchAll: vi.fn().mockResolvedValue([]) });
     const db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
+    await createTasks(db, 10_001);
     server = await createDatafnServer({ allowUnknownResources: true, schema, database: db, searchProvider: provider });
 
     const req = new Request("http://localhost/datafn/search", {
@@ -374,7 +387,8 @@ describe("TV-VLIM-005: limitPerResource validation", () => {
     const body = await readJson(res);
 
     expect(body.ok).toBe(true);
-    expect((provider.searchAll as any).mock.calls[0][0].limit).toBe(10000);
+    expect(body.result.results).toHaveLength(10000);
+    expect(provider.searchAll).not.toHaveBeenCalled();
   });
 });
 
@@ -431,10 +445,11 @@ describe("TV-VLIM-006: filter complexity caps", () => {
   });
 });
 
-describe("TV-SRV-002: search option validation and forwarding", () => {
-  it("forwards prefix/fuzzy/fieldBoosts to provider.searchAll", async () => {
+describe("TV-SRV-002: search option validation", () => {
+  it("accepts prefix/fuzzy/fieldBoosts without asking the provider", async () => {
     const db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
     await db.create({
       model: "tasks",
       data: { id: "t-opt", title: "option test", status: "active" },
@@ -465,11 +480,8 @@ describe("TV-SRV-002: search option validation and forwarding", () => {
     const body = await readJson(res);
 
     expect(body.ok).toBe(true);
-    expect((provider.searchAll as any).mock.calls[0][0]).toMatchObject({
-      prefix: true,
-      fuzzy: 0.2,
-      fieldBoosts: { title: 2 },
-    });
+    expect(body.result.results).toMatchObject([{ resource: "tasks", id: "t-opt" }]);
+    expect(provider.searchAll).not.toHaveBeenCalled();
   });
 
   it("rejects non-boolean prefix with canonical error", async () => {

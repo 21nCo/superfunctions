@@ -14,6 +14,7 @@ const schema: DatafnSchema = {
       name: "tasks",
       version: 1,
       fields: [{ name: "title", type: "string", required: true }],
+      permissions: { read: { fields: ["title"] } },
     },
   ],
 };

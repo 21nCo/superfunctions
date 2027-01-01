@@ -584,6 +584,9 @@ Policies pin themselves to a target via `policy.storageTarget` and `policy.artif
 
 - Proxy mode (`uploadPart`) is mandatory. Even if every storage adapter you use supports signed URLs, filefn falls back to proxy mode when `getSignedUrl` returns "not supported."
 - `getSignedUrl` should respect `responseHeaders` for `Content-Disposition` overrides where possible (S3, GCS via signed URL parameters).
+- Adapters that rewrite keys should return the key they use as `key` from `statObject` and on its not-found error, with the same answer when asked about that key directly.
+- If the reported key is private to the adapter, return an object-specific not-found error or an error with code `STORAGE_INVALID_KEY` when asked about it. After a not-found response, including a `404` with `Key` matching the probe, or an answer that names a third key, FileFn checks the original key again. A new import requires the same `key`, `lastModifiedAt`, `etag` and `size` in both answers. If either answer lacks `lastModifiedAt` or `etag`, the new import fails and can be tried again.
+- An adapter that answers with another public key should mark that answer as the local adapter does, with `[Symbol.for("@superfunctions/storage-local/canonical-key")]: { requestedKey, key }`, so that FileFn refuses the second spelling without asking again. Without the mark one case stays open on a third-party adapter: an object that is deleted and put back with the same bytes within one tick of the storage clock looks unchanged and can be imported under a second key.
 - Adapters that share buckets across tenants must enforce path prefix isolation in their bucket policy — filefn computes paths from policies, not from caller-controlled input, but defence in depth helps.
 
 ## See also
@@ -8928,6 +8931,7 @@ filefn follows semver. The `@filefn/server` version is the spine of these notes.
 
 PyPI installs `filefn` 0.2.1 (Python 3.10 or later). What the Python entries describe for 0.3.x is not released yet.
 
+- **Breaking for imports from storage that rewrites keys.** New imports under a second spelling fail with `400 FILEFN_INVALID_REQUEST`. Use the key in `details.storageKey` when the error provides one. Previously finished imports still return their file. An unfinished import can resume for the same owner and tenant when neither spelling belongs to an upload. Update with `@superfunctions/storage-local` 0.3.2, whose stat reports the stored key. When probing a private key returns not-found or a third key, both answers for the original key must include matching `lastModifiedAt` and `etag` values. If either value is missing, FileFn refuses the new import and asks the caller to try again. Existing rows that name the same file under different spellings remain vulnerable to deletes and cleanup.
 - **Python `filefn` 0.3.2 (schema version 3):** uploads keep their idempotency key in the new nullable, unique column `scopedIdempotencyKey`, the one `@filefn/server` 0.10.0 uses. Add the column and its unique index before you start this version. Keys that an earlier version stored in `idempotencyKey` are still read, but that column is no longer written. A repeated init of a session that is being published now answers `409 FILEFN_UPLOAD_COMPLETION_IN_PROGRESS` with `retryable: true`. A retry of a completed upload answers 409 when its file or version has been deleted, and so does a retry that sends the same `metadata` in another order. An expired session of a 0.7 or 0.8 server that is neither completed nor being published no longer holds its key, so its retry starts a new upload; the old session, its version and the file stay as they were.
 - **Python `filefn`:** in a database shared with `@filefn/server`, artifact reads refuse a row that server wrote when its generation mark is missing or differs from the mark of its version, and never return that server's internal rows or the mark itself. Artifacts written by Python have no mark and stay readable through the Python server. `@filefn/server` does not return them for a file that has a mark, and processing the file again in Python does not change that until a later Python release writes the mark; use one server to process the files of a shared database until then. An adapter for a shared database must return the `generationId` column of `fileArtifacts`.
 - `@filefn/server` renders SVG images from their raster artifacts. For an `image/svg+xml` version, the `thumbnail`, `preview` and `full` render intents name its `thumbnail-small`/`thumbnail-medium`, `thumbnail-large`/`render-full` and `render-full`/`thumbnail-large` PNG artifacts when they exist. Before, `preview` looked only for `thumbnail-large` and `full` always returned the original, which is served as a download. Without artifacts the descriptors are unchanged. The `download` intent and every original download still serve the SVG as an `application/octet-stream` attachment. The SVG check ignores case and parameters. The new `fileFn.services.processing.backfillMissingRenders({ mimeTypes, limit, after })` triggers processing for current versions stored before they could be rendered, SVGs by default. It skips versions that already have a `render-full` artifact and pages with a cursor. It is safe to re-run and never changes or deletes originals. See [Processing › Backfilling existing versions](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/features/processing.md#backfilling-existing-versions).
@@ -10762,7 +10766,7 @@ actor/scope to FileFn's domain context rather than bypassing these checks.
 `fileFn.services.files.importObject(input)` (`@filefn/server` 0.6.0) registers an
 object that is already in storage, for example one copied from another bucket
 during a migration, as a new file and version. It does not copy, read or move
-the object; it checks it with one HEAD (`statObject`). It is a trusted
+the object. It checks for it with `statObject`. It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
@@ -10812,6 +10816,31 @@ follow these rules; finish the update before you import again.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
+
+So does a new import of a key that storage keeps under another spelling. The local
+adapter treats `external//a.txt` as `external/a.txt` and, on a case-insensitive
+file system, treats `external/A.txt` as that same file. The error's
+`details.storageKey` gives the spelling to use. A previously registered import
+still returns its file. An unfinished import can resume for the same owner and
+tenant when neither the requested key nor the key storage reports belongs to an
+upload. Existing rows
+that share a stored file under different spellings remain vulnerable to deletion
+or cleanup of that file.
+
+The local adapter confirms a different spelling in its first `statObject`
+answer. S3, R2 and GCS return the requested key, so they also take one stat.
+FileFn checks an unconfirmed spelling from another adapter with a second
+stat and rechecks the requested key if that probe reports the object missing or
+answers with a third key.
+A new import then goes on only if both answers for the requested key give the
+same `key`, `lastModifiedAt`, `etag` and `size`. If a value differs or either
+answer lacks `lastModifiedAt` or `etag`, it fails with
+`400 FILEFN_INVALID_REQUEST` before anything is written; try it again.
+On Linux the local adapter reads directories along the
+key's path. It needs read permission on those directories, and large directories
+can slow the lookup. The permission is also needed when an upload is completed.
+Update `@filefn/server` and `@superfunctions/storage-local` (0.3.2 or later)
+together.
 
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({
@@ -11379,10 +11408,26 @@ Framework-agnostic render-intent resolver utilities for filefn clients.
 npm install @filefn/viewer
 ```
 
+The npm package supports the direct examples on this page. The scoped cache setup, including `createViewerResolver(client, options)` and `resolveViewerSource({ resolver, ... })`, is unreleased. To use it, build both SDKs from the same [Superfunctions `dev` checkout](https://github.com/21nCo/superfunctions/tree/dev). Run these commands from the checkout root with Node.js 22 and the repository's pnpm version.
+
+```bash
+pnpm --filter '@filefn/client...' --filter '@filefn/viewer...' install --frozen-lockfile
+pnpm --filter @filefn/client --filter @filefn/viewer run build
+filefn_packages=$(mktemp -d)
+pnpm -C filefn/client pack --out "$filefn_packages/filefn-client.tgz"
+pnpm -C filefn/viewer pack --out "$filefn_packages/filefn-viewer.tgz"
+```
+
+In the same shell, change to your app's directory and install the two tarballs before using the scoped example below.
+
+```bash
+npm install "$filefn_packages/filefn-client.tgz" "$filefn_packages/filefn-viewer.tgz"
+```
+
 `@filefn/viewer` ships two helpers that sit on top of any `FileFnClientLike` instance:
 
-- `createViewerResolver(client)` — bare resolver wrapping `client.resolveRenderable`.
-- `resolveViewerSource({ client, fileId, intent, versionId?, preferLocal? })` — turns a `RenderDescriptor` into a `ViewerSource` with `revoke?()` for blob cleanup.
+- `createViewerResolver(client, options?)` — wraps `client.resolveRenderable` and accepts an optional host-created descriptor cache.
+- `resolveViewerSource({ client, fileId, intent, versionId?, preferLocal? })` — turns a `RenderDescriptor` into a `ViewerSource` with `revoke?()` for blob cleanup. Pass `resolver` in place of `client` to use a resolver created by `createViewerResolver`.
 
 ## `createViewerResolver`
 
@@ -11400,7 +11445,7 @@ const descriptor = await resolver.resolve({
 });
 ```
 
-`resolver.resolve` is identical to `client.resolveRenderable`. The wrapper exists so non-`@filefn/client` consumers (e.g. a custom HTTP client in your app) can implement `FileFnClientLike` and plug into the same UI helpers.
+Without a cache, `resolver.resolve` forwards requests to `client.resolveRenderable`. A custom HTTP client can implement `FileFnClientLike` and use the same helpers.
 
 ```ts
 interface FileFnClientLike {
@@ -11412,6 +11457,56 @@ interface FileFnClientLike {
   }): Promise<RenderDescriptor>;
 }
 ```
+
+To opt in, create a dedicated `createDownloadDescriptorCache` for the resolver. With an active signed-in scope, remote `preview` and `download` requests go through this cache. Requests for the current version (no `versionId`) use the scoped loader every time. A pinned descriptor can be reused while it is ready, has a remote source and remains within its allowed lifetime. With no active scope, or for `thumbnail`, `full` or `preferLocal: true` requests, the resolver calls the client directly.
+
+The host supplies the session scope and credentials. Select the FileFn authority, principal and optional tenant from trusted host state. Return `null` from `getScope` when signed out, and use a fresh session generation for each authenticated session. In `subscribeScope`, notify the cache synchronously after each change to that state and return a function that removes the listener. Each notification lets the cache clear old entries and invalidate in-flight results, including when the host switches away from a tenant and back between lookups.
+
+The authenticated loader uses the request's scope-bound credentials and `credentials` mode. It must honor the supplied abort signal and enforce its own deadline. The cache's `timeoutMs` is for the built-in transport only. If the cache has no `verifyBinding` callback, the loader must verify which session authorized the response and return that scope as `authenticatedScope`. If the host configures `verifyBinding` to verify the response's session binding, the loader may omit `authenticatedScope`. Copying the requested scope into an unverified response does not establish a binding.
+
+```ts
+import {
+  createDownloadDescriptorCache,
+  type DownloadDescriptorAuthHeadersProvider,
+  type DownloadDescriptorResolver,
+  type PolledDownloadDescriptorCacheScope,
+} from "@filefn/client";
+import {
+  createViewerResolver,
+  resolveViewerSource,
+  type FileFnClientLike,
+  type RenderDescriptor,
+} from "@filefn/viewer";
+
+// Supply these from your app's client, session and authenticated render transport.
+declare const client: FileFnClientLike;
+declare const getScope: () => PolledDownloadDescriptorCacheScope | null;
+declare const subscribeScope: (onScopeChange: () => void) => () => void;
+declare const getAuthHeaders: DownloadDescriptorAuthHeadersProvider;
+declare const loadAuthenticatedRender: DownloadDescriptorResolver<RenderDescriptor>;
+declare const fileId: string;
+declare const versionId: string;
+
+const resolver = createViewerResolver(client, {
+  createDescriptorCache: ({ validate, shouldCache, wrapLoader }) =>
+    createDownloadDescriptorCache({
+      getScope,
+      subscribeScope,
+      getAuthHeaders,
+      validate,
+      shouldCache,
+      resolve: wrapLoader(loadAuthenticatedRender),
+    }),
+});
+
+const source = await resolveViewerSource({ resolver, fileId, versionId, intent: "preview" });
+
+// When the host tears down this viewer:
+source.revoke?.();
+resolver.dispose();
+```
+
+Pass the supplied `validate` and `shouldCache` policy to the cache and use `wrapLoader` to check the descriptor against the requested file, pinned version and intent before storage. Return `descriptor` and any accompanying fields as plain data. If `descriptor` is a getter, the wrapper rejects the response without calling the getter, even if its first read would match the request. The rejected response creates no cache entry, so a retry can call the loader again. For reuse, supply an authoritative `expiresAt` or `ttlMs` in the loader result, or configure a host lifetime bound tied to the signer. Call `dispose()` when tearing down the viewer or replacing its resolver to clear the dedicated cache and invalidate pending results.
 
 ## `resolveViewerSource`
 

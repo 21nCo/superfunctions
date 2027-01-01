@@ -172,6 +172,25 @@ function trialCheckouts(plans: Array<{ planKey: string; family?: string; provide
 
 describe('Dodo checkout trials', () => {
   it.each([
+    { first: 'active', later: 'failed', projected: 'failed', nextDays: 0 },
+    { first: 'active', later: 'test-unknown-status', projected: 'pending', nextDays: 0 },
+    { first: 'failed', later: 'expired', projected: 'expired', nextDays: 7 }
+  ])('keeps the checkout trial decision through $first and $later', async ({ first, later, projected, nextDays }) => {
+    const { api, billfn } = trialCheckouts([{ planKey: 'basic', providerProductId: monthlyPrice.providerProductId }]);
+    const input = { subject: { principalId: 'test-trial-history-account' }, planKey: 'basic', provider: 'dodo' as const };
+    const started = await billfn.createCheckout(input);
+    if (!started.ok) throw new Error('expected checkout');
+    const verification = { subject: input.subject, checkoutSessionId: started.data.checkoutSession.checkoutSessionId };
+    for (const [status, expected] of [[first, first], [later, projected]]) {
+      api.update({ status, trial_period_days: 7 });
+      expect(await billfn.verifyCheckout(verification)).toMatchObject({ ok: true, data: { subscription: { status: expected } } });
+    }
+    expect(await billfn.createCheckout(input)).toMatchObject({ ok: true, data: { trialApplied: nextDays > 0 } });
+    expect(JSON.parse(String(vi.mocked(api.fetchMock).mock.lastCall?.[1]?.body)).subscription_data)
+      .toEqual({ trial_period_days: nextDays });
+  });
+
+  it.each([
     { grouping: 'shared family', family: 'nucleus-pro', siblingTrialDays: 0 },
     { grouping: 'plan keys by default', family: undefined, siblingTrialDays: 7 }
   ])('applies a trial once per account with $grouping', async ({ family, siblingTrialDays }) => {

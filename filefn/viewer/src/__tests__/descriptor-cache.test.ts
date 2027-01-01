@@ -364,6 +364,24 @@ describe('scoped viewer descriptor resolution', () => {
     resolver.dispose();
   });
 
+  it('rejects a descriptor getter that would match on its first read', async () => {
+    const { cache, resolve, resolver } = setup();
+    const matching = render(request);
+    const readDescriptor = vi.fn()
+      .mockReturnValueOnce(matching)
+      .mockReturnValue({ ...matching, fileId: 'file_other' });
+    const response = Object.defineProperty(loaderAnswer(), 'descriptor', { get: readDescriptor });
+    resolve.mockResolvedValueOnce(response);
+
+    await expect(resolver.resolve(request)).rejects.toThrow('"descriptor" is a getter');
+    expect(readDescriptor).not.toHaveBeenCalled();
+    expect(cache.size).toBe(0);
+    expect(await resolver.resolve(request)).toEqual(matching);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(cache.size).toBe(1);
+    resolver.dispose();
+  });
+
   it.each(['authority', 'principalId', 'tenantId', 'sessionGeneration'])(
     'refuses a scope that inherits %s instead of dropping it', async (key) => {
       const { policy, resolver } = setup();

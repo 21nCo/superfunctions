@@ -62,7 +62,7 @@ function isDirectField(name: string): boolean {
     !["*", "#", "*#", "__proto__", "prototype", "constructor"].includes(name);
 }
 
-function resolveSchemaFields(
+export function resolveSchemaFields(
   schema: DatafnSchema,
   resource: DatafnResourceSchema,
   allowUnknownResources: boolean,

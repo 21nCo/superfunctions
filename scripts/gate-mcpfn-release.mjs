@@ -101,8 +101,8 @@ function verifyMcpSdkSecurityPolicy() {
     "mcpfn/cli": "1.32.2",
   };
   const expectedOverrides = {
-    "fast-uri": "3.1.9",
-    nanoid: "3.3.18",
+    "fast-uri@3": "3.1.9",
+    nanoid: "3.3.20",
   };
   const resolvedVersions = Object.fromEntries(
     Object.keys(expectedVersions).map((packagePath) => {
