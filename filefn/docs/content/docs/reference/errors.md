@@ -102,5 +102,5 @@ Wire-format envelope:
 
 ## See also
 
-- [Routes](./routes) — per-route error matrix.
-- [Envelopes](./envelopes) — wire-format details.
+- [Routes](https://filefn.com/docs/reference/routes) — per-route error matrix.
+- [Envelopes](https://filefn.com/docs/reference/envelopes) — wire-format details.

@@ -30,8 +30,14 @@ import {
   AUTHFN_BODY_READ_TIMEOUT_MS,
   AUTHFN_MAX_BODY_BYTES,
   assertAuthRequestBodyLimit,
-  getOAuthBodyPolicy
+  getOAuthBodyPolicy,
+  readAuthRequestBody
 } from '../http/body-limit.js';
+import {
+  matchOAuthCredentialEndpoint,
+  readOAuthCredential,
+  type OAuthCredentialEndpoint
+} from './credential-placement.js';
 import { emitAuthEvent, eventRequestId } from './observability.js';
 import { createProtectedRouteHandler, type AuthFnGatewayProtectedRoutesOptions } from './gateway-protected-routes.js';
 
@@ -217,6 +223,12 @@ export interface AuthFnCanonicalGatewayOptions<TTarget> {
   protectedRoutes?: AuthFnGatewayProtectedRoutesOptions;
   /** OAuth provider operations served by the regional cells, for ingress error formatting. */
   oauthBodyErrorOperations?: readonly ('oauthRegister' | 'oauthDeviceAuthorization')[];
+  /**
+   * Answers OAuth token and revocation requests that have no region in the OAuth format instead
+   * of the AuthFn envelope. Use it with `createAuthFnOAuthRequestIdentityResolver`; any grant but
+   * `authorization_code` and `refresh_token` gets `unsupported_grant_type`. Defaults to false.
+   */
+  oauthCredentialErrors?: boolean;
   assertionTtlSeconds?: number;
   /**
    * How the routing assertion binds the forwarded method, path, query, and body.
@@ -326,6 +338,8 @@ type SignedRoutingPayload = RoutingAssertion | RoutingMismatchAssertion;
 type PlacementCacheMode = 'use' | 'active' | 'bypass';
 type BoundedRead<T> = { settled: true; value: T } | { settled: false; reason: 'aborted' | 'deadline' };
 
+class PlacementIdentityMismatchError extends AuthFnPlacementDirectoryUnavailableError {}
+
 interface ResourceFailure {
   /** The request reached a cell, which may have executed it. */
   dispatched?: boolean;
@@ -337,6 +351,7 @@ interface ResourceFailure {
 function cellRefusalError(marker: string): AuthFnError {
   if (marker === 'absent') return new AuthFnRegionNotFoundError('Identity placement is not active');
   if (marker === 'moving') return new AuthFnPlacementMovingError(undefined, { executionStarted: false });
+  if (marker === 'identity-mismatch') return new PlacementIdentityMismatchError();
   if (marker === 'unavailable') return new AuthFnPlacementDirectoryUnavailableError();
   return new AuthFnRoutingCellUnavailableError();
 }
@@ -398,8 +413,13 @@ export function createStoreBackedAuthFnPlacementDirectory(
     throw new AuthFnConfigError('AuthFn placement requires compareAndSet support');
   }
   return {
-    async get(identityKey) {
-      return parsePlacement(await store.get(placementKey(identityKey)));
+    async get(identityKey, { rejectUnreadable = false } = {}) {
+      const raw = await store.get(placementKey(identityKey));
+      const placement = parsePlacement(raw);
+      if (rejectUnreadable && raw !== null && placement?.identityKey !== identityKey) {
+        throw new AuthFnPlacementDirectoryUnavailableError();
+      }
+      return placement;
     },
     async putIfAbsent(placement) {
       validatePlacement(placement);
@@ -535,6 +555,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
       || classifyAuthFnRoute(request, basePath).scope === 'global';
   }
 
+  function oauthEndpointOf(request: Request): OAuthCredentialEndpoint | null {
+    return matchOAuthCredentialEndpoint(request, basePath);
+  }
+
   function classifyResource(request: Request, pathname: string): AuthFnRouteClassification | null {
     if (!resourceRoutes || isAuthFnPath(request, pathname)) return null;
     const label = resourceRoutes.classify(request);
@@ -585,8 +609,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
   async function loadPlacement(
     identityKey: string,
     cacheMode: PlacementCacheMode,
-    abandoned?: AbortSignal
+    abandoned?: AbortSignal,
+    oauthDeadline?: number
   ): Promise<AuthFnIdentityPlacement | null> {
+    const rejectUnreadable = oauthDeadline !== undefined;
     const cached = cache.get(identityKey);
     if (
       cacheMode !== 'bypass'
@@ -594,15 +620,12 @@ export function createAuthFnCanonicalGateway<TTarget>(
       && cached.expiresAt > now().getTime()
       && (cacheMode === 'use' || cached.placement.state === 'active')
     ) {
+      assertPlacementIdentity(identityKey, cached.placement);
+      if (rejectUnreadable) validatePlacement(cached.placement, true);
       return cached.placement;
     }
-    let placement: AuthFnIdentityPlacement | null;
-    try {
-      placement = await options.placementDirectory.get(identityKey);
-    } catch {
-      throw new AuthFnPlacementDirectoryUnavailableError();
-    }
-    if (abandoned?.aborted) return placement;
+    const placement = await readDirectoryPlacement(options.placementDirectory, identityKey, rejectUnreadable);
+    if (abandoned?.aborted || (oauthDeadline !== undefined && Date.now() >= oauthDeadline)) return placement;
     if (placement) cachePlacement(identityKey, placement);
     else cache.delete(identityKey);
     return placement;
@@ -614,7 +637,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
     cacheMode: PlacementCacheMode,
     abandoned?: AbortSignal
   ): Promise<AuthFnIdentityPlacement> {
-    const existing = await loadPlacement(identity.identityKey, cacheMode, abandoned);
+    const existing = oauthEndpointOf(request)
+      ? await readOAuthRouting(request, (signal, deadline) => loadPlacement(identity.identityKey, cacheMode, signal, deadline))
+      : await loadPlacement(identity.identityKey, cacheMode, abandoned);
     if (existing) return requireActivePlacement(existing);
     if (!identity.allowInitialPlacement) {
       throw new AuthFnRegionNotFoundError('Identity placement is not active');
@@ -641,8 +666,10 @@ export function createAuthFnCanonicalGateway<TTarget>(
     } catch {
       throw new AuthFnPlacementDirectoryUnavailableError();
     }
-    const placement = result.inserted ? claimed : result.existing;
-    if (!placement) throw new AuthFnPlacementDirectoryUnavailableError('Placement claim returned no record');
+    const record = result.inserted ? claimed : result.existing;
+    if (!record) throw new AuthFnPlacementDirectoryUnavailableError('Placement claim returned no record');
+    const placement = clonePlacement(record);
+    assertPlacementIdentity(identity.identityKey, placement);
     cachePlacement(identity.identityKey, placement);
     await emit(options, request, result.inserted ? 'authfn.routing.placement_claimed' : 'authfn.routing.placement_lookup', {
       outcome: result.inserted ? 'success' : 'validated',
@@ -650,50 +677,6 @@ export function createAuthFnCanonicalGateway<TTarget>(
       epoch: placement.epoch
     });
     return requireActivePlacement(placement);
-  }
-
-  /**
-   * Runs a placement read bounded by the client's abort signal and a deadline. When the bound
-   * wins, the read is abandoned: it keeps running but never writes the cache.
-   */
-  async function boundedPlacementRead<T>(
-    read: (abandoned: AbortSignal) => Promise<T>,
-    signal: AbortSignal,
-    deadline: number
-  ): Promise<BoundedRead<T>> {
-    if (signal.aborted) return { settled: false, reason: 'aborted' };
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return { settled: false, reason: 'deadline' };
-    const abandon = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let onAbort: (() => void) | undefined;
-    const interrupted = new Promise<BoundedRead<T>>((resolve) => {
-      // The read is abandoned the moment the bound fires, so a read settling in the same turn
-      // cannot write the cache.
-      onAbort = () => {
-        abandon.abort();
-        resolve({ settled: false, reason: 'aborted' });
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(() => {
-        abandon.abort();
-        resolve({ settled: false, reason: 'deadline' });
-      }, remaining);
-    });
-    try {
-      const result = await Promise.race([
-        read(abandon.signal).then((value): BoundedRead<T> => ({ settled: true, value })),
-        interrupted
-      ]);
-      if (!result.settled) abandon.abort();
-      return result;
-    } catch (error) {
-      abandon.abort();
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    }
   }
 
   /**
@@ -736,12 +719,15 @@ export function createAuthFnCanonicalGateway<TTarget>(
       cache.delete(identityKey);
       return resourceError(ingress, error);
     }
+    if (error instanceof PlacementIdentityMismatchError) return resourceError(ingress, error);
     const read = await boundedPlacementRead(
-      (abandoned) => loadPlacement(identityKey, 'bypass', abandoned).catch(() => undefined),
+      (abandoned) => loadPlacement(identityKey, 'bypass', abandoned).catch((failure: unknown) =>
+        failure instanceof PlacementIdentityMismatchError ? failure : undefined),
       ingress.signal,
       deadline
     );
     const current = read.settled ? read.value : undefined;
+    if (current instanceof PlacementIdentityMismatchError) return resourceError(ingress, current);
     let settled = error;
     if (current === null || current?.state === 'tombstoned') {
       settled = new AuthFnRegionNotFoundError('Identity placement is not active');
@@ -842,6 +828,18 @@ export function createAuthFnCanonicalGateway<TTarget>(
           ? fail(new AuthFnRoutingCellUnavailableError(), true)
           : fail(cellRefusalError(inactive));
       }
+      // The directory decides whether a placement refused as absent has since become active.
+      if (oauthEndpointOf(ingress) && ['absent', 'moving', 'unavailable', 'identity-mismatch'].includes(inactive)) {
+        cancelBody(response.body);
+        if (inactive === 'absent') {
+          const current = await readOAuthRouting(ingress, (signal, deadline) => loadPlacement(identity.identityKey, 'bypass', signal, deadline));
+          if (current) {
+            requireActivePlacement(current);
+            return fail(new AuthFnPlacementDirectoryUnavailableError());
+          }
+        }
+        return fail(cellRefusalError(inactive));
+      }
     }
     const mismatchToken = response.headers.get(MISMATCH_HEADER);
     const resourceFamily = classification.family === 'resource';
@@ -919,6 +917,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
         return jsonError(request, error);
       }
       const classification = resource ?? classifyAuthFnRoute(request, basePath);
+      const oauthEndpoint = oauthEndpointOf(request);
+      const oauthErrors = options.oauthCredentialErrors ? oauthEndpoint : null;
+      let invalidGrant = 'Authorization code is invalid';
       try {
         let resourceIdentity: RoutedGatewayIdentity | null = null;
         let resourcePlacement: AuthFnIdentityPlacement | null = null;
@@ -981,11 +982,13 @@ export function createAuthFnCanonicalGateway<TTarget>(
               deadline: interrupted ? 0 : bodyDeadline
             });
           }
-        } else {
+        } else if (!oauthErrors) {
           const bodyError = await checkGatewayBody(request, url.pathname, basePath, oauthBodyErrorOperations);
           if (bodyError) return bodyError;
         }
-        const sanitizedRequest = stripClientGatewayHeaders(request);
+        const sanitizedRequest = oauthErrors
+          ? new Request(request, { body: await readAuthRequestBody(request), headers: strippedGatewayHeaders(request.headers) })
+          : stripClientGatewayHeaders(request);
         sanitizedRequest.headers.set('x-request-id', resolveRequestId(request));
         if (classification.scope === 'global') {
           if (!options.handleGlobal) {
@@ -998,8 +1001,14 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resourceIdentity) {
           normalizedIdentity = resourceIdentity;
         } else {
-          const identity = await options.resolveIdentity(sanitizedRequest.clone(), classification);
+          const resolve = async () => options.resolveIdentity(sanitizedRequest.clone(), classification);
+          if (oauthErrors) {
+            const { parameter } = await readOAuthCredential(sanitizedRequest.clone(), oauthErrors);
+            if (parameter === 'refresh_token') invalidGrant = 'Refresh token is invalid';
+          }
+          const identity = oauthEndpoint ? await readOAuthRouting(request, resolve) : await resolve();
           if (!identity?.identityKey?.trim()) {
+            if (oauthErrors) throw new AuthFnRegionNotFoundError('Credential has no region');
             return jsonError(request, new AuthFnValidationError('A trusted identity routing key is required'));
           }
           const identityKey = identity.identityKey.trim();
@@ -1016,7 +1025,9 @@ export function createAuthFnCanonicalGateway<TTarget>(
         // Failures answer with the client's request; resource failures settle against the directory.
         const fail = resource
           ? (error: unknown, dispatched?: boolean) => settleResourceFailure(request, routedIdentityKey, error, { dispatched })
-          : (error: unknown) => jsonError(request, error);
+          : (error: unknown) => oauthErrors
+            ? oauthCredentialError(request, oauthErrors, invalidGrant, error)
+            : jsonError(request, error);
         return await forward(sanitizedRequest, normalizedIdentity, placement, 0, classification, fail, request);
       } catch (error) {
         const code = readErrorCode(error);
@@ -1037,6 +1048,7 @@ export function createAuthFnCanonicalGateway<TTarget>(
         if (resource) cancelBody(request.body);
         // An identity without an active placement looks like an unknown credential.
         if (resource && code === 'AUTHFN_REGION_NOT_FOUND') return resourceChallenge(request);
+        if (oauthErrors) return oauthCredentialError(request, oauthErrors, invalidGrant, error);
         return resource ? resourceError(request, error) : jsonError(request, error);
       }
     },
@@ -1099,19 +1111,104 @@ async function checkGatewayBody(
     ) {
       throw error;
     }
-    return Response.json({
-      error: oauth.errorCode,
-      error_description: error.status === 413 ? oauth.sizeError : error.message
-    }, {
-      status: 400,
-      headers: {
-        'cache-control': 'no-store',
-        pragma: 'no-cache',
-        'x-request-id': resolveRequestId(request)
-      }
-    });
+    return oauthErrorJson(request, 400, oauth.errorCode, error.status === 413 ? oauth.sizeError : error.message);
   }
   return undefined;
+}
+
+/**
+ * Runs a placement read bounded by the client's abort signal and a deadline. When the bound
+ * wins, the read is abandoned: it keeps running but never writes the cache.
+ */
+async function boundedPlacementRead<T>(
+  read: (abandoned: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+  deadline: number
+): Promise<BoundedRead<T>> {
+  if (signal.aborted) return { settled: false, reason: 'aborted' };
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return { settled: false, reason: 'deadline' };
+  const abandon = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const interrupted = new Promise<BoundedRead<T>>((resolve) => {
+    // The read is abandoned the moment the bound fires, so a read settling in the same turn
+    // cannot write the cache.
+    onAbort = () => {
+      abandon.abort();
+      resolve({ settled: false, reason: 'aborted' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
+      abandon.abort();
+      resolve({ settled: false, reason: 'deadline' });
+    }, remaining);
+  });
+  try {
+    const result = await Promise.race([
+      read(abandon.signal).then((value): BoundedRead<T> => ({ settled: true, value })),
+      interrupted
+    ]);
+    if (!result.settled) abandon.abort();
+    return result;
+  } catch (error) {
+    abandon.abort();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function readOAuthRouting<T>(
+  request: Request,
+  read: (abandoned: AbortSignal, deadline: number) => Promise<T>
+): Promise<T> {
+  const deadline = Date.now() + AUTHFN_BODY_READ_TIMEOUT_MS;
+  const result = await boundedPlacementRead(async (abandoned) => {
+    try {
+      return await read(abandoned, deadline);
+    } finally {
+      // A synchronous lookup can settle before the queued timeout callback runs.
+      if (Date.now() >= deadline) throw new AuthFnPlacementDirectoryUnavailableError();
+    }
+  }, request.signal, deadline);
+  if (!result.settled) {
+    throw result.reason === 'aborted' ? canceledBodyError() : new AuthFnPlacementDirectoryUnavailableError();
+  }
+  return result.value;
+}
+
+function oauthErrorJson(request: Request, status: number, error: string, description: string): Response {
+  const headers = { 'cache-control': 'no-store', pragma: 'no-cache', 'x-request-id': resolveRequestId(request) };
+  return Response.json({ error, error_description: description }, { status, headers });
+}
+
+/**
+ * The OAuth answer (RFC 6749 5.2, RFC 7009 2.2) to a token or revocation request that ran in no
+ * region. Any other failure, such as an unreachable cell, keeps the AuthFn envelope.
+ */
+function oauthCredentialError(
+  request: Request,
+  endpoint: OAuthCredentialEndpoint,
+  invalidGrant: string,
+  error: unknown
+): Response {
+  const { code, message, details } = toAuthFnError(error);
+  if (code === 'AUTHFN_REGION_NOT_FOUND') {
+    if (endpoint === '/oauth/token') return oauthErrorJson(request, 400, 'invalid_grant', invalidGrant);
+    const headers = { 'cache-control': 'no-store', 'x-request-id': resolveRequestId(request) };
+    return new Response(null, { status: 200, headers });
+  }
+  if (code === 'AUTHFN_VALIDATION_ERROR') {
+    const unsupported = details?.reason === 'unsupported_grant_type';
+    return oauthErrorJson(request, 400, unsupported ? 'unsupported_grant_type' : 'invalid_request', message);
+  }
+  if (code === 'AUTHFN_PLACEMENT_DIRECTORY_UNAVAILABLE' || code === 'AUTHFN_PLACEMENT_MOVING') {
+    const description = 'The authorization server is temporarily unavailable; try again later';
+    return oauthErrorJson(request, 503, 'temporarily_unavailable', description);
+  }
+  return jsonError(request, error);
 }
 
 export interface AuthFnCellPlacementMiddlewareOptions {
@@ -1183,12 +1280,9 @@ export function createAuthFnCellPlacementMiddleware(
       const claimedAt = await claimAssertion(assertion, cell.replayStore, skew);
       unclaimed = false;
       verified = true;
-      let placement: AuthFnIdentityPlacement | null;
-      try {
-        placement = await directory.get(assertion.identityKey);
-      } catch {
-        throw new AuthFnPlacementDirectoryUnavailableError();
-      }
+      const placement = matchOAuthCredentialEndpoint(request, config.basePath)
+        ? await readOAuthRouting(request, () => readDirectoryPlacement(directory, assertion.identityKey, true))
+        : await readDirectoryPlacement(directory, assertion.identityKey);
       if (!placement || placement.state === 'tombstoned') {
         throw new AuthFnRegionNotFoundError('Identity placement is not active');
       }
@@ -1251,7 +1345,8 @@ export function createAuthFnCellPlacementMiddleware(
       // Marks a refusal of a verified request, made before any handler ran, so the gateway
       // settles it against the directory, or an unclaimed nonce, which the gateway never
       // reports as unexecuted. The gateway strips the marker.
-      const inactive = unclaimed ? 'unclaimed' : code === 'AUTHFN_REGION_NOT_FOUND'
+      const inactive = unclaimed ? 'unclaimed' : error instanceof PlacementIdentityMismatchError ? 'identity-mismatch'
+        : code === 'AUTHFN_REGION_NOT_FOUND'
         ? 'absent'
         : code === 'AUTHFN_PLACEMENT_MOVING'
           ? 'moving'
@@ -1709,7 +1804,7 @@ async function createRequestAssertion(
     requestMac: keyedRequestBinding(secret, {
       nonce: base.nonce,
       method: base.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     }).toString('base64url')
   };
@@ -1749,7 +1844,7 @@ async function validateRequestAssertion(
     const expected = keyedRequestBinding(secret, {
       nonce: assertion.nonce,
       method: request.method,
-      pathAndQuery: keyedRequestTarget(request),
+      pathAndQuery: requestPathAndQuery(request),
       bodyDigest
     });
     const actual = Buffer.from(assertion.requestMac, 'base64url');
@@ -1995,13 +2090,31 @@ async function requestBodyDigest(request: Request): Promise<Buffer> {
  * The path and query the keyed binding covers: exactly the WHATWG serialization a Fetch request
  * holds and the router matches. A Python gateway forwards the same form.
  */
-function keyedRequestTarget(request: Request): string {
-  return requestPathAndQuery(request);
-}
-
 function requestPathAndQuery(request: Request): string {
   const url = new URL(request.url);
   return `${url.pathname}${url.search}`;
+}
+
+async function readDirectoryPlacement(
+  directory: AuthFnIdentityPlacementDirectoryAdapter,
+  identityKey: string,
+  rejectUnreadable = false
+): Promise<AuthFnIdentityPlacement | null> {
+  let placement: AuthFnIdentityPlacement | null;
+  try {
+    const record = rejectUnreadable ? await directory.get(identityKey, { rejectUnreadable }) : await directory.get(identityKey);
+    if (rejectUnreadable && record != null && !record) throw new AuthFnPlacementDirectoryUnavailableError();
+    placement = record ? clonePlacement(record) : null;
+  } catch {
+    throw new AuthFnPlacementDirectoryUnavailableError();
+  }
+  assertPlacementIdentity(identityKey, placement);
+  if (placement && rejectUnreadable) validatePlacement(placement, true);
+  return placement;
+}
+
+function assertPlacementIdentity(identityKey: string, placement: AuthFnIdentityPlacement | null): void {
+  if (placement && placement.identityKey !== identityKey) throw new PlacementIdentityMismatchError();
 }
 
 function requireActivePlacement(placement: AuthFnIdentityPlacement): AuthFnIdentityPlacement {
@@ -2012,15 +2125,16 @@ function requireActivePlacement(placement: AuthFnIdentityPlacement): AuthFnIdent
   return placement;
 }
 
-function validatePlacement(placement: AuthFnIdentityPlacement): void {
+function validatePlacement(placement: AuthFnIdentityPlacement, rejectUnreadable = false): void {
   if (
-    !placement.identityKey.trim()
-    || !placement.regionId.trim()
+    typeof placement.identityKey !== 'string' || !placement.identityKey.trim()
+    || typeof placement.regionId !== 'string' || !placement.regionId.trim()
     || !Number.isSafeInteger(placement.epoch)
     || placement.epoch < 1
     || !isPlacementState(placement.state)
     || (typeof placement.updatedAt !== 'string' && !(placement.updatedAt instanceof Date))
   ) {
+    if (rejectUnreadable) throw new AuthFnPlacementDirectoryUnavailableError();
     throw new AuthFnValidationError('Identity placement is invalid');
   }
 }

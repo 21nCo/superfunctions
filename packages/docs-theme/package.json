@@ -25,6 +25,7 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.build.json && cp src/tokens.css dist/tokens.css",
+    "sync:injected": "node --check dist/index.js",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "test": "npm run build && node --test tests/theme.test.mjs",
     "prepack": "npm run typecheck && npm test"
@@ -50,6 +51,9 @@
   },
   "devDependencies": {
     "@types/react": "^18.3.12 || ^19.0.0",
+    "fumadocs-ui": "15.8.5",
+    "mermaid": "11.17.2",
+    "next-themes": "0.4.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.6.0"

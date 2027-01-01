@@ -1,9 +1,10 @@
 import type { Adapter, RelatedPageFilter, WhereClause } from '@superfunctions/db';
+import { AdapterErrorCode } from '@superfunctions/db';
 import { getStorageCapabilities, type StorageAdapter } from '@superfunctions/storage';
 import type { FileProviderContext } from '@superfunctions/files';
 import type { FileFnEventEmitter } from '../events.js';
 import type { Logger } from '../observability/logger.js';
-import { FILE_DELETED_CLAIM, type QuotaProvider } from '../upload-sessions/service.js';
+import { COMPLETED_PUBLICATION_UPDATE_ATTEMPTS, completedPublicationWhere, FILE_DELETED_CLAIM, type QuotaProvider } from '../upload-sessions/service.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import { contentTypeEssence, isInlineSafeContentType, signedDownloadConstraints } from '../download-headers.js';
 import * as errors from '../errors.js';
@@ -71,6 +72,7 @@ interface FileArtifactRecord {
 interface UploadSessionRecord {
   uploadSessionId: string;
   status: 'pending' | 'in_progress' | 'completing' | 'publishing' | 'completed' | 'aborted' | 'refused' | 'expired';
+  admission?: string | null;
   completionClaim?: string | null;
   completionPublication?: (Record<string, unknown> & { fileDeleted?: boolean }) | null;
   policy: string;
@@ -1089,10 +1091,11 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
    * throws: the file is already gone, so a retried call would not find it.
    */
   async function deleteRecordedObject(ref: string, recordId: string, fileId: string, of: 'version' | 'artifact'): Promise<void> {
+    const object = parseStorageRef(ref);
     try {
-      await storage.deleteObject(parseStorageRef(ref));
+      await storage.deleteObject(object);
     } catch (error) {
-      if (!isObjectAlreadyDeleted(error)) {
+      if (!isObjectAlreadyDeleted(error, object.key)) {
         // A failing logger must not fail the deletion: its rows are already gone.
         try {
           const sent: unknown = logger?.warn('deleted file object not deleted; it stays recorded', {
@@ -1589,18 +1592,43 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         ],
         namespace,
       });
-      const markedSessions: UploadSessionRecord[] = [];
+      const markPublication = async (uploadSessionId: string, final: boolean) => {
+        const query = {
+          model: 'uploadSessions', namespace,
+          where: [{ field: 'uploadSessionId', operator: 'eq' as const, value: uploadSessionId }],
+        };
+        for (let attempt = 0; ; attempt++) {
+          const current = await db.findOne<UploadSessionRecord>(query);
+          const publication = current?.completionPublication;
+          if (current?.status !== 'completed' || !publication || publication.fileDeletedAt || (!final && publication.fileDeleted)) return;
+          // Read back even after the last miss. Another delete may have
+          // marked the row, or the adapter may have lost its readback after
+          // changing the claim itself.
+          if (attempt === COMPLETED_PUBLICATION_UPDATE_ATTEMPTS) {
+            throw new Error('Completed publication changed during file deletion');
+          }
+          try {
+            const updated = await db.update({
+              ...query,
+              where: completedPublicationWhere(current),
+              data: final ? {
+                completionClaim: FILE_DELETED_CLAIM,
+                completionPublication: { ...publication, fileDeleted: true, fileDeletedAt: new Date().toISOString() },
+              } : { completionPublication: { ...publication, fileDeleted: true } },
+            });
+            if (updated) return;
+          } catch (error) {
+            const { code, name } = (error as { code?: unknown; name?: unknown } | null) ?? {};
+            if (code !== AdapterErrorCode.NOT_FOUND && name !== 'NotFoundError') throw error;
+          }
+        }
+      };
+      const markedSessions: string[] = [];
       for (const session of completedSessions) {
         const publication = session.completionPublication;
         if (!publication || publication.fileDeletedAt) continue;
-        markedSessions.push(session);
-        if (publication.fileDeleted) continue;
-        await db.update({
-          model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
-          data: { completionPublication: { ...publication, fileDeleted: true } },
-          namespace,
-        });
+        markedSessions.push(session.uploadSessionId);
+        if (!publication.fileDeleted) await markPublication(session.uploadSessionId, false);
       }
 
       // Read only now: no completion can publish a version of the file any
@@ -1622,8 +1650,10 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         const knownPolicy = policies?.get(session.policy);
         const sessionStorageTarget = resolveStorageTarget(knownPolicy ?? {});
         let released = true;
-        // A legacy upload with a missing policy keeps its upload ID for the
-        // sweep. A service built without a registry retains its default.
+        // A legacy upload whose policy is missing from the registry is not
+        // aborted. A service built without a registry tries the default target,
+        // but only the saved target or the session's policy tells which target
+        // to trust when it answers that the upload does not exist.
         if (session.storageUploadId && storage.abortMultipartUpload && session.uploadtarget == null && policies && !knownPolicy) {
           released = false;
         } else if (session.storageUploadId && storage.abortMultipartUpload) {
@@ -1634,10 +1664,14 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
               uploadId: session.storageUploadId,
             });
           } catch (error) {
-            released = isUploadAbsent(error, session.storageUploadId);
+            released = (session.uploadtarget != null || knownPolicy !== undefined) && isUploadAbsent(error, session.storageUploadId);
           }
         }
-        if (!released || (session.completionVersionId && (session.uploadMode !== 'proxy' || session.completionClaim))) {
+        // Without its policy, a proxy upload's part objects have no known target.
+        const partsUnplaced = session.uploadMode === 'proxy' && !!policies && !knownPolicy;
+        const keepForSweep = !released || partsUnplaced ||
+          (session.uploadMode === 'proxy' ? !!session.completionClaim : !!session.completionVersionId);
+        if (keepForSweep) {
           await db.updateMany({
             model: 'uploadSessions',
             where: [
@@ -1648,6 +1682,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
             namespace,
           });
         }
+        if (partsUnplaced) continue;
 
         const parts = await db.findMany<UploadPartRecord>({
           model: 'uploadParts',
@@ -1726,7 +1761,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         if (target !== fileStorageTarget) movedRefs.add(storageRef(target, version.storageKey));
       }
       const versionRefsReferencedElsewhere = await findReferencedStorageRefs(
-        { db, namespace, policies, matchUnplaced: movedRefs },
+        { db, namespace, policies, anyTarget: hasOneStore, matchUnplaced: movedRefs },
         candidateRefs,
         { fileId },
       );
@@ -1742,7 +1777,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         ));
       }
 
-      // An import of an upload's own key may have removed its version again since
+      // An import that found its file gone may have removed its version again since
       // the list was read, and then took its usage back itself (see confirmClaim).
       // One that does so after this read is refunded twice: only a transaction
       // could rule that out.
@@ -1855,17 +1890,7 @@ export function createFileServiceWithDownloadReader(config: FileServiceConfig) {
         namespace,
       });
 
-      for (const session of markedSessions) {
-        await db.update({
-          model: 'uploadSessions',
-          where: [{ field: 'uploadSessionId', operator: 'eq', value: session.uploadSessionId }],
-          data: {
-            completionClaim: FILE_DELETED_CLAIM,
-            completionPublication: { ...session.completionPublication, fileDeleted: true, fileDeletedAt: new Date().toISOString() },
-          },
-          namespace,
-        });
-      }
+      for (const uploadSessionId of markedSessions) await markPublication(uploadSessionId, true);
       await db.delete({
         model: 'files',
         where: [{ field: 'fileId', operator: 'eq', value: fileId }],

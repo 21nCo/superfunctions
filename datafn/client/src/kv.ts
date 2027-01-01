@@ -51,13 +51,15 @@ export interface KvApiDeps {
   eventBus: EventBus;
   clientId: string;
   debouncerMap: DebouncerMap;
+  /** Counts a write as running for live queries, from the call until it settles. */
+  duringWrite?: <T>(write: () => Promise<T>) => Promise<T>;
 }
 
 /**
  * Create the KV API facade.
  */
 export function createKvApi(deps: KvApiDeps): DatafnKvApi {
-  const { storage, kvTable, eventBus, clientId, debouncerMap } = deps;
+  const { storage, kvTable, eventBus, clientId, debouncerMap, duringWrite = (write) => write() } = deps;
 
   // CLI-007: Per-key serialization for merge to prevent read-modify-write races.
   // Concurrent merges on the same key are chained so they execute sequentially.
@@ -89,7 +91,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
     return { ok: true as const, key };
   }
 
-  return {
+  const kv: DatafnKvApi = {
     async get<T = unknown>(key: string): Promise<T | null> {
       if (typeof key !== "string") {
         throw new Error("Invalid KV key: must be string");
@@ -231,7 +233,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
 
       const executeMutation = async () => {
         // Get existing value
-        const existing = storage ? await this.get<Record<string, unknown>>(key) : null;
+        const existing = storage ? await kv.get<Record<string, unknown>>(key) : null;
 
         // Validate existing value is an object
         if (
@@ -287,7 +289,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
             async (mutation) => {
               // Validate existing value is an object (before mutation)
               const needsRead = storage || mutation.mutationId?.startsWith(KV_SET_MUTATION_ID_PREFIX);
-              const existing = needsRead ? await this.get<Record<string, unknown>>(key) : null;
+              const existing = needsRead ? await kv.get<Record<string, unknown>>(key) : null;
 
               if (
                 existing !== null &&
@@ -316,7 +318,7 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
         }
 
         // Without debounce, execute immediately with per-key lock (CLI-007)
-        return await withMergeLock(key, executeMutation);
+        return await duringWrite(() => withMergeLock(key, executeMutation));
       } catch (error) {
         return { ok: false as const, error };
       }
@@ -384,7 +386,8 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       }
 
       // Record doesn't exist, seed with defaults
-      await this.set(key, defaults);
+      const result = await kv.set(key, defaults);
+      if (!result.ok) throw result.error;
       return defaults;
     },
 
@@ -447,4 +450,5 @@ export function createKvApi(deps: KvApiDeps): DatafnKvApi {
       return transformedSignal;
     },
   };
+  return kv;
 }

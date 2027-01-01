@@ -1,6 +1,7 @@
 import type { Adapter } from '@superfunctions/db';
 import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
+import type { CompletionPublication } from './upload-sessions/service.js';
 import { DISPLACED_OBJECT_KIND, PROCESSING_RUN_KIND, UPLOAD_INTENT_KIND, recordedStorageTarget } from './processing/service.js';
 
 /** Read at call time: this module and the processing service import each other. */
@@ -24,13 +25,15 @@ export function parseStorageRef(ref: string): { target: string; key: string } {
 /**
  * True when a delete failed only because the object is already gone. Only an
  * object-specific answer counts: a bare HTTP 404 may come from a missing
- * bucket or a proxy route, with the object still stored. Stricter on
+ * bucket or a proxy route, with the object still stored, and an answer whose
+ * `Key` is another key, or null (unreadable), is not about it. Stricter on
  * purpose than the not-found checks for reads and imports, since a wrong
  * answer here drops the only record of a stored object.
  */
-export function isObjectAlreadyDeleted(error: unknown): boolean {
-  const err = error as { code?: unknown; name?: unknown } | null;
+export function isObjectAlreadyDeleted(error: unknown, key: string): boolean {
+  const err = error as StorageAnswer | null;
   if (!err || typeof err !== 'object') return false;
+  if (err.Key !== undefined && err.Key !== key) return false;
   return err.code === 'STORAGE_NOT_FOUND' || err.code === 'ENOENT' || err.name === 'NoSuchKey' || err.name === 'NotFound';
 }
 
@@ -46,8 +49,7 @@ function storageAnswer(error: unknown, codes: string[]): StorageAnswer | undefin
  * True when a delete failed because this exact object is gone, for cleanup
  * that then drops its only record of the object. Stricter than
  * isObjectAlreadyDeleted: the AWS SDK names an empty or HTML 404 (a proxy
- * route, a missing bucket) `NotFound` too, so that name does not count, and an
- * answer naming another key does not either.
+ * route, a missing bucket) `NotFound` too, so that name does not count.
  */
 export function isObjectAbsent(error: unknown, key: string): boolean {
   const err = storageAnswer(error, ['NoSuchKey', 'STORAGE_NOT_FOUND', 'ENOENT']);
@@ -67,7 +69,8 @@ export interface StorageReferenceLookup {
   /**
    * Match a candidate by its key alone, whatever target a row resolves to. For
    * upload cleanup: a session's keys are its own, and a policy that moves
-   * (even during this lookup) must not hide a row that uses one.
+   * (even during this lookup) must not hide a row that uses one. For file
+   * deletion on an adapter with one store: a key is one object there.
    */
   anyTarget?: boolean;
   /**
@@ -98,13 +101,14 @@ export async function findReferencedStorageRefs(
 }
 
 export interface StorageRefUse {
-  /** Refs a `fileVersions` or `fileArtifacts` row references. */
+  /** Refs a `fileVersions` or `fileArtifacts` row references, or a publication that has yet to write its version. */
   referenced: Set<string>;
   /**
    * Refs an unfinished import claims: a `files` row points at the import's
-   * version ID, but no `fileVersions` row has it. The import may still publish
-   * the object, or be deleted without ever naming its key, so upload cleanup
-   * keeps both the object and its own record of it.
+   * version ID, but no `fileVersions` row has it. No import of an upload's
+   * key is finished any more, but the object may be the only copy of the bytes:
+   * upload cleanup keeps it, and its own record of it, while the file still
+   * points at that import (not once it is deleted or replaced).
    */
   claimed: Set<string>;
 }
@@ -148,14 +152,32 @@ export async function findImportedKeys(
 }
 
 /**
+ * The publications whose completion has yet to finish. One an earlier server
+ * recorded may name another upload's object before any version does. A row whose
+ * record cannot be decoded is left out: no completion can finish it either.
+ */
+async function readOpenPublications(db: Adapter, namespace: string): Promise<CompletionPublication[]> {
+  const model = 'uploadSessions';
+  const open = await db.findMany<{ uploadSessionId: string }>({
+    model, where: [{ field: 'status', operator: 'eq', value: 'publishing' }], select: ['uploadSessionId'], namespace,
+  });
+  const rows = await Promise.all(open.map(({ uploadSessionId }) => db.findOne<{ completionPublication?: CompletionPublication | null }>({
+    model, where: [{ field: 'uploadSessionId', operator: 'eq', value: uploadSessionId }], select: ['completionPublication'], namespace,
+  }).catch((error: unknown) => {
+    if (error instanceof SyntaxError || (error instanceof TypeError && error.message.includes('contains invalid JSON text'))) return null;
+    throw error;
+  })));
+  return rows.flatMap((row) => row?.completionPublication ?? []);
+}
+
+/**
  * `findReferencedStorageRefs`, with the refs unfinished imports claim reported
- * apart. With `anyTarget`, a delete that follows is safe against an import that
- * publishes meanwhile: the files are read before the versions, so this sees the
- * import's claim or its version, or the file had already left the import. An
- * import of an upload key never writes its claim again, and reads it once more
- * after it inserted its version, so it then fails. Both sides must see each
- * other's latest writes: the reads need the primary database, not a replica
- * that may lag behind it.
+ * apart. A delete of an upload's object that follows is safe against imports:
+ * `importObject` publishes no version for an upload key, so only claims and
+ * versions an earlier server wrote are left to find. With `anyTarget` the files
+ * are read before the versions, so an import seen between the two shows its
+ * claim or its version. The reads need the primary database, not a replica that
+ * may lag behind it.
  */
 export async function findStorageRefUse(
   lookup: StorageReferenceLookup,
@@ -174,6 +196,8 @@ export async function findStorageRefUse(
     row.fileId === exclude.fileId &&
     (exclude.versionId === undefined || row.versionId === exclude.versionId);
 
+  // Before the versions: a publication that finishes meanwhile has its version seen.
+  const publications = await readOpenPublications(db, namespace);
   const readVersions = () => db.findMany<{
     fileId: string; versionId: string; storageKey: string; storageTarget?: string | null;
   }>({
@@ -225,6 +249,12 @@ export async function findStorageRefUse(
     if (!currentVersionId || publishedVersionIds.has(currentVersionId)) continue;
     if (isExcluded({ fileId, versionId: currentVersionId })) continue;
     for (const candidate of candidatesByImportVersionId.get(currentVersionId) ?? []) claimed.add(candidate);
+  }
+
+  for (const candidate of candidates) {
+    const { target, key } = parseStorageRef(candidate);
+    if (publications.some((open) => open.storageKey === key &&
+      (lookup.anyTarget || open.storageTarget == null || open.storageTarget === target))) referenced.add(candidate);
   }
 
   const unplacedByKey = new Map<string, string[]>();

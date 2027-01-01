@@ -212,7 +212,7 @@ async function exerciseConsumer({ framework, mode, tarballs }) {
   write(path.join(projectRoot, 'tsconfig.json'), typeConfig(framework));
 
   const typecheck = framework === 'svelte'
-    ? run(path.join(root, 'node_modules/.bin/svelte-check'), ['--tsconfig', './tsconfig.json'], projectRoot)
+    ? run(path.join(root, 'uifn/svelte/node_modules/.bin/svelte-check'), ['--tsconfig', './tsconfig.json'], projectRoot)
     : run(path.join(root, 'node_modules/.bin/tsc'), ['--project', 'tsconfig.json'], projectRoot);
   requirePass(typecheck);
 

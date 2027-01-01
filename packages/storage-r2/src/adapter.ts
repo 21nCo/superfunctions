@@ -10,9 +10,18 @@ import type {
   SignedUrlConstraints,
   StorageAdapter,
   StorageAdapterCapabilities,
-  StorageObjectStat,
 } from '@superfunctions/storage';
-import { createBindingUploadStream, type R2BucketBinding } from './binding.js';
+import {
+  bindingStat,
+  createBindingUploadStream,
+  createProxyMultipart,
+  putBindingObject,
+  type ProxyMultipart,
+  type R2BucketBinding,
+  type R2CheckedWriteBinding,
+  type R2ObjectStat,
+  type R2PutObjectInput,
+} from './binding.js';
 import {
   encodeRfc3986,
   encodeS3Key,
@@ -54,11 +63,18 @@ type R2S3Config = Partial<R2Credentials> & R2S3Options;
 
 export interface R2StorageConfig extends R2Credentials, R2S3Options {
   binding?: R2BucketBinding;
+  checkedWrites?: false;
 }
 
 export type R2BindingStorageConfig = R2S3Options & {
   [Field in keyof R2Credentials]?: never;
-} & { binding: R2BucketBinding };
+} & { binding: R2BucketBinding; checkedWrites?: false };
+
+/** Explicitly opts a full R2 binding into SHA-256 checks and atomic create-only writes. */
+export type R2CheckedWriteStorageConfig = (
+  Omit<R2StorageConfig, 'binding' | 'checkedWrites'> |
+  Omit<R2BindingStorageConfig, 'binding' | 'checkedWrites'>
+) & { binding: R2CheckedWriteBinding; checkedWrites: true };
 
 /**
  * Bounded retry for transient failures: network errors (including a response
@@ -81,25 +97,63 @@ export interface R2RetryOptions {
  * An S3 API error response. `name` is the S3 error code when the response
  * carried one (for example `NoSuchUpload`), and the HTTP status is exposed as
  * both `statusCode` and `$metadata.httpStatusCode` like AWS SDK errors.
+ *
+ * `Key` and `UploadId` are the object and multipart upload the response names:
+ * `undefined` when it names none, and `null` when that is not certain: it
+ * cannot be read, the response names another bucket, it names anything while
+ * its code cannot be read, or it names none and its code is not plain text
+ * (for example CDATA). Never take `null` as an answer
+ * about the object or upload you asked for.
  */
 export class R2RequestError extends Error {
   readonly statusCode: number;
   readonly $metadata: { httpStatusCode: number; requestId?: string };
+  readonly Key?: string | null;
+  readonly UploadId?: string | null;
 
-  constructor(operation: string, statusCode: number, s3Code?: string, s3Message?: string, requestId?: string) {
+  constructor(
+    operation: string,
+    statusCode: number,
+    s3Code?: string,
+    s3Message?: string,
+    requestId?: string,
+    identifiers: { Key?: string | null; UploadId?: string | null } = {}
+  ) {
     const code = s3Code ? ' ' + s3Code : '';
     const detail = s3Message ? ': ' + s3Message : '';
     super(`R2 ${operation} failed with HTTP ${statusCode}${code}${detail}`);
     this.name = s3Code ?? 'R2RequestError';
     this.statusCode = statusCode;
     this.$metadata = { httpStatusCode: statusCode, requestId };
+    this.Key = identifiers.Key;
+    this.UploadId = identifiers.UploadId;
   }
 }
 
-const CAPABILITIES: StorageAdapterCapabilities = {
+export interface R2StorageAdapter extends StorageAdapter {
+  capabilities: StorageAdapterCapabilities & {
+    proxyMultipart: boolean;
+    storedChecksums: boolean;
+    conditionalWrites: boolean;
+    listObjects: boolean;
+  };
+  proxyMultipart?: ProxyMultipart;
+  statObject(input: { key: string; target?: string }): Promise<R2ObjectStat>;
+  putObject?(input: R2PutObjectInput): Promise<R2ObjectStat>;
+  getObject?(input: { key: string; range?: { start: number; endInclusive: number } }):
+    Promise<R2ObjectStat & { body: ReadableStream<Uint8Array> }>;
+  listObjects?(input: { prefix?: string; cursor?: string; limit?: number }):
+    Promise<{ keys: string[]; cursor?: string }>;
+}
+
+const CAPABILITIES: R2StorageAdapter['capabilities'] = {
   signedUploadUrls: true,
   signedDownloadUrls: true,
   multipart: true,
+  proxyMultipart: false,
+  storedChecksums: false,
+  conditionalWrites: false,
+  listObjects: false,
   proxyStreamingUpload: false,
   proxyStreamingDownload: true,
 };
@@ -110,13 +164,175 @@ function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => XML_ESCAPES[char]);
 }
 
-// An optional namespace prefix (`s3:`) before an element name.
-const XML_PREFIX = String.raw`(?:[A-Za-z_][\w.-]*:)?`;
+// Tags, matched at one position. An attribute value cannot contain `<`, so a
+// quote that is never closed ends the match at the next tag.
+const XML_OPEN_TAG =
+  /<((?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*))(?:\s+[^\s=<>"'/]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*(\/?)>/y;
+const XML_CLOSE_TAG = /<\/((?:[A-Za-z_][\w.-]*:)?[A-Za-z_][\w.-]*)\s*>/y;
+const XML_CDATA = '<![CDATA[';
+// The first `Code` tag anywhere, with its value when that is plain text.
+const XML_PLAIN_CODE =
+  /<(?:[A-Za-z_][\w.-]*:)?Code(?:\s[^>]*)?>(?:([^<]*)<\/(?:[A-Za-z_][\w.-]*:)?Code\s*>)?/;
+const XML_SECTIONS = [[XML_CDATA, ']]>'], ['<!--', '-->'], ['<?', '?>'], ['<!DOCTYPE', '>']] as const;
+// A declaration whose encoding is not plainly UTF-8, which every answer is decoded as.
+const XML_OTHER_ENCODING = /^\s*<\?xml\s[^<]*?\bencoding\s*=(?!\s*(["'])utf-8\1)/i;
 
-/** Text of the first `name` element, whatever its namespace prefix or attributes. */
-function xmlElement(xml: string, name: string): string | undefined {
-  const match = new RegExp(String.raw`<${XML_PREFIX}${name}(?:\s[^>]*)?>([\s\S]*?)</${XML_PREFIX}${name}\s*>`).exec(xml);
-  return match ? decodeXml(match[1]) : undefined;
+interface XmlElement {
+  tag: string;
+  name: string;
+  text: string;
+  hasChildren: boolean;
+  unreadable: boolean;
+}
+
+// Every character XML 1.0 does not allow, written out or as a reference.
+const XML_FORBIDDEN = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+const XML_REFERENCE = /&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g;
+
+/**
+ * True when written-out characters (text or CDATA) have no single reading: XML
+ * forbids one, a carriage return stands for a line feed, or U+FFFD may replace
+ * bytes that were not UTF-8. A name that really holds U+FFFD is not told apart
+ * from that and stays unconfirmed; only `&#xFFFD;` is certain.
+ */
+function hasUnclearCharacter(characters: string): boolean {
+  return XML_FORBIDDEN.test(characters) || /[\r\uFFFD]/.test(characters);
+}
+
+/** True when a "&" starts no valid reference. Stricter than `decodeXml`, which also takes `&#X41;`. */
+function hasUnknownReference(raw: string): boolean {
+  const withoutReferences = raw.replace(XML_REFERENCE, (reference) => {
+    const character = decodeXml(reference);
+    return character === reference || XML_FORBIDDEN.test(character) ? reference : '';
+  });
+  return withoutReferences.includes('&');
+}
+
+/** True when text outside CDATA has no single reading. */
+function isUnreadable(raw: string): boolean {
+  return hasUnknownReference(raw) || raw.includes(']]>') || hasUnclearCharacter(raw);
+}
+
+/** True when an attribute of an opening tag cannot be read. `]]>` and a carriage return are allowed there. */
+function hasUnreadableAttribute(openTag: string): boolean {
+  return hasUnknownReference(openTag) || hasUnclearCharacter(openTag.replaceAll('\r', ' '));
+}
+
+/** True when XML does not allow this comment, processing instruction or DOCTYPE inside an element. */
+function isMisplacedSection(start: string, content: string): boolean {
+  if (XML_FORBIDDEN.test(content)) return true;
+  if (start === '<!--') return content.includes('--') || content.endsWith('-');
+  return start !== '<?' || !/^(?!xml(?:\s|$))[a-z_:][\w.:-]*(?:\s|$)/i.test(content);
+}
+
+interface S3Document {
+  /**
+   * Text of the first non-empty `name` element, preferring a direct child of
+   * the `Error` (or root) element. The `Code` of an `Error` is only ever its
+   * own: a nested one may be about another object or upload.
+   */
+  text(name: string): string | undefined;
+  /**
+   * What direct children of the `Error` element say `name` is: `undefined`
+   * when no element has that name, and `null` when they are empty, nested,
+   * unreadable or contradictory, or only another element holds one. Also `null` when the
+   * document has elements but no `Error`, breaks off, is malformed or holds
+   * more than one root or an `Error` after the first, since another part could
+   * name something else. Also `null` when the document declares an encoding
+   * other than UTF-8, the `Error` tag is unreadable or a child of `Error` has
+   * another prefix than it.
+   */
+  identifier(name: string): string | null | undefined;
+}
+
+/** Read an S3 response in one forward pass, stopping at the first malformed tag. */
+function readS3Document(xml: string): S3Document {
+  const anywhere = new Map<string, string>();
+  const direct = new Map<string, string | null>();
+  const names = new Set<string>();
+  const unreadable = new Set<string>();
+  const open: XmlElement[] = [];
+  let owner: XmlElement | undefined;
+  let ownerClosed = false;
+  let single = !XML_OTHER_ENCODING.test(xml);
+
+  function close(element: XmlElement): void {
+    const { name, text, hasChildren } = element;
+    if (element === owner) ownerClosed = true;
+    const value = (!hasChildren && text) || null;
+    if (value !== null && !anywhere.has(name)) anywhere.set(name, value);
+    if (open.length > 0 && open[open.length - 1] === owner) {
+      direct.set(name, direct.has(name) && direct.get(name) !== value ? null : value);
+      if (element.unreadable) unreadable.add(name);
+    }
+  }
+
+  /** Text outside the root element means this is not one XML document. */
+  function addText(text: string, isTextUnreadable: boolean): void {
+    const element = open[open.length - 1];
+    if (element) {
+      element.text += text;
+      element.unreadable ||= isTextUnreadable;
+    } else if (text.trim()) single = false;
+  }
+
+  /** Read the markup at `at` and return the position after it, or -1 when it is malformed. */
+  function readMarkup(at: number): number {
+    const parent = open[open.length - 1];
+    const section = XML_SECTIONS.find(([start]) => xml.startsWith(start, at));
+    if (section) {
+      const [start, end] = section;
+      const endAt = xml.indexOf(end, at + start.length);
+      if (endAt < 0) return -1;
+      const content = xml.slice(at + start.length, endAt);
+      if (start === XML_CDATA) addText(content, hasUnclearCharacter(content));
+      else addText('', isMisplacedSection(start, content));
+      return endAt + end.length;
+    }
+    XML_CLOSE_TAG.lastIndex = XML_OPEN_TAG.lastIndex = at;
+    const closing = XML_CLOSE_TAG.exec(xml);
+    if (closing) {
+      if (parent?.tag !== closing[1]) return -1;
+      open.pop();
+      close(parent);
+      return XML_CLOSE_TAG.lastIndex;
+    }
+    const opening = XML_OPEN_TAG.exec(xml);
+    if (!opening) return -1;
+    const [, tag, name, selfClosing] = opening;
+    const element: XmlElement = { tag, name, text: '', hasChildren: false, unreadable: hasUnreadableAttribute(opening[0]) };
+    names.add(name);
+    if (parent) parent.hasChildren = true;
+    if (ownerClosed && (!parent || name === 'Error')) single = false;
+    if (name === 'Error' && element.unreadable) single = false;
+    if (parent?.name === 'Error' && tag.slice(0, -name.length) !== parent.tag.slice(0, -'Error'.length)) single = false;
+    if (!owner || (name === 'Error' && owner.name !== 'Error')) {
+      owner = element;
+      direct.clear();
+      unreadable.clear();
+    }
+    if (selfClosing) close(element);
+    else open.push(element);
+    return XML_OPEN_TAG.lastIndex;
+  }
+
+  let at = 0;
+  while (at >= 0 && at < xml.length) {
+    const next = xml.indexOf('<', at);
+    const textEnd = next < 0 ? xml.length : next;
+    const raw = xml.slice(at, textEnd);
+    addText(decodeXml(raw), isUnreadable(raw));
+    at = next < 0 ? textEnd : readMarkup(next);
+  }
+  const complete = at >= 0 && open.length === 0 && single;
+
+  return {
+    text: (name) => direct.get(name) ?? (name === 'Code' && owner?.name === 'Error' ? undefined : anywhere.get(name)),
+    identifier: (name) => {
+      if (!complete || (owner && owner.name !== 'Error') || unreadable.has(name)) return null;
+      return direct.has(name) || !names.has(name) ? direct.get(name) : null;
+    },
+  };
 }
 
 /** Local name of the document's root element, without its namespace prefix. */
@@ -214,7 +430,9 @@ function emptyStream(): ReadableStream {
 }
 
 /** Cloudflare R2 storage via a Workers binding, the SigV4 S3 API, or both. */
-export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorageConfig): StorageAdapter {
+export function createR2StorageAdapter(
+  config: R2StorageConfig | R2BindingStorageConfig | R2CheckedWriteStorageConfig,
+): R2StorageAdapter {
   const { binding } = config;
   if (binding === undefined) return createS3Adapter(config);
   if (!binding || !(['head', 'get', 'put', 'delete', 'createMultipartUpload'] as const).every(
@@ -234,6 +452,22 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
   const unsupported = async (): Promise<never> => {
     throw createStorageError('R2 signing requires S3 API credentials', 'STORAGE_CAPABILITY_UNSUPPORTED');
   };
+  const proxyMultipart = typeof binding.resumeMultipartUpload === 'function'
+    ? createProxyMultipart(binding, assertValidKey)
+    : undefined;
+  const checkedWrites = config.checkedWrites === true;
+  const get = async ({ key, range }: { key: string; range?: { start: number; endInclusive: number } }) => {
+    assertValidKey(key);
+    const options = range
+      ? { range: { offset: range.start, length: range.endInclusive - range.start + 1 } }
+      : undefined;
+    const object = await binding.get(key, options);
+    if (!object) throw createNotFoundError();
+    const { body } = object;
+    // The native getter checks the stream brand and preserves its lock state.
+    Reflect.get(ReadableStream.prototype, 'locked', body);
+    return { object, body: body as ReadableStream<Uint8Array> };
+  };
 
   return {
     name: 'r2',
@@ -241,11 +475,16 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       signedUploadUrls: s3 !== undefined,
       signedDownloadUrls: s3 !== undefined,
       multipart: s3 !== undefined,
+      proxyMultipart: proxyMultipart !== undefined,
+      storedChecksums: checkedWrites,
+      conditionalWrites: checkedWrites,
+      listObjects: typeof binding.list === 'function',
       proxyStreamingUpload: true,
       proxyStreamingDownload: true,
     },
     signUploadUrl: s3?.signUploadUrl ?? unsupported,
     signDownloadUrl: s3?.signDownloadUrl ?? unsupported,
+    proxyMultipart,
     createMultipartUpload: s3?.createMultipartUpload ?? unsupported,
     signMultipartUploadPartUrl: s3?.signMultipartUploadPartUrl ?? unsupported,
     completeMultipartUpload: s3?.completeMultipartUpload ?? unsupported,
@@ -255,13 +494,31 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       assertValidKey(key);
       const object = await binding.head(key);
       if (!object) throw createNotFoundError(undefined, key);
-      return {
-        key,
-        size: object.size,
-        contentType: object.httpMetadata?.contentType,
-        etag: object.httpEtag,
-        lastModifiedAt: object.uploaded.toISOString(),
-      };
+      return bindingStat(key, object);
+    },
+
+    async putObject(input) {
+      assertValidKey(input.key);
+      if (!checkedWrites && (input.sha256 !== undefined || input.ifAbsent === true)) {
+        throw createStorageError('R2 binding checked writes are not enabled', 'STORAGE_CAPABILITY_UNSUPPORTED');
+      }
+      return putBindingObject(binding, input, checkedWrites);
+    },
+
+    async getObject(input) {
+      const { object, body } = await get(input);
+      try {
+        return { ...bindingStat(input.key, object), body };
+      } catch (error) {
+        await body.cancel().catch(() => {});
+        throw error;
+      }
+    },
+
+    async listObjects({ prefix, cursor, limit }) {
+      if (!binding.list) throw createStorageError('R2 binding cannot list objects', 'STORAGE_CAPABILITY_UNSUPPORTED');
+      const page = await binding.list({ prefix, cursor, limit });
+      return { keys: page.objects.map(({ key }) => key), ...(page.truncated && { cursor: page.cursor }) };
     },
 
     async deleteObject({ key }) {
@@ -274,22 +531,13 @@ export function createR2StorageAdapter(config: R2StorageConfig | R2BindingStorag
       return createBindingUploadStream(binding, key, contentType);
     },
 
-    async openDownloadStream({ key, range }) {
-      assertValidKey(key);
-      const options = range
-        ? { range: { offset: range.start, length: range.endInclusive - range.start + 1 } }
-        : undefined;
-      const object = await binding.get(key, options);
-      if (!object) throw createNotFoundError();
-      const { body } = object;
-      // The native getter checks the stream brand and preserves its lock state.
-      Reflect.get(ReadableStream.prototype, 'locked', body);
-      return body as ReadableStream;
+    async openDownloadStream(input) {
+      return (await get(input)).body;
     },
   };
 }
 
-function createS3Adapter(config: R2S3Config): StorageAdapter {
+function createS3Adapter(config: R2S3Config): R2StorageAdapter {
   function required(field: 'bucket' | 'accessKeyId' | 'secretAccessKey'): string {
     const value = config[field];
     if (typeof value !== 'string' || value.length === 0) {
@@ -315,13 +563,31 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       .join('&')}`;
   }
 
-  function toError(operation: string, response: Response, text: string): R2RequestError {
+  /** `noCodeMessage` describes a response that carries neither an S3 code nor a message. */
+  function toError(operation: string, response: Response, text: string, noCodeMessage?: string): R2RequestError {
+    const document = readS3Document(text);
+    const code = document.text('Code');
+    const otherBucket = ['Bucket', 'BucketName'].some((name) => {
+      const named = document.identifier(name);
+      return named !== undefined && named !== bucket;
+    });
+    // A code without one reading confirms nothing, so no name in the answer counts, nor a missing one beside it.
+    // Without any code, the error claims nothing and may say what it names.
+    const isCodeUnclear = code !== undefined && document.identifier('Code') === null &&
+      ['Key', 'UploadId', 'Bucket', 'BucketName'].some((name) => document.identifier(name) !== undefined);
+    // Without a name, only a plain code speaks for the object or upload of this request.
+    const isPlainCode = code === undefined || decodeXml(XML_PLAIN_CODE.exec(text)?.[1] ?? '') === code;
+    const identify = (name: string): string | null | undefined => {
+      const named = document.identifier(name);
+      return otherBucket || isCodeUnclear || (named === undefined && !isPlainCode) ? null : named;
+    };
     return new R2RequestError(
       operation,
       response.status,
-      xmlElement(text, 'Code'),
-      xmlElement(text, 'Message'),
-      response.headers.get('x-amz-request-id') ?? xmlElement(text, 'RequestId')
+      code,
+      document.text('Message') ?? (code ? undefined : noCodeMessage),
+      response.headers.get('x-amz-request-id') ?? document.text('RequestId'),
+      { Key: identify('Key'), UploadId: identify('UploadId') }
     );
   }
 
@@ -349,7 +615,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     if (response.ok ? !inspectOkBody : response.status === 404) return false;
     const body = text ?? '';
     if (response.ok && xmlRootName(body) !== 'Error') return false;
-    return RETRYABLE_CODES.has(xmlElement(body, 'Code') ?? '');
+    return RETRYABLE_CODES.has(readS3Document(body).text('Code') ?? '');
   }
 
   function backoff(attempt: number, status?: number): Promise<void> {
@@ -441,7 +707,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
     name: 'r2',
     capabilities: { ...CAPABILITIES },
 
-    async statObject({ key }): Promise<StorageObjectStat> {
+    async statObject({ key }): Promise<R2ObjectStat> {
       const url = objectUrl(key);
       let head = await send('HEAD', url);
       if (head.response.status === 404) {
@@ -516,7 +782,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       if (xmlRootName(text) === 'Error') {
         throw toError('CreateMultipartUpload', response, text);
       }
-      const uploadId = xmlElement(text, 'UploadId');
+      const uploadId = readS3Document(text).text('UploadId');
       if (!uploadId) {
         throw new R2RequestError(
           'CreateMultipartUpload',
@@ -574,14 +840,7 @@ function createS3Adapter(config: R2S3Config): StorageAdapter {
       // S3 can report a failed completion inside a 200 response, so only a
       // CompleteMultipartUploadResult document counts as success.
       if (xmlRootName(text) !== 'CompleteMultipartUploadResult') {
-        const code = xmlElement(text, 'Code');
-        throw new R2RequestError(
-          'CompleteMultipartUpload',
-          response.status,
-          code,
-          xmlElement(text, 'Message') ?? (code ? undefined : 'response is not a CompleteMultipartUploadResult'),
-          response.headers.get('x-amz-request-id') ?? xmlElement(text, 'RequestId')
-        );
+        throw toError('CompleteMultipartUpload', response, text, 'response is not a CompleteMultipartUploadResult');
       }
     },
 

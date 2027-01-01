@@ -33,7 +33,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@secfn/server": "0.0.4",
+    "@secfn/server": "0.0.7",
     "@superfunctions/admin": "0.1.9"
   },
   "devDependencies": {

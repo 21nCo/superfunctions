@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.20
+
+- Update the UIfn dependency pins for stricter theme validation.
+
+## 0.0.19
+
+- Badge has its own recipe types, `BadgeRecipeVariant` and `BadgeRecipeProps`, with the `warning` and `info` variants.
+
 ## 0.0.18
 
 - Update exact UIfn dependency pins for the switched-off elevation shadow fix.

@@ -53,7 +53,7 @@ authApp.createServer({
 });
 ```
 
-`emailProviders` needs a `sendfn` release after 0.0.8, or a build from source. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
+`emailProviders` requires `sendfn` 0.1.0 or later. With 0.0.8, set one provider instead: `emailProvider: cloudflareEmailAdapter({ binding: env.EMAIL })`.
 
 ## When the fallback is used
 
@@ -67,7 +67,7 @@ The challenge's `deliveryMetadata` records the `provider` that sent the message,
 
 ## Store what was sent
 
-`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.3 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
+`sendfn/edge` stores nothing. To keep transactions and events in your database, install the database client's peers with `npm install sendfn @superfunctions/db@0.4.4 zod@4`. Import `createSendFn` and `createSendFnDeliveryProvider` from `sendfn`, add `database` to the config, and use `email: { fromEmail: 'auth@acme.example', fromName: 'AcmeApp' }` as the sender config. `fromName` is optional. Keep the same provider list.
 
 Before switching to the database-backed client, use your migration tooling to apply the schema returned by `getSchema()` from `sendfn` to the configured database. See the [SendFn persistence guide](https://sendfn.com/docs/persistence-and-events#tables) for the table definitions.
 

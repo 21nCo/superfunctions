@@ -1,8 +1,8 @@
-import { previewOrigin } from "virtual:superfunctions-docs";
+import { publicOrigin } from "virtual:superfunctions-docs";
 import { defineRailsSite } from "../../../scripts/docs-site/rails/site";
 
 export const railsSite = defineRailsSite({
   name: "Superfunctions",
-  liveOrigin: previewOrigin,
+  liveOrigin: publicOrigin,
   source: "https://github.com/21nCo/superfunctions",
 });

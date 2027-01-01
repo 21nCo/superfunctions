@@ -28,7 +28,12 @@ const GROUPS = {
 type GroupName = keyof typeof GROUPS;
 
 /** A group whose items record focus. Keys go to the item that has focus, as in a browser. */
-function setup(name: GroupName, inputs: Parameters<typeof createListboxController>[0] = {}, nativeDisabled: readonly string[] = []) {
+function setup(
+  name: GroupName,
+  inputs: Parameters<typeof createListboxController>[0] = {},
+  nativeDisabled: readonly string[] = [],
+  sharedId?: readonly [alternate: string, original: string],
+) {
   const { create, part } = GROUPS[name];
   const props = { items: FRUITS, defaultValue: name === 'CheckboxGroup' ? ['apple'] : 'apple', ...inputs };
   const controller = (create as typeof createListboxController)(props, { scopeId: 'arrows' });
@@ -36,7 +41,7 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   const focused: string[] = ['apple'];
   const keys = (props.items as typeof FRUITS).map(({ id }) => id);
   const elements = () => keys.map((key) => ({
-    id: item(key).id,
+    id: item(sharedId?.[0] === key ? sharedId[1] : key).id,
     getAttribute: () => nativeDisabled.includes(key) ? `custom-${key}` : key,
     matches: (selector: string) => selector === ':disabled' && nativeDisabled.includes(key),
     focus: () => { focused.push(key); },
@@ -49,6 +54,7 @@ function setup(name: GroupName, inputs: Parameters<typeof createListboxControlle
   };
   return {
     controller,
+    elements,
     item,
     focused,
     press(key: string, event: Partial<UIFnPartEvent> = {}) {
@@ -348,9 +354,9 @@ describe.each(['syncValue', 'items and value', 'items only', 'item repair'] as c
 });
 
 it('finds a replacement by id in the original shadow root after the event target disconnects', () => {
-  const { window } = new JSDOM('<div></div>');
+  const dom = new JSDOM('<div></div>');
   try {
-    const root = window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
+    const root = dom.window.document.body.firstElementChild!.attachShadow({ mode: 'open' });
     const radio = '<button id="banana" data-value="custom-banana">Banana</button>';
     root.innerHTML = '<button>Apple</button>' + radio;
     const focus = getUIFnItemTargets({ type: 'keydown', currentTarget: root.firstElementChild }).focus('banana', 'banana');
@@ -361,7 +367,7 @@ it('finds a replacement by id in the original shadow root after the event target
 
     expect(root.activeElement?.id).toBe('banana');
   } finally {
-    window.close();
+    dom.window.close();
   }
 });
 
@@ -408,6 +414,33 @@ it('settles a different controlled value after focus left the radio group', () =
   controller.destroy();
 });
 
+it.each(['Tab entry', 'arrow movement'])('keeps the reached radio as the Tab stop until departure after %s', async (entry) => {
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button><button>Outside</button>');
+  const { controller, item, press } = setup('RadioGroup', { value: 'apple' });
+  const [apple, banana, outside] = Array.from(dom.window.document.querySelectorAll('button'));
+  try {
+    for (const [key, button] of [['apple', apple!], ['banana', banana!]] as const) {
+      button.id = item(key).id!;
+      button.dataset.value = key;
+      button.addEventListener('focus', (event) => item(key).on?.focus?.(event));
+      button.addEventListener('blur', (event) => item(key).on?.blur?.(event));
+    }
+    apple!.focus();
+    if (entry === 'arrow movement') press('ArrowDown', { currentTarget: apple });
+    controller.update({ value: 'date' });
+    expect(item(entry === 'Tab entry' ? 'apple' : 'banana').tabIndex).toBe(0);
+    expect(item('date').tabIndex).toBe(-1);
+
+    outside!.focus();
+    await Promise.resolve();
+    expect(item('date').tabIndex).toBe(0);
+    expect(dom.window.document.activeElement).toBe(outside);
+  } finally {
+    controller.destroy();
+    dom.window.close();
+  }
+});
+
 it('settles an unrelated value after a single arrow request while focus remains in the group', () => {
   const onValueChange = vi.fn();
   const { controller, press } = setup('RadioGroup', { value: 'apple', onValueChange });
@@ -430,11 +463,11 @@ it.each(['Enter', ' '])('reports one controlled segment choice when %j activates
 });
 
 it('chooses the reached radio when its focus handler synchronously replaces its button', () => {
-  const { window } = new JSDOM('<button>Apple</button><button>Banana</button>');
+  const dom = new JSDOM('<button>Apple</button><button>Banana</button>');
   const onValueChange = vi.fn();
   const { controller, item, press } = setup('RadioGroup', { onValueChange });
   try {
-    const [apple, original] = Array.from(window.document.querySelectorAll('button'));
+    const [apple, original] = Array.from(dom.window.document.querySelectorAll('button'));
     original!.id = item('banana').id!;
     const replacement = original!.cloneNode(true);
     original!.addEventListener('focus', () => {
@@ -445,11 +478,11 @@ it('chooses the reached radio when its focus handler synchronously replaces its 
     press('ArrowDown', { currentTarget: apple });
 
     expect(controller.state.value).toBe('banana');
-    expect(window.document.activeElement === replacement).toBe(true);
+    expect(dom.window.document.activeElement === replacement).toBe(true);
     expect(onValueChange.mock.calls).toEqual([['banana']]);
   } finally {
     controller.destroy();
-    window.close();
+    dom.window.close();
   }
 });
 
@@ -477,10 +510,11 @@ it.each(['Listbox', 'ToggleGroup', 'CheckboxGroup'] as const)('the arrow keys ch
 });
 
 it.each(['ArrowDown', 'b'])('%s focuses the reached item when a disabled item shares its id', (key) => {
-  const { controller, focused, item, press } = setup('Listbox', {
+  const { controller, elements, focused, press } = setup('Listbox', {
     items: [FRUITS[0], { id: 'BANANA', textValue: 'Other', disabled: true }, FRUITS[1]],
-  }, ['BANANA']);
-  expect(item('BANANA').id).toBe(item('banana').id);
+  }, ['BANANA'], ['BANANA', 'banana']);
+  const [, disabled, target] = elements();
+  expect(disabled!.id).toBe(target!.id);
   press(key);
   expect(focused).toEqual(['apple', 'banana']);
   controller.destroy();

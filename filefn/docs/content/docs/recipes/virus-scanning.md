@@ -110,4 +110,4 @@ For multi-GB files, run scanning via `@flowfn/server` so the upload request retu
 
 ## See also
 
-- [Recipes › Custom processor](./custom-processor) — the general pattern.
+- [Recipes › Custom processor](https://filefn.com/docs/recipes/custom-processor) — the general pattern.

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 const sourceStyles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const publicStyles = readFileSync(new URL('../../styles.css', import.meta.url), 'utf8');
 const paintProperty = /^(?:color|background(?:-color|-image)?|border(?:-(?:block|inline|top|right|bottom|left)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|(?:box|text)-shadow|fill|stroke)$/;
-const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|dashed|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial)$/i;
+const allowedValueTerm = /^(?:var|calc|min|max|clamp|none|transparent|currentColor|inherit|solid|dashed|inset|(?:repeating-)?linear-gradient|color-mix|in|srgb|Canvas|CanvasText|Highlight|HighlightText|GrayText|initial|revert-layer)$/i;
 // Transition lists name the animated properties and their easing keyword.
 const allowedTransitionTerm = /^(?:ease|background-color|border-color|color|box-shadow)$/;
 
@@ -39,7 +39,7 @@ function expectTokenPaint(blocks: string[], selector: string): void {
     if (property === '--uifn-component-scrim-fallback' && value.trim() === 'CanvasText') continue;
     const terms = value.match(/#[\w-]+|--[\w-]+|(?:\d+(?:\.\d+)?|\.\d+)[a-z%]*|[a-z][\w-]*/gi) ?? [];
     const unexpected = terms.filter(term => !(
-      term.startsWith('--uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term) ||
+      term.startsWith('--uifn-') || term.startsWith('--_uifn-') || allowedValueTerm.test(term) || /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|rem|em|deg|%)?$/.test(term) ||
       (property.endsWith('-transition') && (allowedTransitionTerm.test(term) || /^\d+ms$/.test(term)))
     ));
     expect(unexpected, `${selector} ${property}: ${value}`).toEqual([]);
@@ -202,10 +202,16 @@ describe('styled presentation contract', () => {
     expect(declarationsFor('[data-uifn-component="slider"][data-uifn-part="range"]')).toContain('background: var(--uifn-component-accent);');
   });
 
-  it('keeps the native scrollbar and leaves custom scroll-area scrollbars to the core, with the viewport ring inside the clipped root', () => {
-    // The core positions custom thumbs; until their travel matches the track, the native bar stays the accurate one.
-    expect(sourceStyles).not.toMatch(/\[data-uifn-component="scroll-area"\]\[data-uifn-part="(?:scrollbar|thumb|corner)"\]/);
-    expect(sourceStyles).not.toContain('scrollbar-width: none;');
+  it('hides the native scrollbar only while a styled custom one replaces it, with the viewport ring inside the clipped root', () => {
+    // Exactly one rule hides the native bar, and only beside a shown, styled scrollbar that holds a shown, styled thumb.
+    const shown = ':not([hidden], [data-uifn-unstyled="true"])';
+    const hidesNativeScrollbar = /(?:^|;)\s*scrollbar-width\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)/i;
+    const hiding = [...sourceStyles.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([, , body]) =>
+      body.includes('scrollbar-width: none;') || hidesNativeScrollbar.test(body.replace(/\/\*[\s\S]*?\*\//g, ' ')));
+    expect(hiding.map(([, selector]) => selector.trim())).toEqual([
+      `:where([data-uifn-component="scroll-area"][data-uifn-part="root"]:has(> [data-uifn-component="scroll-area"][data-uifn-part="scrollbar"]${shown} > [data-uifn-component="scroll-area"][data-uifn-part="thumb"]${shown}) > [data-uifn-component="scroll-area"][data-uifn-part="viewport"])`,
+    ]);
+    expect(hiding[0]?.[2]).toContain('scrollbar-width: none;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]')).toContain('scrollbar-width: thin;');
     expect(declarationsFor('[data-uifn-component="scroll-area"][data-uifn-part="viewport"]:focus-visible'))
       .toContain('outline-offset: calc(max(2px, .125rem) * -1);');
@@ -642,11 +648,10 @@ describe('styled presentation contract', () => {
     expect(tooltip).toContain('overflow-wrap: anywhere;');
   });
 
-  it('keeps the validated accent text and subtle surface together on hover', () => {
+  it('uses the validated accent text and subtle surface on secondary buttons', () => {
     const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
     expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
     expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
-    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {

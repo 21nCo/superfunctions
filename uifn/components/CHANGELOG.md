@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.36
+
+- Update the UIfn dependency pins for stricter theme validation.
+
+## 0.0.35
+
+- Long text in a button, toggle or badge outside a table cell wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. Labels in table cells keep their single-line layout.
+- A button, toggle or badge that holds only text is laid out as an inline block. To align the text of a wide one, set `text-align`; `justify-content` still applies as soon as it has an icon or a label part.
+- Corners of a button stop at three quarters of its control height and those of a badge at `--uifn-space-6`, so the text of a wrapped pill stays inside. Single-line pills look the same.
+- Buttons and toggles change fill when hovered, active, or expanded. The label keeps its resting colour. Link buttons use a stronger underline for their default feedback.
+
+## 0.0.34
+
+- The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.
+- `@uifn/components/styles/base.css` and one file per component, such as `@uifn/components/styles/button.css`, carry only the rules those components need. `styles.css` stays the complete stylesheet.
+- Badge has `warning` and `info` tones.
+- The native select and the colour input look like the other fields, in every size and state.
+- Menu items marked `data-tone="danger"` show the danger colour, and menu links look like the other items.
+- The page-wide tooltip paints above dialogs.
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.33
+
+- Style the scroll area's custom scrollbar, thumb and corner with UIfn tokens, with system colours in forced colors. The native bar is hidden only while a styled custom bar with its thumb replaces it; content that overflows both ways with one custom bar keeps the native one.
+
 ## 0.0.32
 
 - On devices whose main pointer is a finger, text in inputs, text areas, native selects and date segments is at least 16px in every size, so focusing a field on an iPhone does not zoom the page. A theme with larger text keeps it, and nothing changes with a mouse.

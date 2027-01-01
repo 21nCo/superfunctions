@@ -785,7 +785,7 @@ Supported matchers: `.equal`, `.include`, `.matchSchema`, `.have.property`, `.ha
 
 ## Scripting
 
-The runner rejects selected requests that contain scripts before sending any HTTP requests. Set `allowScripts: true` only when you trust the scripts as fully as local code. The Node `vm` context exposes host objects, and its 10-second synchronous execution limit cannot bound asynchronous work.
+The runner rejects selected requests that contain scripts before sending any HTTP requests. Set `allowScripts: true` only when you trust the scripts as fully as local code. The Node `vm` context exposes host objects.
 
 ```typescript
 import { executePreRequestScript, executeTestScript } from "@apifn/collections";
@@ -795,6 +795,8 @@ Use these helpers directly only with trusted script code.
 
 - `executePreRequestScript({ code, env, req, cookies?, timeoutMs? })` — mutate `req`, set `env` variables before sending
 - `executeTestScript({ code, env, req, res, cookies?, assertionResults, timeoutMs? })` — assert against `res` with `expect`/`test`
+
+For the direct `executePreRequestScript` and `executeTestScript` helpers, the time limit (`timeoutMs`, 10 seconds by default) stops a script that keeps running synchronously without yielding. Once a script resumes after an `await`, it can keep running past that limit.
 
 ---
 
@@ -1306,6 +1308,12 @@ The adapter requires `@apifn/collections` 0.0.5 or later. Pass `allowScripts: tr
 Discovered test IDs use the collection-relative request path. Rediscover saved test selections if multiple requests in a suite share a display name.
 
 ---
+
+## Redaction
+
+`redactUrl`, `redactText`, `redactHeaders`, `redactBody` and `redactJsonValue` replace credentials with `[REDACTED]`. In an address, that includes the user name and password, also when the address stands inside another address's path. Such an inner address is masked where it stands; its user name and password are not looked for elsewhere.
+
+In such an inner address, everything between its `//` and the last `@` is masked, so an ordinary one with an `@` in its path loses its host too: `https://docs.example.test/go/https://pages.example.test/@scope/name` becomes `https://docs.example.test/go/https://[REDACTED]@scope/name`.
 
 ## Exports
 

@@ -1,13 +1,16 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "globalDependencies": [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".pnpmfile.cjs",
     "**/.env.*local",
     "scripts/**",
     "!scripts/promote.*",
     "!scripts/verify-public-boundary.*",
     "!scripts/public-boundary.allow.json",
-    "!scripts/verify-owners.*",
-    "!scripts/owners.*",
+    "!scripts/verify-owners.test.mjs",
+    "!scripts/owners.test.mjs",
     "!scripts/workspaces.*",
     "!scripts/verify-package-lockfiles.*",
     "!scripts/resolve-release-tag.*",
@@ -72,6 +75,7 @@
     "clean": {
       "cache": false
     },
+    "sync:injected": { "dependsOn": ["build"], "cache": false },
     "@devfn/cli#build": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#typecheck": { "dependsOn": ["^build"], "cache": false },
     "@devfn/cli#test": { "dependsOn": ["^build"], "cache": false },
@@ -143,14 +147,18 @@
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "out/**", ".svelte-kit/output/**", ".svelte-kit/cloudflare/**", ".svelte-kit/cloudflare-tmp/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#typecheck": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#test": {
@@ -158,14 +166,18 @@
       "outputs": ["coverage/**"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/dom#lint": {
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/uifn/components/styles.css"
+        "$TURBO_ROOT$/uifn/components/styles.css",
+        "$TURBO_ROOT$/uifn/components/src/styles.css",
+        "$TURBO_ROOT$/uifn/components-svelte/tests/fixtures/PassThroughButton.svelte"
       ]
     },
     "@uifn/react#build": {

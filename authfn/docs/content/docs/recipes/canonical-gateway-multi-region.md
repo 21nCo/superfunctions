@@ -174,6 +174,61 @@ Python exposes the equivalent `CanonicalGateway`, `CanonicalRoutingConfig`, `InM
 
 After a request is authenticated at the canonical authority, trusted application code can derive placement-bound context for a downstream data plane. See [Placement-bound auth context](./placement-bound-auth-context). AuthFn still does not mint DataFn tickets or expose regional AuthFn URLs to clients.
 
+## OAuth sign-in across regions
+
+With `@authfn/oauth-provider` in the cells, a program sends its authorization code or token in the form body of `POST /oauth/token` and `POST /oauth/revoke`. `createAuthFnOAuthRequestIdentityResolver` finds the user's region from it, through the same credential placement index the cells write to:
+
+```ts
+import { createAuthFnCanonicalGateway, createAuthFnOAuthRequestIdentityResolver } from '@authfn/multi-region';
+
+const resolveOAuthRequest = createAuthFnOAuthRequestIdentityResolver({ index, basePath: '/auth' });
+
+const gateway = createAuthFnCanonicalGateway({
+  // ...the options from the TypeScript setup above
+  resolveIdentity: (request, classification) =>
+    /\/oauth\/(token|revoke)\/?$/.test(new URL(request.url).pathname)
+      ? resolveOAuthRequest(request)
+      : resolveTrustedIdentity(request, classification),
+  oauthCredentialErrors: true,
+});
+```
+
+- Every cell needs `credentialPlacement` with this index. It then writes each new code to the index before it returns the code. When that write fails, the authorization endpoint answers `temporarily_unavailable` (HTTP 503) and returns no code.
+- The index only says where to send the request; the region checks the code or token. A used code or an exchanged refresh token still reaches its region, which then ends the grant. For that the resolver calls the index's `locate` method, so an index of your own must implement it. The resolver never creates a placement.
+- Send both the browser's authorization request and its consent submission through the canonical gateway. Use the application's `resolveTrustedIdentity` branch above to verify the browser session and resolve its existing home placement, and preserve the cookie and CSRF headers when dispatching to the signed cell.
+- Enable credential placement in every region first. Run `backfillAuthFnCredentialPlacements` from `@authfn/multi-region` with each cell's AuthFn runtime config to index previously issued access and refresh tokens. If an expired refresh token was already exchanged and its grant still has a live token, the backfill preserves its home region for replay or revocation. A custom index must support `put({ ..., locateOnly: true })` to write these entries as retired in one operation. Enable OAuth routing at the gateway after the backfills finish and both of these are true:
+  - Every user who holds a token has an entry in the identity placement directory; see [Migration and backfill](#migration-and-backfill). Without one, the gateway above answers a token request with `invalid_grant` and a revocation with an empty 200, although the token still works in its region.
+  - 60 seconds have passed since the last instance without credential placement stopped. A code issued without an index entry has then expired.
+- A spent code issued before its region enabled placement has no gateway entry. Replaying it at that region's own endpoint can still end its grant.
+
+With `oauthCredentialErrors` the gateway itself answers the requests it cannot route, in the OAuth format and without asking a region. It answers an unknown credential without authenticating the OAuth client. Without the option they get the AuthFn JSON errors.
+
+| Request | Answer |
+| --- | --- |
+| Token request with an unknown code or refresh token, or one of a deleted user | `invalid_grant` (400) |
+| Revocation of an unknown token | 200 with an empty body |
+| No readable code or token: missing, sent twice, not a form body, too large or too slow | `invalid_request` (400) |
+| Any other grant, such as a device code | `unsupported_grant_type` (400) |
+| The index or the placement directory fails, or the user is moving | `temporarily_unavailable` (503) |
+
+### Public address of a region
+
+When the regions run without gateway mode, give each one a second record with its own `regionId` and the public host. Requests that keep that host then get the public issuer and endpoints:
+
+```ts
+const own = { regionId: 'eu-west-1', authority: 'https://eu.auth.example.com' };
+
+const environment = authFnMultiRegionEnvironment({
+  regions: [
+    own,
+    { ...own, hosts: ['auth.example.com'], issuer: 'https://auth.example.com', baseUrl: 'https://auth.example.com' },
+  ],
+  credentialPlacement: { index, indexId: 'credentials-1', identityKeyForUserId: identityKeys.fromUserId },
+});
+```
+
+Put the public record after the region's own one. The first match wins, and a host also matches its subdomains, so a public record in front would take the requests to `eu.auth.example.com` too.
+
 ## Protected routes
 
 The gateway can also stand in front of backends of your own that have nothing to do with regions or identity placement. Declare each route and the backend that serves it:
@@ -392,6 +447,8 @@ Without `waitUntil`, Cloudflare can stop the Worker when the client leaves; the 
 
 The gateway binds each forwarded request to its assertion with a keyed MAC (`bindingVersion: 2`, `requestMac`). It is HMAC-SHA256 under a key derived from the routing key that signs the assertion, over the assertion nonce, method, path and query, and the SHA-256 of the body. The path and query are the form a WHATWG URL parser serializes (the `pathname` and `search` of a Fetch `Request`), so `;` parameters, dot segments, and characters such as `'` in a query bind the same way in both languages. A Python gateway sending the keyed binding converts the request target to that form once, before it classifies the route, resolves the identity, binds and forwards the request. A Python cell refuses a keyed request whose received target denotes different characters from that form (dot segments, backslashes, or added whitespace, for example), so a handler never runs a target other than the one bound. The assertion therefore carries no path, query string, or body digest: a password, a reset token in a query string, or a digest that could be used to test password guesses never appears in the `x-authfn-routing-assertion` header, in cell logs that record it, or in routing events and errors. The nonce makes every binding distinct, so two equal requests cannot be linked by their assertions. The cell recomputes the MAC from the request it received and refuses a changed method, path, query, or body, a changed request id, or another cell's audience with `AUTHFN_ROUTING_ASSERTION_INVALID` before claiming the nonce or running any handler. The TypeScript and Python packages compute the same binding, so a gateway in one language can route to a cell in the other.
 
+A TypeScript gateway running on Bun encodes a literal `^` in the path as `%5E` in the Fetch URL it binds. If the Python cell receives the path with a literal `^`, it returns `401` (`AUTHFN_ROUTING_ASSERTION_INVALID`). Keep the gateway's encoded path intact when forwarding to the cell.
+
 Earlier releases bound the request with the clear path and query plus an unkeyed body digest (the legacy binding). Two settings cover a mixed-version deployment:
 
 | Setting | TypeScript | Python | Default |
@@ -399,15 +456,15 @@ Earlier releases bound the request with the clear path and query plus an unkeyed
 | Gateway: binding to send | `requestBinding: 'keyed' \| 'legacy'` | `CanonicalGatewayOptions(request_binding="keyed" \| "legacy")` | `keyed` |
 | Cell: accept the legacy binding | `routing.cell.acceptLegacyRequestBinding` | `CanonicalRoutingConfig(accept_legacy_request_binding=...)` | `true` |
 
-A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. The binding never changes routing, placement, retry, or mismatch behavior.
+A cell from an earlier release accepts only the legacy binding and refuses a keyed assertion before any handler runs, so a gateway that sends the keyed binding to it fails closed with `AUTHFN_ROUTING_ASSERTION_INVALID`; nothing executes. A cell with `acceptLegacyRequestBinding: false` refuses a legacy assertion the same way. A Python cell also refuses a legacy assertion before running any handler if the legacy binding omits semicolon parameters from the received path, including a bare trailing `;`. The binding never changes routing, placement, retry, or mismatch behavior.
 
 Change bindings in this order, finishing each step everywhere before the next:
 
-1. Upgrade every cell. Cells keep accepting the legacy binding, so gateways not yet upgraded keep working. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'`.
+1. Upgrade every cell. Cells keep accepting legacy assertions by default, except that upgraded Python cells return 401 when the legacy binding omits semicolon parameters from the received path. Until every cell is upgraded, run upgraded gateways with `requestBinding: 'legacy'` (Python: `request_binding="legacy"`).
 2. Switch every gateway to the keyed binding (the default). In TypeScript, the cell's `authfn.routing.placement_lookup` event (`outcome: 'validated'`) and the gateway's `authfn.routing.forwarded` event carry `requestBinding`, so you can confirm that no legacy assertions remain. The Python gateway and cell emit no routing events: confirm that every Python gateway instance runs a release with the keyed binding and does not set `request_binding="legacy"` (an earlier release sends the legacy binding whatever its configuration), and for TypeScript cells that receive Python gateway traffic, check the cell events as well.
-3. Set `acceptLegacyRequestBinding: false` on every cell.
+3. Set `acceptLegacyRequestBinding: false` (Python: `accept_legacy_request_binding=False`) on every cell.
 
-Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
+Roll back in the reverse order: set `acceptLegacyRequestBinding` back to `true` on every cell before any gateway sends the legacy binding again, and switch gateways to `requestBinding: 'legacy'` (Python: `request_binding="legacy"`) before rolling back a cell to an earlier release. A step taken out of order refuses requests before execution; it never runs a request that does not match its assertion.
 
 ## Route ownership matrix
 

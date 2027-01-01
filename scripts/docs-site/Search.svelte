@@ -1,5 +1,15 @@
 <script lang="ts">
   import { createDocsSearchRuntime, type DocsSearchRuntimeResultItem } from "@docsfn/core/search-runtime";
+  import type { DocsSearchEngineAdapter } from "@docsfn/core/search-adapter";
+  import { tick, untrack } from "svelte";
+
+  // A site's search adapter can add where on the page a result matches (docs/src/lib/docs-search.ts).
+  type SearchResult = DocsSearchRuntimeResultItem & { section?: { slug: string; title: string }; line?: string };
+
+  const { searchAdapters, emptyMessage = "0 results" }: {
+    searchAdapters?: DocsSearchEngineAdapter[];
+    emptyMessage?: string;
+  } = $props();
 
   let dialog: HTMLDialogElement;
   let input: HTMLInputElement;
@@ -11,11 +21,16 @@
   const pressStartedOutside = new Map<number, boolean>();
   let releaseStartedOutside = false;
   let query = $state("");
-  let results = $state<DocsSearchRuntimeResultItem[]>([]);
+  let results = $state<SearchResult[]>([]);
+  // The result the arrow keys marked; focus stays in the search field.
+  let marked = $state(-1);
+  let openFirstWhenFound = false;
+  let list: HTMLUListElement;
   let pending = $state(false);
   let failure = $state("");
   let requestId = 0;
   const runtime = createDocsSearchRuntime({
+    searchAdapters: untrack(() => searchAdapters),
     loadArtifact: async () => {
       const response = await fetch("/docs/search.json");
       if (!response.ok) throw new Error("Could not load documentation search.");
@@ -27,6 +42,7 @@
     if (!dialog.open) {
       const active = document.activeElement;
       returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+      openFirstWhenFound = false;
       dialog.showModal();
     }
     input.focus();
@@ -64,7 +80,8 @@
   function restoreFocus() {
     const target = returnFocus?.isConnected ? returnFocus : trigger;
     returnFocus = null;
-    target?.focus();
+    // A result can lead to a section of this page, which the focus must not scroll away from.
+    target?.focus({ preventScroll: true });
   }
 
   function shortcut(event: KeyboardEvent) {
@@ -74,10 +91,45 @@
     }
   }
 
+  const resultHref = ({ path, section }: SearchResult) => section ? `${path}#${section.slug}` : path;
+
+  // The link itself navigates, as on a click, so the site's router handles it.
+  function openResult(index: number) {
+    list.querySelectorAll("a")[index]?.click();
+  }
+
+  async function mark(index: number) {
+    marked = index;
+    await tick();
+    list.querySelectorAll("a")[index]?.scrollIntoView({ block: "nearest" });
+  }
+
+  function searchKey(event: KeyboardEvent) {
+    // Enter and the arrows also confirm and move through an input method's suggestions.
+    // Safari ends the input before that key arrives, and marks it only with key code 229.
+    if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Escape") {
+      // Browsers spend the first Escape on emptying a search field.
+      dialog.close();
+    } else if (event.key === "Enter") {
+      if (pending) openFirstWhenFound = true;
+      else openResult(Math.max(marked, 0));
+    } else if (event.key === "ArrowDown" && results.length) {
+      void mark(Math.min(marked + 1, results.length - 1));
+    } else if (event.key === "ArrowUp" && marked >= 0) {
+      void mark(Math.max(marked - 1, 0));
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
   async function search() {
     const current = ++requestId;
     failure = "";
     results = [];
+    marked = -1;
+    openFirstWhenFound = false;
     pending = Boolean(query.trim());
     if (!pending) return;
     try {
@@ -88,6 +140,9 @@
     } finally {
       if (current === requestId) pending = false;
     }
+    if (current !== requestId || !openFirstWhenFound || !dialog.open) return;
+    await tick();
+    openResult(0);
   }
 </script>
 
@@ -103,12 +158,19 @@
       <button type="button" onclick={() => dialog.close()} aria-label="Close search">Close</button>
     </div>
     <label for="docs-search-query">Search terms</label>
-    <input id="docs-search-query" bind:this={input} value={query} oninput={(event) => { query = event.currentTarget.value; void search(); }} type="search" autocomplete="off" placeholder="Search documentation…" />
-    <p role="status">{failure ? "" : pending ? "Searching…" : query.trim() ? `${results.length} results` : "Enter a term to search."}</p>
+    <input id="docs-search-query" bind:this={input} role="combobox" aria-autocomplete="list" aria-expanded={results.length > 0} aria-controls="docs-search-results"
+      aria-activedescendant={marked >= 0 ? `docs-search-result-${marked}` : undefined} onkeydown={searchKey} value={query} oninput={(event) => { query = event.currentTarget.value; void search(); }} type="search" autocomplete="off" placeholder="Search documentation…" />
+    <p role="status">{failure ? "" : pending ? "Searching…" : !query.trim() ? "Enter a term to search." : results.length ? `${results.length} results` : emptyMessage}</p>
     {#if failure}<p role="alert">{failure}</p>{/if}
-    <ul>
-      {#each results as result (`${result.id}:${result.path}`)}
-        <li><a href={result.path} onclick={() => dialog.close()}>{result.title}</a></li>
+    <ul bind:this={list} id="docs-search-results" role="listbox" aria-label="Search results">
+      {#each results as result, index (`${result.id}:${result.path}`)}
+        <li role="presentation">
+          <a id={`docs-search-result-${index}`} role="option" aria-selected={index === marked} href={resultHref(result)} onclick={() => dialog.close()}>
+            <span class="search-title">{result.title}</span>
+            {#if result.section}<span class="search-place search-section">{result.section.title}</span>{/if}
+            {#if result.line}<span class="search-place">{result.line}</span>{/if}
+          </a>
+        </li>
       {/each}
     </ul>
   </div>
@@ -136,6 +198,10 @@
   p { font-size: .875rem; }
   ul { list-style: none; padding: 0; }
   a { display: block; padding: .65rem; color: var(--docsfn-color-primary); border-radius: .25rem; }
-  a:hover, a:focus-visible { background: var(--docsfn-color-accent-soft); }
+  a:hover, a:focus-visible, a[aria-selected="true"] { background: var(--docsfn-color-accent-soft); }
+  a[aria-selected="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+  .search-title, .search-place { display: block; }
+  .search-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; color: var(--docsfn-color-muted); }
+  .search-section { color: var(--docsfn-color-fg); }
   @media (max-width: 600px) { .docsfn-search-trigger span { display: none; } }
 </style>

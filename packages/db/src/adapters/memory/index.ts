@@ -9,6 +9,7 @@ import { createAdapterFactory } from '../../adapter/factory.js';
 import { getRowNamespaceColumn } from '../../adapter/row-namespace-scope.js';
 import { ConstraintViolationError, NotFoundError } from '../../adapter/errors.js';
 import { icontains } from '../../adapter/icontains.js';
+import { like } from './like.js';
 import { evaluateWhere, isUnfilteredWhere } from '../../adapter/where-groups.js';
 import { assertJsonArrayMembershipValue, jsonArrayContainsAny } from '../../adapter/json-array-membership.js';
 import type {
@@ -289,7 +290,9 @@ export function memoryAdapter(config?: MemoryAdapterConfig): Adapter {
           exactStringEquality: true,
           jsonArrayMembership: true,
           caseInsensitiveContains: true,
+          likePatterns: true,
           whereGroups: true,
+          orderNullPlacement: true,
         },
         transactions: {
           supported: true,
@@ -798,6 +801,11 @@ function matchesClause(value: any, clause: WhereClause): boolean {
       );
     case 'icontains':
       return icontains(value, clause.value);
+    case 'like':
+    case 'ilike':
+    case 'not_like':
+    case 'not_ilike':
+      return like(value, clause.operator, clause.value);
     case 'json_array_contains_any':
       assertJsonArrayMembershipValue(clause.field, clause.value);
       return jsonArrayContainsAny(value, clause.value);
@@ -815,6 +823,13 @@ function applyOrdering(results: any[], orderBy: OrderBy[]): any[] {
       const aVal = a[order.field];
       const bVal = b[order.field];
 
+      if (order.nulls) {
+        // A missing field is NULL, also when Object.prototype has a property of that name
+        const aNull = !Object.hasOwn(a, order.field) || isNullish(aVal);
+        const bNull = !Object.hasOwn(b, order.field) || isNullish(bVal);
+        if (aNull && bNull) continue;
+        if (aNull || bNull) return aNull === (order.nulls === 'first') ? -1 : 1;
+      }
       if (aVal < bVal) {
         return order.direction === 'asc' ? -1 : 1;
       }

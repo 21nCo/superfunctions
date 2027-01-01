@@ -1,0 +1,19 @@
+{
+  "name": "@secfn/redaction-corpus",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@apifn/collections": "*",
+    "@apifn/core": "*",
+    "@probefn/contracts": "*",
+    "@probefn/core": "*",
+    "@probefn/storage": "*",
+    "@probefn/visual-baselines": "*",
+    "@superfunctions/reviewfn-core": "*",
+    "@superfunctions/reviewfn-harness-cli": "*",
+    "vitest": "^3.2.4"
+  }
+}

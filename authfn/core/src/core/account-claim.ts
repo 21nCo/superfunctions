@@ -30,6 +30,7 @@ export async function removePreVerificationAccess(
     keepPassword?: boolean;
   } = {}
 ): Promise<void> {
+  const passOptions = { ...options, operationState: new Map<symbol, unknown>() };
   // Sessions go first, so the holder being locked out cannot use one to add
   // a credential after its table has been cleared. A sign-in method still
   // present can mint a fresh session while the first pass runs, and that
@@ -38,7 +39,7 @@ export async function removePreVerificationAccess(
   // already past authentication can still finish; see AUTH-32.)
   for (let pass = 0; pass < 2; pass += 1) {
     await revokeSessionsForUser(config, userId);
-    await removeAccessOnce(config, userId, now, options);
+    await removeAccessOnce(config, userId, now, passOptions);
   }
   // Again at the end, for sessions issued while the second pass ran.
   await revokeSessionsForUser(config, userId);
@@ -48,7 +49,7 @@ async function removeAccessOnce(
   config: AuthFnRuntimeConfig,
   userId: string,
   now: Date,
-  options: { keepPassword?: boolean }
+  options: { keepPassword?: boolean; operationState: Map<symbol, unknown> }
 ): Promise<void> {
   // Ways to sign in first, then what a session can create.
   if (hasPlugin(config, 'password') && !options.keepPassword) {
@@ -88,7 +89,7 @@ async function removeAccessOnce(
   // next pass or a backfill retires what is left.
   // Placement-only and never throwing: what it cannot read is left to a backfill.
   const oauthTokens = await readAuthFnUserOAuthTokenCredentials(config, userId);
-  await retireAuthFnUserCredentials(config, userId, { apiKeys, oauthTokens }, now);
+  await retireAuthFnUserCredentials(config, userId, { apiKeys, oauthTokens, operationState: options.operationState }, now);
 }
 
 /**

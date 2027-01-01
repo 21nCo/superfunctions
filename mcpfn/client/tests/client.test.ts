@@ -484,11 +484,14 @@ describe("McpFn production client", () => {
   });
 
   it("redacts target queries before diagnostics are emitted", async () => {
+    const credential = "test-token";
+    const url = new URL("https://example.com/mcp");
+    url.searchParams.set("access_token", credential);
     const events: unknown[] = [];
     const client = createMcpFnClient({
       target: customTarget({
         kind: "broken",
-        descriptor: { url: "https://example.com/mcp?access_token=secret" },
+        descriptor: { url: url.href },
         open: () => { throw new Error("unavailable"); },
       }),
       diagnostics: (event) => events.push(event),
@@ -496,7 +499,7 @@ describe("McpFn production client", () => {
     await expect(client.connect()).rejects.toMatchObject({
       code: "MCPFN_TARGET_OPEN_FAILED",
     });
-    expect(JSON.stringify(events)).not.toContain("secret");
+    expect(JSON.stringify(events)).not.toContain(credential);
     expect(JSON.stringify(events)).toContain("REDACTED");
   });
 

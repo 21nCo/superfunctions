@@ -24,7 +24,8 @@ export interface UifnLockFileEntry {
     source: string;
     sourcePolicy: 'clean-room';
     definitionSha256: string;
-    generatorSha256: string;
+    /** Only in entries written before the fingerprint left the signed catalog. */
+    generatorSha256?: string;
     templateSha256: string;
   };
 }

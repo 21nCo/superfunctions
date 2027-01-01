@@ -5,6 +5,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { advancePatterns, compilePattern, expandBraces, matchesFile, type PatternCursor } from './patterns.js';
 
+export { readProjectSourceFile } from './metadata-read.mjs';
+
 const execFileAsync = promisify(execFile);
 const filesystemMayFoldCase = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -21,6 +23,31 @@ export interface WalkFilesOptions {
 
 function slash(file: string): string {
   return path.sep === '/' ? file : file.split(path.sep).join('/');
+}
+
+function matchPath(patterns: readonly PatternCursor[], file: string, dot = false) {
+  let possible = patterns;
+  for (const name of slash(file).split('/').filter(Boolean)) {
+    possible = advancePatterns(possible, name, { dot });
+    if (possible.length === 0) break;
+  }
+  return possible;
+}
+
+/** Match an absolute file path or a possible ancestor against relative project globs without reading the filesystem. */
+export function createFileMatcher(cwd: string, patterns: readonly string[]) {
+  const includes = patterns.flatMap(pattern => {
+    const expanded = expandBraces(pattern);
+    if (expanded.some(member => path.isAbsolute(member) || slash(member).split('/').includes('..'))) return [];
+    return expanded.filter(member => member && !slash(member).endsWith('/'))
+      .map(member => compilePattern(slash(path.normalize(member)), false));
+  });
+  return (file: string, { directory = false } = {}): boolean => {
+    if (!path.isAbsolute(file)) return false;
+    const relative = slash(path.relative(cwd, file));
+    return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('../')
+      && matchPath(includes, relative).some(cursor => directory ? !matchesFile(cursor) : matchesFile(cursor));
+  };
 }
 
 function unavailable(cause: unknown): boolean {
@@ -210,19 +237,10 @@ export async function walkFiles(cwd: string, {
     return cached;
   }
 
-  function matchExclusions(file: string, patterns: readonly PatternCursor[]) {
-    let possible = patterns;
-    for (const name of slash(file).split('/').filter(Boolean)) {
-      possible = advancePatterns(possible, name, { dot: true });
-      if (possible.length === 0) break;
-    }
-    return possible;
-  }
-
   function exclusions(file: string) {
     return [
-      ...matchExclusions(path.relative(root, file), relativeIgnore),
-      ...matchExclusions(file, absoluteIgnore),
+      ...matchPath(relativeIgnore, path.relative(root, file), true),
+      ...matchPath(absoluteIgnore, file, true),
     ];
   }
 

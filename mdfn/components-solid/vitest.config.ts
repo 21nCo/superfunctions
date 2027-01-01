@@ -3,7 +3,7 @@ import solid from "vite-plugin-solid";
 
 export default defineConfig({
   plugins: [solid()],
-  resolve: { conditions: ["solid", "browser"] },
+  resolve: { conditions: ["solid", "browser"], dedupe: ["@mdfn/core", "@mdfn/markdown"] },
   test: {
     include: ["src/**/*.test.tsx"],
     environment: "jsdom",

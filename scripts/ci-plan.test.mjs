@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { readPnpmLock } from "./workspace-lock.mjs";
 import { FULL_RUN_JOB } from "./assert-release-ci.mjs";
+
+const plannerFiles = ["ci-plan.mjs", "ci-utils.mjs", "workspace-lock.mjs"];
+const yamlModuleDir = path.dirname(path.dirname(createRequire(import.meta.url).resolve("yaml/package.json")));
 
 // A tiny, disposable Git fixture exercises the actual planner and its diff discovery.
 test("CI changes cannot silently disable Python coverage", () => {
@@ -22,7 +27,7 @@ test("CI changes cannot silently disable Python coverage", () => {
     writeFileSync(path.join(root, file), contents);
   };
   try {
-    for (const file of ["ci-plan.mjs", "ci-utils.mjs"]) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
+    for (const file of plannerFiles) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
     put("example/python/pyproject.toml", '[project]\nname = "example-python"\n');
     put("docsfn/docs/package.json", '{"name":"@docsfn/site","scripts":{"build":"echo build"}}');
     put("docsfn/docs/content.md", "# Docs\n");
@@ -71,7 +76,7 @@ test("a change to a product's shared test support runs that product's package te
     writeFileSync(path.join(root, file), contents);
   };
   try {
-    for (const file of ["ci-plan.mjs", "ci-utils.mjs"]) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
+    for (const file of plannerFiles) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
     put("package.json", JSON.stringify({ name: "fixture", private: true, workspaces: ["devfn/*", "otherfn/*"] }));
     for (const dir of ["devfn/core", "devfn/proxy", "otherfn/core"]) put(`${dir}/package.json`, JSON.stringify({ name: `@${dir.replace("/", "-")}/pkg`, scripts: { test: "vitest run" } }));
     put("devfn/test-support/leak-guard.mjs", "export {};\n");
@@ -100,6 +105,7 @@ function devfnFixture(extraFiles = {}) {
     ...process.env,
     // Fixture plans must not write to the run summary of the CI step running these tests.
     GITHUB_STEP_SUMMARY: "",
+    NODE_PATH: [yamlModuleDir, process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
     GIT_AUTHOR_NAME: "Planner Test", GIT_AUTHOR_EMAIL: "planner@example.invalid",
     GIT_COMMITTER_NAME: "Planner Test", GIT_COMMITTER_EMAIL: "planner@example.invalid",
   };
@@ -108,7 +114,7 @@ function devfnFixture(extraFiles = {}) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), contents);
   };
-  for (const file of ["ci-plan.mjs", "ci-utils.mjs"]) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
+  for (const file of plannerFiles) put(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
   put("package.json", JSON.stringify({ name: "fixture", private: true, workspaces: ["clifn/*", "devfn/*", "filefn/*", "otherfn/*"] }));
   put("package-lock.json", "{}\n");
   const pkg = (dir, name, dependencies = {}, devDependencies = {}) => {
@@ -146,6 +152,28 @@ function devfnFixture(extraFiles = {}) {
 }
 
 const EXCLUDE_DEVFN = "--filter=!./devfn/config --filter=!./devfn/core --filter=!./devfn/proxy";
+
+test("pnpm lockfile changes select workspace importers and keep shared changes global", () => {
+  const file = "pnpm-lock.yaml";
+  const lock = "lockfileVersion: '9.0'\npackages: {}\nsnapshots: {}\nimporters:\n  .: {}\n  devfn/core:\n    devDependencies:\n      '@devfn/config':\n        specifier: '*'\n        version: link:../config\n";
+  const bootstrap = "lockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n";
+  const { root, plan, summary } = devfnFixture({ [file]: `---\n${bootstrap}---\n${lock}` });
+  try {
+    const internal = plan(({ read, put }) => put(file, read(file).replace("specifier: '*'", "specifier: 'workspace:*'")));
+    assert.equal(internal.full_js, "false");
+    assert.equal(internal.run_devfn, "true");
+    assert.deepEqual(summary().lockfile.workspaceDirs, ["devfn/core"]);
+    for (const [before, after] of [
+      ["configDependencies: {}", "configDependencies: { example: 1 }"],
+      ["packages: {}", "packages: { 'shared@1.0.0': {} }"],
+      ["  .: {}", "  .: { devDependencies: { example: { specifier: '*', version: 1.0.0 } } }"],
+      ["      '@devfn/config':", "      external:"],
+    ]) {
+      const outputs = plan(({ read, put }) => put(file, read(file).replace(before, after)));
+      assert.equal(outputs.full_js, "true", after);
+    }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+});
 
 test("a DevFn change selects DevFn tests for the DevFn job and leaves them out of the JavaScript test filters", () => {
   const { root, plan } = devfnFixture();
@@ -333,7 +361,7 @@ function pullRequestFixture(prefix) {
   const commitIn = (root, file, line) => { append(root, file, line); gitIn(root, "add", file); gitIn(root, "commit", "--quiet", "-m", `change ${file}`); return gitIn(root, "rev-parse", "HEAD"); };
   mkdirSync(path.join(origin, "scripts"), { recursive: true });
   mkdirSync(path.join(origin, "example/python"), { recursive: true });
-  for (const file of ["ci-plan.mjs", "ci-utils.mjs"]) writeFileSync(path.join(origin, "scripts", file), readFileSync(new URL(file, import.meta.url), "utf8"));
+  for (const file of plannerFiles) writeFileSync(path.join(origin, "scripts", file), readFileSync(new URL(file, import.meta.url), "utf8"));
   writeFileSync(path.join(origin, "example/python/pyproject.toml"), '[project]\nname = "example-python"\n');
   writeFileSync(path.join(origin, "README.md"), "# Fixture\n");
   gitIn(origin, "init", "--quiet", "--initial-branch=dev");
@@ -845,7 +873,14 @@ test("CI_PLAN_MODE=full plans every job whatever changed", () => {
 // SFNS-602: a long run of a pull request or a queue entry is split over four machines, every other run has one part.
 const tested = (dir) => ({ [`${dir}/package.json`]: JSON.stringify({ name: `@fixture/${dir.replaceAll("/", "-")}`, scripts: { test: "vitest run" } }) });
 const rootManifest = (...workspaces) => ({ "package.json": JSON.stringify({ name: "fixture", private: true, workspaces }) });
-const partsFixture = (files = {}) => devfnFixture({ ...rootManifest("*/core", "*/config", "*/proxy", "*/cli", "datafn/client"), ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"), ...files });
+const partsFixture = (files = {}) => devfnFixture({
+  ...rootManifest("*/core", "*/config", "*/proxy", "*/cli", "datafn/client"),
+  ...tested("apifn/core"), ...tested("datafn/client"), ...tested("uifn/core"),
+  "pnpm-lock.yaml": "{}\n",
+  "pnpm-workspace.yaml": "packages: []\n",
+  ".pnpmfile.cjs": "module.exports = {};\n",
+  ...files,
+});
 // The packages of `dirs` that Turbo runs for a part's filters.
 const testedBy = ({ tests, test_filters }, dirs) => {
   const filters = test_filters.split(" ").filter(Boolean);
@@ -860,12 +895,11 @@ test("a full selection of this repository tests every package in exactly one of 
   const rootFile = (file) => readFileSync(path.join(repo, file), "utf8");
   const { root, plan } = devfnFixture({ ...Object.fromEntries(manifests), "package.json": rootFile("package.json"), ...tested("brandnewfn/typescript") });
   try {
-    const outputs = plan("package-lock.json", { GITHUB_EVENT_NAME: "merge_group" });
+    const outputs = plan(({ put }) => put("pnpm-lock.yaml", rootFile("pnpm-lock.yaml")), { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(outputs.full_js, "true");
     const parts = JSON.parse(outputs.js_parts);
     assert.deepEqual(parts.map((part) => part.id), ["checks", "tests-1", "tests-2", "tests-3"]);
-    // npm's own list of the workspaces: the packages the lockfile links.
-    const linked = new Set(Object.values(JSON.parse(rootFile("package-lock.json")).packages).filter((entry) => entry.link).map((entry) => entry.resolved));
+    const linked = new Set(Object.keys(readPnpmLock(repo).importers));
     const withTests = manifests.filter(([, source]) => JSON.parse(source).scripts?.test).map(([file]) => path.dirname(file));
     const dirs = withTests.filter((dir) => linked.has(dir)).concat("brandnewfn/typescript");
     assert.ok(dirs.length > 200, String(dirs.length));
@@ -886,6 +920,10 @@ test("only a full selection of a pull request or a queue entry is split; every o
     for (const [event, file, mode, split] of [
       ["pull_request", "package-lock.json", "affected", true],
       ["merge_group", "package-lock.json", "affected", true],
+      ["pull_request", "pnpm-lock.yaml", "affected", true],
+      ["merge_group", "pnpm-lock.yaml", "affected", true],
+      ["pull_request", "pnpm-workspace.yaml", "affected", true],
+      ["pull_request", ".pnpmfile.cjs", "affected", true],
       ["pull_request", "uifn/core/package.json", "affected", false],
       ["merge_group", "uifn/core/package.json", "affected", false],
       ["push", "uifn/core/package.json", "full", false],
@@ -898,7 +936,7 @@ test("only a full selection of a pull request or a queue entry is split; every o
       const outputs = plan(file, { GITHUB_EVENT_NAME: event, CI_PLAN_MODE: mode });
       const parts = JSON.parse(outputs.js_parts);
       const why = `${event}: ${file} (${mode})`;
-      assert.equal(outputs.full_js, String(mode === "full" || file === "package-lock.json"), why);
+      assert.equal(outputs.full_js, String(mode === "full" || ["package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs"].includes(file)), why);
       if (split) {
         assert.deepEqual(parts.map((part) => part.name), ["checks", "tests 1", "tests 2", "tests 3"].map((name) => `JavaScript packages (${name})`), why);
         assert.deepEqual(parts.map((part) => [part.checks, part.tests]), [[true, false], [false, true], [false, true], [false, true]], why);

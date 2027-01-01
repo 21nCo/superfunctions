@@ -100,6 +100,6 @@ The kernel resists three temptations:
 
 1. **It does not know about your auth.** `auth.resolveSession` and `authorizer` plug in, but the kernel itself does not store users. It treats every request as carrying a `principalId` (and optional `tenantId`) — it's your job to derive those from cookies / JWTs / API keys.
 2. **It does not know about your storage layout.** Every `Policy.storagePath` is a function of `(tenantId, principalId, fileId, versionId, fileName)`. There's a sane default; you can swap it per policy without touching the kernel.
-3. **It does not assume you've turned everything on.** Share links, grants, processing, dedup, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
+3. **It does not assume you've turned everything on.** Share links, grants, processing, and quota are all optional. Skipping any of them removes its routes from the surface, removes its tables from the schema, and removes its events from the catalog.
 
 The result is a small, composable kernel where adding a feature is mostly turning on a config flag, and removing one is mostly turning that flag off.

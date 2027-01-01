@@ -1,8 +1,9 @@
 import { createPaginationController, type PaginationProps } from '@uifn/core/primitives/pagination';
-import type { SveltePrimitiveDefinition } from '../../internal/compound.js';
+import type { SvelteGeneratedDefinition } from '../../internal/compound.js';
+import { svelteDomMount } from '../../internal/dom-mount.js';
 import { createUIFnRovingFocusAdapterBinding } from '@uifn/dom';
 
-export const PaginationDefinition: SveltePrimitiveDefinition<PaginationProps> = {
+export const PaginationDefinition: SvelteGeneratedDefinition<PaginationProps> = {
   name: 'Pagination',
   family: 'menu-navigation',
   kind: 'interactive-controller',
@@ -10,5 +11,6 @@ export const PaginationDefinition: SveltePrimitiveDefinition<PaginationProps> = 
   inputNames: ["page","defaultPage","count","pageSize","siblingCount","disabled"],
   contextKey: Symbol('uifn.Pagination'),
   createController: createPaginationController as never,
+  domMount: svelteDomMount,
   domBindings: [/* @__PURE__ */ createUIFnRovingFocusAdapterBinding({"stateKey":"focusedPage","parts":["pageTrigger"]})],
 };

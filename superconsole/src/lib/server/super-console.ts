@@ -698,7 +698,7 @@ export class SuperConsole {
       for (let depth = 0; depth < 4; depth += 1) {
         let next: string;
         try {
-          next = decodeURIComponent(decoded);
+          next = decodeURIComponent(depth === 0 ? decoded : decoded.replace(/%(?![0-9a-f]{2})/gi, '%25'));
         } catch {
           throw new SuperConsoleHttpError('The administration path contains invalid percent encoding.', { status: 400, code: 'INVALID_ADMIN_PATH' });
         }

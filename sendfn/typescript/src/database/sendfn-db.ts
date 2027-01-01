@@ -15,9 +15,9 @@ import {
   SuppressionList,
   CreateSuppression,
   CommunicationEvent,
-  CreateEvent,
-  Platform
-} from '../types';
+  CreateEvent
+} from '../server-types';
+import type { Platform } from '../types';
 
 export interface FindEmailParams {
   userId?: string;

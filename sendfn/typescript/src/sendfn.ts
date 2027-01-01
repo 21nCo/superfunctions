@@ -1,23 +1,25 @@
-import {
+import type {
   SendfnConfig,
-  SendEmailParams,
   EmailTransaction,
-  SendSmsParams,
   SmsTransaction,
-  SendWhatsAppParams,
   WhatsAppTransaction,
-  SendPushParams,
   PushNotification,
-  RegisterDeviceParams,
   DeviceToken,
-  EmailTemplate,
   CommunicationEvent,
   SuppressionList,
-  Platform,
   QueryEventsParams,
   SendfnClient,
   SuppressionCheckResult,
   AddSuppressionParams
+} from './server-types';
+import type {
+  SendEmailParams,
+  SendSmsParams,
+  SendWhatsAppParams,
+  SendPushParams,
+  RegisterDeviceParams,
+  EmailTemplate,
+  Platform
 } from './types';
 import { SendfnDb, FindEventParams } from './database/sendfn-db';
 import { EmailService } from './email/service';
