@@ -734,6 +734,18 @@ describe('trials that one provider record proves by the checkout it names', () =
     expect((await env.checkout('team')).trialApplied).toBe(true);
   });
 
+  it('records the trial of a second purchase through the same link that is first seen paused', async () => {
+    const env = await setup();
+    const { checkoutSession } = await env.checkout();
+    env.setVerification(async () => observation('failed'));
+    expect((await env.verify(checkoutSession)).ok).toBe(true);
+    const before = await env.subscriptions();
+    await env.deliver({ ...observation('paused'), providerSubscriptionId: 'test-second-purchase' }, later,
+      env.billfn, checkoutSession.checkoutSessionId, 'metadata');
+    expect(await env.subscriptions()).toEqual(before);
+    expect(await env.consumed()).toMatchObject([{ payload: { providerSubscriptionId: 'test-second-purchase' } }]);
+  });
+
   it.each([
     ['a row known only by its charge', { status: 'failed', providerChargeId: 'test-first-charge' }, false],
     ['another subscription', { status: 'failed', providerSubscriptionId: 'test-other-subscription' }, false],

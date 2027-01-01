@@ -8379,6 +8379,12 @@ async function applyParsedWebhookEvent(
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
+    if (event.signatureVerified) {
+      // The state is not this subscription's, but the record can still prove the trial of the checkout it names.
+      await recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+      });
+    }
     if (
       providerName === 'apple' && requiredReference === 'providerChargeId' && order !== 'skip' && state.providerChargeId &&
       matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
