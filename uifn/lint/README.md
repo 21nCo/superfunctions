@@ -6,6 +6,10 @@ A rule pack for [`@superfunctions/lint`](../../packages/lint/README.md) that kee
 npm install --save-dev @uifn/lint @superfunctions/lint @superfunctions/project @uifn/theme-tailwind
 ```
 
+The pack checks the class strings that **your** `classes` function hands over; it brings no reader of source files yet. Do not take `file.facet('strings')` for one: it sees string and template literals in scripts only (no Svelte, Vue, Astro or HTML markup and no CSS, so no finding there does not mean the file is clean), it also hands over strings that are no classes, and it sees each literal of a join with `+`, `concat` or `join` alone.
+
+The example reads the `className` and `class` attributes of `.tsx` and `.jsx` files. Save it as `uifn-lint.ts` in a project whose `package.json` has `"type": "module"`, and run `node uifn-lint.ts`. It has no types of its own, so on a Node that cannot run `.ts` files, name it `uifn-lint.mjs`.
+
 ```ts
 import { formatText, runLint } from '@superfunctions/lint';
 import { loadProject } from '@superfunctions/project';
@@ -14,14 +18,30 @@ import { createUtilityManifest } from '@uifn/theme-tailwind';
 
 const pack = createUifnPack({
   manifest: createUtilityManifest('uifn-light'),
-  classes: (file) => file.facet('strings'),
+  classes: (file) => {
+    if (!/\.[jt]sx$/.test(file.path)) return [];
+    const attributes = /\bclass(?:Name)?=(?:(["'])([^]*?)\1|\{((?:[^{}]|\{[^{}]*\})*)\})/g;
+    return [...file.text.matchAll(attributes)].flatMap(({ 0: all, 2: text, 3: code, index }) => {
+      const start = index + all.indexOf(text ?? code);
+      // A class string, or code that puts a class together: hand over the source as it is.
+      if (text !== undefined || /[+`]/.test(code)) return [{ value: text ?? code, index: start }];
+      // Any other code: each string in it.
+      return [...code.matchAll(/(["'])(.*?)\1/g)].map((part) => ({ value: part[2], index: start + part.index + 1 }));
+    });
+  },
 });
 
 const project = await loadProject({ cwd: process.cwd() });
-process.stdout.write(formatText(await runLint({ project, packs: [pack] })));
+const findings = await runLint({ project, packs: [pack] });
+process.stdout.write(formatText(findings));
+if (findings.some(({ severity }) => severity === 'error')) process.exitCode = 1;
 ```
 
-The `classes` function tells the pack which strings of a file hold classes. The example passes every string literal, so a sentence with a `+` in it is reported too. Pass a narrower function when your project needs one.
+`classes` gets a `file` (`path`, `source`, `text`, which is the source without comments, `comments` and `facet(name)`) and returns `[{ value, index, offsets? }]`: the text to check, where it starts in the source, and, when the text is not a copy of the source, where each character of it is. For a class that code puts together, return its source text: `className={'bg-' + color}` is then reported.
+
+The example is short, not complete. It does not see classes kept in a variable or an object, or an attribute with braces nested more than one deep. In an expression with `+` or a template literal, it misses a class inside a call such as `cn(…)`.
+
+Without the last line, the script exits with 0 whatever it finds. `formatJson(findings)` from `@superfunctions/lint` gives the machine-readable form. The three `info` notes on `package.json` ask you to confirm `lint`, `project` and `uifn` in `lint.adopt` or `lint.decline`; they are not about your classes. Lint runs on macOS and Linux only.
 
 ## Rules
 
@@ -36,9 +56,11 @@ A finding has `suggestion: { replacement, exact }`. `exact` is `true` only when 
 
 Colours are replaced by role, not by how they look. Sizes in `px` and `rem` are replaced by the nearest token, with 16 pixels to a rem. A value that cannot be compared, such as `50%`, gets an example from the same scale. UIfn has no letter-spacing tokens, so `tracking-[…]` gets the nearest Tailwind name.
 
-`require-static-classes` applies the same check as `assertSafeTailwindClassFragments()` in `@uifn/theme-tailwind`. That check refuses every `+`, also in a complete class such as `[&+p]:mt-2`.
+`require-static-classes` applies the same check as `assertSafeTailwindClassFragments()` in `@uifn/theme-tailwind`. That check refuses every `+`, template literal and `${}` that it is given, also where the names are complete, as in `[&+p]:mt-2` or `` `flex ${className}` ``. Join complete names with a helper instead: `cn('flex', className)`. It does not report `concat` or `join`.
 
 ## Options
+
+`createUtilityManifest()` from `@uifn/theme-tailwind` makes the manifest, so call it. It takes `'uifn-light'` (the default), `'uifn-dark'`, `'uifn-high-contrast-light'`, `'uifn-high-contrast-dark'` or your own theme object.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -47,4 +69,4 @@ Colours are replaced by role, not by how they look. Sizes in `px` and `rem` are 
 | `allowArbitrary` | `LAYOUT_UTILITIES`: `grid-cols`, `grid-rows`, `aspect`, `z`, `translate-*`, `content` | Utilities that may have a value in brackets. Your list replaces the default. Write an arbitrary property as `[mask-type]` |
 | `knownVariables` | `[]` | More `--uifn-*` variables that exist, such as those your components set |
 
-The Tailwind preset registers the colour utilities only. The Tailwind 4 CSS from `themeToTailwind4Css()` also registers sizes, spacing, radii and shadows. Register a utility in your theme before you use a replacement that needs it.
+The Tailwind preset registers the colour utilities only. The Tailwind 4 CSS from `themeToTailwind4Css()` also registers sizes, spacing, radii and shadows. Neither registers line height (`leading-uifn-*`) or font weight (such as `font-uifn-semibold`), and the preset has no `/50` forms of UIfn colours. Register a utility in your theme before you use a replacement that needs it.

@@ -47,7 +47,11 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
     id, message,
     check(file, ctx) {
       for (const { entry, tokens } of tokensOf(file)) {
-        for (const token of tokens) report(ctx, entry, token.offset, token.raw, find(token, catalog));
+        for (const token of tokens) {
+          const found = find(token, catalog);
+          const changes = found?.suggestion?.exact === false;
+          report(ctx, entry, token.offset, token.raw, changes ? { ...found, message: `${found.message} It is not the same value, so review it first.` } : found);
+        }
       }
     },
   });

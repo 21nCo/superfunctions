@@ -142,6 +142,13 @@ describe('uifn/token-misuse', () => {
 });
 
 describe('the pack', () => {
+  it.each([
+    ['p-[12px]', 'Use p-uifn-3 instead of the arbitrary value p-[12px].'],
+    ['p-[13px]', 'Use p-uifn-3 instead of the arbitrary value p-[13px]. It is not the same value, so review it first.'],
+  ])('says in the message of %s whether the replacement changes the value', (value, message) => {
+    expect(check(value).map((finding) => finding.message)).toEqual([message]);
+  });
+
   it('reports where a class is, also when the source was decoded', () => {
     const offsets = Array.from({ length: 10 }, (_, index) => 100 + index * 2);
     expect(check([{ value: 'a p-[12px]', index: 100, offsets }]).map(({ match, index }) => [match, index])).toEqual([['p-[12px]', 104]]);
