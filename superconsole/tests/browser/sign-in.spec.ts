@@ -2,12 +2,13 @@ import { expect, test, type Locator, type Page, type Request } from 'playwright/
 
 const modules = ['AccountsFn', 'RecordsFn', 'MessagesFn'];
 
-async function submitPassword(page: Page, email: string, scope = '') {
+async function submitPassword(page: Page, email: string, scope = '', beforeSubmit?: () => Promise<unknown>) {
   await page.goto(`/sign-in${scope}`, { waitUntil: 'networkidle' });
   // A full page load clears this marker, so the overview must appear without one.
   await page.evaluate(() => { document.documentElement.dataset.sameDocument = 'true'; });
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill('test-password');
+  await beforeSubmit?.();
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
@@ -111,6 +112,17 @@ test('keeps long card names and the search button whole on a narrow screen', asy
   }
   const button = page.locator('.global-search').getByRole('button', { name: 'Search', exact: true });
   expect.soft(await overflow(button), 'label inside the search button').toEqual([0]);
+});
+
+test('loads the overview again when Retry follows a failed answer', async ({ page }) => {
+  await submitPassword(page, 'operator@example.test', '', () => page.route('**/api/admin/v1/overview*', (route) => route.fulfill({
+    status: 503,
+    json: { ok: false, error: { code: 'UNAVAILABLE', message: 'The overview is unavailable.' } },
+  }), { times: 1 }));
+  await expect(page.getByText('The overview is unavailable.')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expectSignedInOverview(page);
+  await expect(page.getByText('The overview is unavailable.')).toHaveCount(0);
 });
 
 test('keeps the page Back opens while the refresh after sign-in is pending', async ({ page }) => {
