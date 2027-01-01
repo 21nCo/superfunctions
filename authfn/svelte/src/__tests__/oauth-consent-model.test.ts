@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAuthFnOAuthConsentStore } from '../index.js';
 
 const address = 'https://app.example.com';
+const longScheme = 'com.example.' + 'a'.repeat(60);
 const request: AuthFnOAuthConsentRequest = {
   client: { clientId: 'test-client', name: '<b>Example Client</b>' },
   resource: 'https://api.example.com',
@@ -118,6 +119,8 @@ describe('OAuth consent store with an app source', () => {
     ['http://localhost:8765/cb', 'localhost:8765', undefined, true],
     ['https://localhost.example.com/cb', 'localhost.example.com', undefined, false],
     ['com.example.app:/callback', undefined, 'com.example.app', false],
+    [`${longScheme}:/callback`, undefined, longScheme, false],
+    ['edge-tools.example.app:/callback', undefined, 'edge-tools.example.app', false],
     ['exampleapp://host.example/callback', undefined, 'exampleapp', false]
   ])('describes %s and accepts appended response parameters', async (uri, host, scheme, local) => {
     const { store, onRedirect } = setup(uri);
@@ -127,8 +130,18 @@ describe('OAuth consent store with an app source', () => {
     expect(onRedirect).toHaveBeenCalledWith(uri + '?code=test-code');
   });
 
-  it.each(['2&code=test-code', '&from=personal&code=test-code'])('protects the shown query from a suffix of %s', async (suffix) => {
-    const uri = address + '/cb?from=docs';
+  it.each([`app${'a'.repeat(64)}:/cb`, 'edge-tools:/cb'])('refuses the native scheme in %s', async (uri) => {
+    const { store } = setup(uri);
+    await store.load();
+    expect(get(store)).toMatchObject({ kind: 'fault', code: 'invalid-request-data', retryable: false });
+  });
+
+  it.each([
+    ['from=docs', '2&code=test-code'],
+    ['from=docs', '&from=personal&code=test-code'],
+    ['%3Fworkspace=docs', '&?workspace=personal&code=test-code']
+  ])('protects the shown query %s from a suffix of %s', async (query, suffix) => {
+    const uri = address + '/cb?' + query;
     const { store, onRedirect } = setup(uri, uri + suffix);
     await store.load();
     await store.allow();

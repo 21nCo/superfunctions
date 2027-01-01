@@ -4,6 +4,15 @@ import {
 } from '../../../oauth-provider/src/__tests__/harness.js';
 import { createAuthFnClient, createAuthFnOAuthConsentModel, createAuthFnOAuthConsentSource, createAuthFnRegionalClient } from '../index.js';
 
+const page = {
+  client: { clientId: 'test-client', name: 'Example Client' },
+  resource: 'https://api.example.com',
+  scopes: ['read'],
+  params: { client_id: 'test-client', redirect_uri: 'https://app.example.com/callback' }
+};
+const success = <T>(data: T) => ({ ok: true as const, data, requestId: 'test-request' });
+const load = (client: ReturnType<typeof createAuthFnClient>) => client.loadOAuthConsent(new URLSearchParams());
+
 it.each([['allow', 'code'], ['deny', 'error']] as const)(
   '%s sends a cookie and CSRF decision to the real provider and delivers its %s',
   async (action, responseParam) => {
@@ -55,7 +64,7 @@ it.each([['allow', 'code'], ['deny', 'error']] as const)(
 );
 
 it('keeps OAuth error details on regional consent calls only', async () => {
-  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () =>
+  const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(success(page))).mockImplementation(async () =>
     Response.json({ error: 'temporarily_unavailable', error_description: 'Try later' }, {
       status: 503, headers: { 'retry-after': '25' }
     }));
@@ -65,8 +74,10 @@ it('keeps OAuth error details on regional consent calls only', async () => {
     clientOptions: { fetch: fetchImpl }
   });
   const query = new URLSearchParams({ client_id: 'test-client' });
+  const loaded = await client.loadOAuthConsent(query);
+  if (!loaded.ok) throw new Error('Consent did not load');
   const load = await client.loadOAuthConsent(query);
-  const decide = await client.decideOAuthConsent({ client_id: 'test-client' }, 'deny');
+  const decide = await client.decideOAuthConsent(loaded.data.params, 'deny');
   for (const result of [load, decide]) {
     expect(result).toMatchObject({
       ok: false,
@@ -75,7 +86,117 @@ it('keeps OAuth error details on regional consent calls only', async () => {
   }
   expect(fetchImpl.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
     ['https://eu.example.com/auth/oauth/authorize?client_id=test-client', 'GET'],
+    ['https://eu.example.com/auth/oauth/authorize?client_id=test-client', 'GET'],
     ['https://eu.example.com/auth/oauth/authorize', 'POST']
   ]);
   expect(await client.getAccountDetails()).toMatchObject({ error: { code: 'AUTHFN_INTERNAL_ERROR' } });
+});
+
+it.each(['new', 'copied', 'another client'])('refuses %s consent parameters without sending a decision', async (origin) => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(success(page)));
+  const client = createAuthFnClient({ fetch: fetchImpl });
+  const reader = origin === 'another client' ? createAuthFnClient({ fetch: fetchImpl }) : client;
+  const loaded = await load(reader);
+  if (!loaded.ok) throw new Error('Consent did not load');
+  const params = origin === 'new' ? page.params : origin === 'copied' ? { ...loaded.data.params } : loaded.data.params;
+  expect(await client.decideOAuthConsent(params, 'approve')).toMatchObject({
+    ok: false, error: { code: 'invalid-request-data', retryable: false }
+  });
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
+it('reads consent without using the cache and leaves ordinary requests alone', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(success(page)));
+  const client = createAuthFnClient({ fetch: fetchImpl });
+  await load(client);
+  await client.getAccountDetails();
+  expect(fetchImpl.mock.calls.map(([, init]) => init?.cache)).toEqual(['no-store', undefined]);
+});
+
+it('uses the document base for consent dispatch, handoff and the loaded endpoint', async () => {
+  vi.stubGlobal('location', { href: 'https://app.example.com/page' });
+  vi.stubGlobal('document', { baseURI: 'https://auth.example.com/one/' });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.redirect('https://auth.example.com/sign-in'))
+      .mockResolvedValueOnce(Response.json(success(page)));
+    const client = createAuthFnClient({ baseUrl: 'auth', fetch: fetchImpl });
+    const query = new URLSearchParams({ client_id: 'test-client' });
+    const url = `https://auth.example.com/one/auth/oauth/authorize?${query}`;
+    expect(await client.loadOAuthConsent(query)).toMatchObject({
+      ok: false, error: { details: { authorizationUrl: url } }
+    });
+    expect(fetchImpl.mock.calls[0][0]).toBe(url);
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    vi.stubGlobal('document', { baseURI: 'https://auth.example.com/two/' });
+    expect(await client.decideOAuthConsent(loaded.data.params, 'deny')).toMatchObject({
+      ok: false, error: { code: 'AUTHFN_UNAUTHENTICATED' }
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('retains status and Retry-After after a consent response body fails', async () => {
+  const fetchImpl: typeof fetch = async () => new Response(new ReadableStream({
+    start: (controller) => controller.error(new Error('Connection lost'))
+  }), { status: 401, headers: { 'retry-after': '25' } });
+  const client = createAuthFnClient({ fetch: fetchImpl });
+  const onSignedOut = vi.fn();
+  const model = createAuthFnOAuthConsentModel(createAuthFnOAuthConsentSource(client, new URLSearchParams()), {
+    onRedirect: vi.fn(), onSignedOut
+  });
+  expect(await load(client)).toMatchObject({ ok: false, error: { details: { status: 401, retryAfter: '25' } } });
+  await model.load();
+  expect(model.getState()).toEqual({ kind: 'signed-out' });
+  expect(onSignedOut).toHaveBeenCalledOnce();
+});
+
+it.each(['read', 'decision'])('rejects a success envelope on a failed consent %s', async (step) => {
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    if (init?.method === 'POST') return Response.json(success({ redirectTo: page.params.redirect_uri }), { status: 401 });
+    return Response.json(success(page), { status: step === 'read' ? 401 : 200 });
+  });
+  const client = createAuthFnClient({ fetch: fetchImpl });
+  const onSignedOut = vi.fn();
+  const onRedirect = vi.fn();
+  const model = createAuthFnOAuthConsentModel(createAuthFnOAuthConsentSource(client, new URLSearchParams()), {
+    onRedirect, onSignedOut
+  });
+  await model.load();
+  if (step === 'decision') await model.allow();
+  expect(model.getState()).toEqual({ kind: 'signed-out' });
+  expect(onSignedOut).toHaveBeenCalledOnce();
+  expect(onRedirect).not.toHaveBeenCalled();
+});
+
+it.each(['GET', 'POST'])('isolates a throwing metric callback on consent %s', async (method) => {
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => Response.json(success(init?.method === 'POST'
+    ? { redirectTo: page.params.redirect_uri } : page)));
+  const failure = new Error('Metric listener failed');
+  const onRequestMetric = vi.fn(({ method: reportedMethod, path }: { method: string; path: string }) => {
+    if (reportedMethod === method || path === '/account') throw failure;
+  });
+  const client = createAuthFnClient({ fetch: fetchImpl, onRequestMetric });
+  const loaded = await load(client);
+  if (!loaded.ok) throw new Error('Consent did not load');
+  expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({
+    ok: true, data: { redirectTo: page.params.redirect_uri }
+  });
+  await expect(client.getAccountDetails()).rejects.toBe(failure);
+  expect(onRequestMetric).toHaveBeenCalledTimes(3);
+});
+
+it('reports a fixed metric message for a failed consent request', async () => {
+  const onRequestMetric = vi.fn();
+  const fetchImpl: typeof fetch = async (url) => { throw new TypeError(`Could not load ${url}`); };
+  const client = createAuthFnClient({ fetch: fetchImpl, onRequestMetric });
+  await client.loadOAuthConsent(new URLSearchParams({ state: 'test-consent-state' }));
+  await client.getAccountDetails();
+  expect(onRequestMetric.mock.calls.map(([metric]) => metric.error)).toEqual([
+    { message: 'AuthFn request failed before a response was received' },
+    { name: 'TypeError', message: 'Could not load /auth/account' }
+  ]);
 });
