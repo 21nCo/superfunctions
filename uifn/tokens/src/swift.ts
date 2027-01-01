@@ -1,4 +1,4 @@
-import { parseDurationSeconds } from './css-number';
+import { parseDurationSeconds, SWIFT_NUMBER } from './css-number';
 import { createFoundationalTokens } from './foundations';
 import { oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbGamut, type RgbTriple } from './gamut';
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
@@ -148,8 +148,6 @@ function finite(amount: number, path: string, value: unknown): number {
   return amount;
 }
 
-// Preserve the Swift dimension and easing grammar, which permits trailing decimal points.
-const SWIFT_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
 const DIMENSION_PATTERN = new RegExp(String.raw`^\s*(\+?${SWIFT_NUMBER})(px|rem)\s*$`, 'i');
 const BEZIER_NUMBER_PATTERN = new RegExp(String.raw`^[+-]?${SWIFT_NUMBER}$`);
 
@@ -165,7 +163,10 @@ export function dimensionToPoints(value: string | number, path: string): number 
 
 /** Converts an `ms` or `s` duration to seconds. */
 export function durationToSeconds(value: string | number, path: string): number {
-  const seconds = parseDurationSeconds(value);
+  return requireDurationSeconds(parseDurationSeconds(value, 'swift'), path, value);
+}
+
+function requireDurationSeconds(seconds: number | undefined, path: string, value: string | number): number {
   if (seconds === undefined) {
     throw unsupported('Swift durations must use ms or s units.', { path, value });
   }
@@ -246,7 +247,8 @@ function fontWeight(token: DesignToken, path: string): string {
 function duration(token: DesignToken, path: string): string {
   const seconds = durationToSeconds(token.$value, path);
   const reducedPath = `${path}.reducedMotionValue`;
-  const reduced = durationToSeconds(token.$extensions!.uifn!.reducedMotionValue!, reducedPath);
+  const reducedValue = token.$extensions!.uifn!.reducedMotionValue!;
+  const reduced = requireDurationSeconds(parseDurationSeconds(reducedValue), reducedPath, reducedValue);
   return `UIFnDuration(seconds: ${swiftNumber(seconds, path)}, reducedMotionSeconds: ${swiftNumber(reduced, reducedPath)})`;
 }
 

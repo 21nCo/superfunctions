@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isDesignToken, type DesignToken, type TokenTree } from '../schema';
+import { generateSwiftTokens } from '../swift';
 import { validateTokenTheme } from '../validate';
 import { completeTheme } from './helpers';
 
@@ -36,6 +37,20 @@ describe('theme validation', () => {
 
   it.each(['0ms', '120ms', '0.2s', '.2s', '+4E-2S'])('accepts reduced-motion value %j', (value) => {
     expect(validateTokenTheme(themeWithReducedMotion(value)).motionAlternatives).toBe(3);
+  });
+
+  it.each([
+    ['120.ms', '0.12'],
+    ['1.s', '1'],
+    ['1.e2ms', '0.1'],
+  ])('preserves primary Swift duration %s', (value, seconds) => {
+    const theme = completeTheme();
+    const motion = theme.tokens.motion as TokenTree;
+    const fast = (motion.duration as TokenTree).fast as DesignToken;
+    fast.$value = value;
+
+    expect(generateSwiftTokens({ light: theme }, { name: 'testTheme' }))
+      .toContain(`fast: UIFnDuration(seconds: ${seconds}, reducedMotionSeconds: 0)`);
   });
 
   it.each([
