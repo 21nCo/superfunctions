@@ -290,7 +290,7 @@ Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`
 This example uses `@datafn/server` 0.12.0 or later.
 
 When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
-as a client reaches 80% of a limit, rounded up. Within one server process, the
+as a client reaches 80% of a limit, rounded up. Within one server instance, the
 receiver gets the warning before any later `datafn.rate_limited` for the same
 counter window. Servers sharing an atomic store share the count and can deliver
 events independently. To try it, replace everything from `const server` through
@@ -342,8 +342,24 @@ app.use(async (c, next) => {
 app.route("/", toHono(server.router));
 ```
 
-Run the Quick Start query 80 times within one window to see the warning. The
-101st query in that window gets a 429 response.
+With the server running and a fresh counting window, paste this block into the
+second terminal. It sends the Quick Start query and prints each request number
+and HTTP status:
+
+```sh
+request=1
+while [ "$request" -le 101 ]; do
+  printf '%3d ' "$request"
+  curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+    http://127.0.0.1:3000/datafn/query \
+    -H "content-type: application/json" \
+    -d '{ "resource": "tasks", "version": 1, "select": ["id", "title", "completed"], "filters": { "completed": false } }' || break
+  request=$((request + 1))
+done
+```
+
+Watch the server terminal for `Close to a limit:` at request 80. Requests 80
+and 100 still return 200. Request 101 returns 429.
 
 The event itself never names the user. The receiver runs inside the request that
 reached the mark, so it can read the user from your own `currentUser`. This needs
