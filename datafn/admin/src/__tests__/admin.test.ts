@@ -26,6 +26,25 @@ const context = {
   idempotencyKey: "idempotency_1",
 };
 
+function dispatcherWithFieldDefault(defaultValue: unknown) {
+  const executor = {
+    schema: {
+      resources: [{
+        name: "teams", version: 1, fields: [{ name: "name", type: "string", required: true }],
+      }, {
+        name: "tasks", version: 1, fields: [{ name: "settings", type: "json", default: defaultValue }],
+      }],
+    },
+  } as unknown as DatafnExecutor<{ namespace: string }>;
+  const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+    executor, context: () => ({ namespace: "tenant_1" }),
+  }));
+  return createAdminDispatcher({
+    registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+    audit: new MemoryAdminAuditSink(),
+  });
+}
+
 describe("@datafn/admin", () => {
   it("declares the inventoried operator surface and mutation policy", () => {
     expect(validateAdminCapabilityManifest(dataFnAdminCapability)).toEqual([]);
@@ -338,7 +357,7 @@ describe("@datafn/admin", () => {
         capabilities: { id: "tasks", capabilities, schemaCapabilities: ["audit", { shareable }] },
         relations: {
           id: relationId, metadata: [{
-            name: "settings", type: "json", default: { values: [null, false, 0, "", []] },
+            name: "settings", type: "json", default: { values: [null, null, false, 0, "", []] },
           }],
         },
       };
@@ -360,6 +379,38 @@ describe("@datafn/admin", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("keeps holes and undefined entries in nested metadata arrays as null", async () => {
+    const dispatcher = dispatcherWithFieldDefault([undefined, , "third"]);
+    const result = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+    });
+    expect(result).toMatchObject({
+      ok: true, data: { item: { fields: [{ name: "settings", default: [null, null, "third"] }] } },
+    });
+  });
+
+  it("leaves circular metadata for the dispatcher to reject on the affected response", async () => {
+    const defaultValue: Record<string, unknown> = {};
+    defaultValue.self = defaultValue;
+    const dispatcher = dispatcherWithFieldDefault(defaultValue);
+    const affected = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+    });
+    expect.soft(affected).toMatchObject({
+      ok: false, error: { status: 500, message: "The administration service returned an invalid response." },
+    });
+    const unaffected = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "teams" }, context,
+    });
+    expect.soft(unaffected).toMatchObject({ ok: true, data: { item: { id: "teams" } } });
+    const page = await dispatcher.dispatch({
+      operationId: "datafn.resources.list", input: { limit: 1 }, context,
+    });
+    expect.soft(page).toMatchObject({ ok: true, data: { items: [{ id: "teams" }] } });
+    const schemas = await dispatcher.dispatch({ operationId: "datafn.schemas.list", input: {}, context });
+    expect.soft(schemas).toMatchObject({ ok: true });
   });
 
   it("binds metadata cursors to their schema collection", async () => {
