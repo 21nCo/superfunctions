@@ -5157,7 +5157,7 @@ async function applyVerificationState(
     timestamp = nextSubscriptionUpdatedAt(writeTime, baseSubscription?.updatedAt);
     if (baseSubscription && liveStateSuperseded) {
       const references = input.price ? linkLiveReadReferences(baseSubscription, input, timestamp) : null;
-      const linked = await addLateRecurringPurchase(deps, baseSubscription, references, input.state);
+      const linked = await addLateRecurringPurchase(deps, baseSubscription, references, input);
       if (!linked) {
         subscription = baseSubscription;
         break;
@@ -5242,7 +5242,7 @@ async function applyVerificationState(
     const recurring = await unlessStateMustLand(input, async () => ({
       value: await recurringPurchaseForWrite(
         deps, baseSubscription, { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp },
-        { priceKind, providerChargeId, providerSubscriptionId, providerCheckoutId }, input.state, writeTime, Boolean(input.importReference)
+        { priceKind, status, providerChargeId, providerSubscriptionId, providerCheckoutId }, input.state, writeTime, Boolean(input.importReference)
       )
     }));
     const recurringValue = recurring ? recurring.value : keptRecurring;
@@ -5498,7 +5498,7 @@ async function writeLateFacts(
   const linked = { ...current, planKey, priceId, providerChargeId, metadata: { ...current.metadata, ...facts } };
   const changesFacts = moved || providerChargeId !== current.providerChargeId ||
     Object.entries(facts).some(([key, fact]) => fact !== current.metadata?.[key]);
-  const next = await addLateRecurringPurchase(deps, current, changesFacts ? linked : null, input.state);
+  const next = await addLateRecurringPurchase(deps, current, changesFacts ? linked : null, input);
   if (next) {
     if (changesFacts && (moved || next.metadata?.[RECURRING_PURCHASE_KEY] === current.metadata?.[RECURRING_PURCHASE_KEY])) {
       next.updatedAt = nextSubscriptionUpdatedAt(deps.now(), current.updatedAt);
@@ -5609,12 +5609,14 @@ async function recordLateCheckoutPayment(
 
 type SubscriptionIdentity = Pick<BillFnSubscription, 'id' | 'billingAccountId' | 'createdAt'>;
 
+type FactSource = Pick<ApplyVerificationStateInput, 'state' | 'committedAt'>;
+
 /**
  * Runs `work` on the billing events. A state that takes access away, or that a change the provider already made
  * returned, does not wait for events that cannot be read or written: the result is then undefined and the caller
  * keeps the facts already stored.
  */
-async function unlessStateMustLand<T>({ state, committedAt }: ApplyVerificationStateInput | RetiredPriceStateInput, work: () => Promise<T>): Promise<T | undefined> {
+async function unlessStateMustLand<T>({ state, committedAt }: FactSource, work: () => Promise<T>): Promise<T | undefined> {
   try {
     return await work();
   } catch (error) {
@@ -5878,8 +5880,8 @@ async function recurringPurchaseForWrite(
   deps: ServiceDeps,
   current: BillFnSubscription | null,
   identity: SubscriptionIdentity,
-  next: Pick<BillFnSubscription, 'providerChargeId' | 'providerSubscriptionId' | 'providerCheckoutId'> & { priceKind?: BillingPriceKind },
-  state: Partial<VerifiedBillingState>,
+  next: Pick<BillFnSubscription, 'status' | 'providerChargeId' | 'providerSubscriptionId' | 'providerCheckoutId'> & { priceKind?: BillingPriceKind },
+  state: VerifiedBillingState,
   now: Date,
   importing = false
 ) {
@@ -5905,8 +5907,8 @@ async function recurringPurchaseForWrite(
   // Only the charge this write will hold can give the date, including on an overtaken read.
   if (providerChargeId !== nextCharge || (current?.providerSubscriptionId && nextSubscription !== current.providerSubscriptionId) ||
       (previous?.chargeOpen && !keepsCharge && replacedUnpaidChargeId !== currentCharge)) return preserved;
-  const waiting = state.subscriptionStatus !== undefined && awaitsPayment(state.subscriptionStatus);
-  if (paymentConfirmed === true && (!providerChargeId || !providerSubscriptionId || waiting || state.subscriptionStatus === 'trialing')) {
+  if (paymentConfirmed === true && (!providerChargeId || !providerSubscriptionId ||
+      awaitsPayment(state.subscriptionStatus) || state.subscriptionStatus === 'trialing')) {
     return preserved;
   }
   const mark: RecurringPurchase = {
@@ -5914,7 +5916,7 @@ async function recurringPurchaseForWrite(
     providerSubscriptionId: nextSubscription,
     providerChargeId: nextCharge,
     chargeOpen: paymentConfirmed === false && Boolean(nextCharge) && (!keepsCharge || previous?.chargeOpen === true),
-    waiting
+    waiting: awaitsPayment(next.status)
   };
   const facts = recurringPurchaseFacts(mark);
   const previousFacts = previous && recurringPurchaseFacts(previous);
@@ -5928,18 +5930,18 @@ async function addLateRecurringPurchase(
   deps: ServiceDeps,
   current: BillFnSubscription,
   linked: BillFnSubscription | null,
-  state: Partial<VerifiedBillingState>
+  input: FactSource
 ) {
   const stored = current.metadata?.[RECURRING_PURCHASE_KEY];
   if (asRecord(stored)?.purchasedAt !== null) return linked;
   const next = linked ?? current;
-  const mark = await recurringPurchaseForWrite(
-    deps, current, current, { ...next, priceKind: knownPriceKind(deps, next) }, state, deps.now()
-  );
-  if (mark === stored) return linked;
+  const written = await unlessStateMustLand(input, async () => ({
+    mark: await recurringPurchaseForWrite(deps, current, current, { ...next, priceKind: knownPriceKind(deps, next) }, input.state, deps.now())
+  }));
+  if (!written || written.mark === stored) return linked;
   return {
     ...next,
-    metadata: { ...next.metadata, [RECURRING_PURCHASE_KEY]: mark },
+    metadata: { ...next.metadata, [RECURRING_PURCHASE_KEY]: written.mark },
     updatedAt: nextSubscriptionUpdatedAt(new Date(0), current.updatedAt)
   };
 }
@@ -6013,10 +6015,7 @@ function provesPayment(billingAccountId: string, state: VerifiedBillingState) {
   return state.paymentConfirmed === true && paymentAccountMatches(billingAccountId, state);
 }
 
-function paymentAccountMatches(
-  billingAccountId: string,
-  { billfnBillingAccountId, raw }: Pick<VerifiedBillingState, 'billfnBillingAccountId' | 'raw'>
-) {
+function paymentAccountMatches(billingAccountId: string, { billfnBillingAccountId, raw }: VerifiedBillingState) {
   const named = [billfnBillingAccountId, readString(asRecord(asRecord(raw)?.metadata) ?? {}, BILLING_ACCOUNT_METADATA_KEY)];
   return named.every((account) => !account || account === billingAccountId);
 }
@@ -6110,9 +6109,9 @@ async function linkRetiredPriceCharge(
 ): Promise<BillFnSubscription> {
   if (subscription.provider === 'apple' || !readMutationStartedAt(subscription) ||
     !matchesProviderStateReference(subscription, state, 'providerSubscriptionId')) {
-    return linkSkippedEventReferences(deps, subscription, {}, false, state);
+    return linkSkippedEventReferences(deps, subscription, state, false, {});
   }
-  return linkSkippedEventReferences(deps, subscription, { providerChargeId: state.providerChargeId }, true, state);
+  return linkSkippedEventReferences(deps, subscription, state, true, { providerChargeId: state.providerChargeId });
 }
 
 /**
@@ -6128,9 +6127,9 @@ async function linkRetiredPriceCharge(
 async function linkSkippedEventReferences(
   deps: ServiceDeps,
   subscription: BillFnSubscription,
-  state: Partial<VerifiedBillingState>,
+  state: VerifiedBillingState,
   requireCurrentWindow = false,
-  paymentState = state
+  linkable: Pick<VerifiedBillingState, 'providerSubscriptionId' | 'providerChargeId'> = state
 ): Promise<BillFnSubscription> {
   let current = subscription;
   for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -6139,14 +6138,14 @@ async function linkSkippedEventReferences(
       current.providerSubscriptionId !== subscription.providerSubscriptionId ||
       readMutationStartedAt(current) !== readMutationStartedAt(subscription)
     )) return current;
-    const data = await linkableMissingReferences(deps, current, state);
+    const data = await linkableMissingReferences(deps, current, linkable);
     const addsReferences = Object.keys(data).length > 0;
     const references = addsReferences ? {
       ...current,
       ...data,
       updatedAt: nextSubscriptionUpdatedAt(deps.now(), current.updatedAt)
     } : null;
-    const linked = await addLateRecurringPurchase(deps, current, references, paymentState);
+    const linked = await addLateRecurringPurchase(deps, current, references, { state });
     if (!linked) return current;
     if (await writeOrderedSubscription(deps, current, linked)) {
       if (addsReferences) {
