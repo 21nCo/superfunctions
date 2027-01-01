@@ -1113,14 +1113,14 @@
       --_uifn-action-hover-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--_uifn-action-underlay)) xyz-d65 x y z / none);
       --_uifn-action-ink-luminance: color(from var(--uifn-action-fg) xyz-d65 none none none / calc(.5 + y / 2));
       /* In the relative colour below, y is the fill luminance and alpha carries the ink luminance.
-         Near black or white, move inward for visible feedback. Bound that step at 4.55:1
-         (with room for rounding), or at the resting contrast if it is already lower. */
+         Near black or white, move inward for visible feedback. Bound that step at 4.65:1
+         (with room for gamut mapping and rounding), or at the resting contrast if it is already lower. */
       --_uifn-action-ink-y: calc(2 * alpha - 1);
       --_uifn-action-hover-side: sign(y - var(--_uifn-action-ink-y));
       --_uifn-action-hover-y: clamp(
-        calc(min(y, 4.55 * (var(--_uifn-action-ink-y) + .05) - .05) * max(0, var(--_uifn-action-hover-side))),
-        calc(y + var(--_uifn-action-hover-side) * (1 - 2 * max(0, sign(.055 - y), sign(y - .73))) * (.045 + .2 * y)),
-        calc(1 - max(0, -1 * var(--_uifn-action-hover-side)) * (1 - max(y, (var(--_uifn-action-ink-y) + .05) / 4.55 - .05)))
+        calc(min(y, 4.65 * (var(--_uifn-action-ink-y) + .05) - .05) * max(0, var(--_uifn-action-hover-side))),
+        calc(y + var(--_uifn-action-hover-side) * (1 - 2 * max(0, sign(.055 - y), sign(y - .60))) * (.045 + .2 * y)),
+        calc(1 - max(0, -1 * var(--_uifn-action-hover-side)) * (1 - max(y, (var(--_uifn-action-ink-y) + .05) / 4.65 - .05)))
       );
       --_uifn-action-hover-white: calc(max(0, var(--_uifn-action-hover-y) - y) / max(.00001, 1 - y));
       --_uifn-action-hover-black: calc(max(0, y - var(--_uifn-action-hover-y)) / max(.00001, y));
