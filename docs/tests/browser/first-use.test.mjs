@@ -154,11 +154,16 @@ describe("the search box works from the keyboard", () => {
   }));
 
   test("Enter does not outlive the box it was pressed in", () => withPage(1280, async (page) => {
-    await page.route("**/docs/search.json", async (route) => { await page.waitForTimeout(1500); await route.continue(); });
+    let releaseSearch;
+    const searchReady = new Promise((resolve) => { releaseSearch = resolve; });
+    await page.route("**/docs/search.json", async (route) => { await searchReady; await route.continue(); });
     await page.goto(`${origin}/docs`, { waitUntil: "networkidle" });
-    for (const key of ["ControlOrMeta+k", ..."toHono", "Enter", "Escape", "ControlOrMeta+k"]) await page.keyboard.press(key);
+    for (const key of ["ControlOrMeta+k", ..."toHono", "Enter", "Escape"]) await page.keyboard.press(key);
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByRole("dialog").waitFor();
+    releaseSearch();
     await page.getByRole("dialog").locator("li a").first().waitFor();
-    await page.waitForTimeout(500);
     assert.equal(address(page), "/docs");
   }));
 
@@ -175,10 +180,10 @@ const sections = [
 ];
 
 /** Holds the diagram library back, so diagrams above the section grow after the page has loaded. */
-async function delayDiagrams(page) {
+async function delayDiagrams(page, ready) {
   await page.route("**/_app/immutable/**/*.js", async (route) => {
     const response = await route.fetch();
-    if ((await response.text()).includes("mermaidAPI")) await new Promise((resolve) => setTimeout(resolve, 3000));
+    if ((await response.text()).includes("mermaidAPI")) await (ready ?? new Promise((resolve) => setTimeout(resolve, 3000)));
     await route.fulfill({ response }).catch(() => {});
   });
 }
@@ -260,13 +265,16 @@ describe("a section address shows its heading below the header", () => {
   for (const width of [390, 1280]) {
     test(`a late diagram does not move a reader who has scrolled on at ${width}px`, () => withPage(width, async (page) => {
       const [path, id, diagrams] = sections[1];
-      await delayDiagrams(page);
+      let releaseDiagrams;
+      const ready = new Promise((resolve) => { releaseDiagrams = resolve; });
+      await delayDiagrams(page, ready);
       await page.goto(`${origin}${path}#${id}`);
       await page.locator("html[data-theme]").waitFor();
       await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--docsfn-sticky-top-offset"));
       await scrollOn(page, id, 2500);
       const before = await readerLine(page);
       assert.equal(await page.locator(".diagram svg").count(), 0, "the diagrams came before the reader scrolled");
+      releaseDiagrams();
       await page.locator(".diagram svg").nth(diagrams - 1).waitFor();
       await page.waitForTimeout(300);
       assertSameLine(await readerLine(page), before, "diagrams drawn");
