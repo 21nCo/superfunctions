@@ -327,6 +327,7 @@ type ApplyVerificationStateInput = {
   price: BillFnPriceDefinition;
   checkoutSession?: BillFnCheckoutSession;
   subscription?: BillFnSubscription;
+  provider?: BillingProviderName;
   state: VerifiedBillingState;
   occurredAt?: string;
   /** Whether `price` is the plan the state names. False keeps the row's plan; unset, the state's product decides. */
@@ -2167,6 +2168,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
 
         const applied = await applyLiveProviderState(deps, {
           billingAccount: projection.billingAccount,
+          provider: input.provider,
           ...(reservedCheckout ? { plan, price } : requireProjectionSelection(deps, projection)),
           checkoutSession: reservedCheckout ?? projection.checkoutSession ?? undefined,
           subscription: projection.subscription ?? undefined,
@@ -2301,6 +2303,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         // or fails as bound elsewhere when the winner bound another billing account.
         applied = await applyVerificationState(deps, {
           billingAccount,
+          provider: providerName,
           plan: selection.plan,
           price: selection.price,
           namesPlan: true,
@@ -5013,7 +5016,7 @@ async function applyVerificationState(
 ): Promise<ProjectionResult | null> {
   if (!input.price && input.chargeUnconfirmed) return null;
   const observing = !input.price && !reducesAccess(input.state);
-  const ordersFacts = ordersSubscriptionFacts(input.price ? input.price.provider : input.subscription.provider);
+  let ordersFacts = false;
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -5036,6 +5039,7 @@ async function applyVerificationState(
     input.providerEventId ?? input.committedAt ?? input.liveStateObservedAt ?? input.occurredAt ?? timestamp;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
+    ordersFacts = ordersSubscriptionFacts(baseSubscription?.provider ?? input.provider ?? input.checkoutSession?.provider ?? (input.price ? input.price.provider : input.subscription.provider));
     if (
       input.requiredReference &&
       (!baseSubscription || baseSubscription.provider !== input.subscription?.provider ||
@@ -8534,6 +8538,7 @@ async function applyParsedWebhookEvent(
     : !ordersFacts || order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
   const applied = await applyVerificationState(deps, {
     billingAccount: projection.billingAccount,
+    provider: providerName,
     ...(eventPrice ?? selection),
     namesPlan: namesPlan && Boolean(eventPrice),
     checkoutSession: projection.checkoutSession ?? undefined,
@@ -8725,6 +8730,7 @@ async function bootstrapSubscriptionFromWebhookEvent(
   const refundOrDispute = reportsRefundOrDispute(event);
   const applied = await applyVerificationState(deps, {
     billingAccount: input.billingAccount,
+    provider: providerName,
     plan: input.plan,
     price: input.price,
     state: input.state,

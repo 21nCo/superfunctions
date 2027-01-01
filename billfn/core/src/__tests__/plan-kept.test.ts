@@ -7,6 +7,7 @@ import {
 type Call = 'cancel' | 'resume' | 'refund';
 const calls: Call[] = ['cancel', 'resume', 'refund'];
 const checks = ['a repeated verification', 'a restore', 'a repeated import'] as const;
+const catalogOrders = ['apple', 'dodo'] as const;
 
 /** Processes a message of one second a little later than it happened, or at `now`. */
 async function plan(env: Subscriber, name: string, second: string, now = second) {
@@ -34,6 +35,55 @@ async function refund(env: Subscriber, providerChargeId?: string) {
   env.operation = async () => undefined;
   const { status } = await env.refundThroughRouter(providerChargeId);
   return { status, charge: env.approvals.at(-1)?.providerChargeId };
+}
+
+describe('a price ID shared by Apple and Dodo', () => {
+  it.each(catalogOrders)('keeps the Dodo subscription on cancel with %s first', async (first) => {
+    const catalog = catalogOf();
+    const basic = catalog.plans[0]!;
+    setPriceOrder(basic, first);
+    const env = await subscriber(false, false, undefined, catalog);
+    env.now = at('01.100');
+    await env.deliver({ ...state('basic'), providerChargeId: 'pay_first' }, at('01'), 'subscription.active', fromCheckout);
+    expect(await env.stored()).toMatchObject({ provider: 'dodo', planKey: 'basic', priceId: 'price_basic' });
+
+    await mutate(env, 'cancel', state(undefined, 'canceled'));
+
+    expect(await env.stored()).toMatchObject({ provider: 'dodo', planKey: 'basic', priceId: 'price_basic', status: 'canceled' });
+  });
+
+  it.each(catalogOrders)('takes the late Dodo renewal of a scheduled plan with %s first', async (first) => {
+    const catalog = catalogOf();
+    const env = await subscriber(false, true, undefined, catalog);
+    const plus = catalog.plans[1]!;
+    catalog.plans[2]!.prices[0]!.providerProductId = 'pdt_plus';
+    env.now = at('02.000');
+    env.change = async () => ({ operationStatus: 'applied' });
+    const change = await env.billfn.changeSubscription({ subject, targetPriceId: 'price_plus', effectiveAt: 'next_renewal' });
+    expect(change.ok).toBe(true);
+    setPriceOrder(plus, first);
+    await pay(env, 'pay_latest', '11');
+    env.now = at('12.000');
+    await env.deliver(state('plus'), at('10'), 'subscription.renewed');
+
+    expect(await env.stored()).toMatchObject({ provider: 'dodo', planKey: 'plus', priceId: 'price_plus', providerChargeId: 'pay_latest' });
+  });
+
+  it.each(['cancel', 'refund'] as const)('keeps dev’s Apple %s behavior with Dodo first', async (call) => {
+    const catalog = catalogOf('apple');
+    const env = await subscriber(false, true, undefined, catalog, 'apple');
+    expect(await env.stored()).toMatchObject({ provider: 'apple' });
+    setPriceOrder(catalog.plans[0]!, 'dodo');
+    await mutate(env, call, state(undefined, 'canceled'));
+
+    expect(await env.stored()).toMatchObject({ provider: 'dodo', planKey: 'basic', priceId: 'price_basic', status: 'canceled' });
+  });
+});
+
+function setPriceOrder(plan: ReturnType<typeof catalogOf>['plans'][number], first: 'apple' | 'dodo') {
+  const ownPrice = plan.prices[0]!;
+  const otherPrice: typeof ownPrice = { ...ownPrice, provider: ownPrice.provider === 'apple' ? 'dodo' : 'apple' };
+  plan.prices = ownPrice.provider === first ? [ownPrice, otherPrice] : [otherPrice, ownPrice];
 }
 
 /** Counts the `entitlement.changed` the app was told. */
