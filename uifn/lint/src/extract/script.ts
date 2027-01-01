@@ -26,17 +26,24 @@ export function scriptSites({ code, strings }: Lexed) {
   const starts = new Map<number, number>();
   const ends = new Map<number, number>();
   const opening: number[] = [];
+  const templateEnds = new Map<number, number>();
   const literals = new Map(strings.map(entry => [entry.index - 1, entry]));
   const pattern = new RegExp(TOKEN);
   for (let match = pattern.exec(code); match; match = pattern.exec(code)) {
     const { 0: text, index: start } = match;
     const literal = literals.get(start);
     const index = tokens.length;
-    if (literal) pattern.lastIndex = (literal.offsets?.at(-1) ?? literal.index + literal.value.length) + 1;
+    if (literal) {
+      const close = literal.offsets?.at(-1) ?? literal.index + literal.value.length;
+      if (text === '`') templateEnds.set(close, index);
+      else pattern.lastIndex = close + 1;
+    }
     const end = pattern.lastIndex;
     tokens.push({ text, start, end, literal, after: index + 1 });
     starts.set(start, index);
     ends.set(end, index + 1);
+    const template = templateEnds.get(start);
+    if (template !== undefined) tokens[template].after = index + 1;
     if (Object.hasOwn(CLOSE, text)) opening.push(index);
     const last = opening.at(-1);
     if (last !== undefined && CLOSE[tokens[last].text] === text) {
@@ -82,7 +89,7 @@ export function scriptSites({ code, strings }: Lexed) {
     while (pending.length) {
       const [start, end] = pending.pop()!;
       const literal = tokens[start].literal;
-      if (literal && end === start + 1) found.push(literal);
+      if (literal && end === tokens[start].after) found.push(literal);
       else if (containers && isContainer(start, end, '[')) {
         for (const item of items(start + 1, end - 1)) pending.push(item);
       } else if (containers) {
@@ -144,7 +151,7 @@ export function scriptSites({ code, strings }: Lexed) {
       if (!span) return [];
       return [...keys(...span)].map(({ key, value: [start, end] }) => {
         const value = tokens[start];
-        const literal = end === start + 1 ? value.literal : undefined;
+        const literal = end === value.after ? value.literal : undefined;
         return {
           name: key.literal?.value ?? key.text, index: key.literal?.index ?? key.start,
           range: [value.start, tokens[end - 1].end], literal,
@@ -156,7 +163,7 @@ export function scriptSites({ code, strings }: Lexed) {
     },
     literal(range: Range): Entry | undefined {
       const span = inside(range);
-      if (span && span[1] === span[0] + 1) return tokens[span[0]].literal;
+      if (span && span[1] === tokens[span[0]].after) return tokens[span[0]].literal;
     },
   };
 }

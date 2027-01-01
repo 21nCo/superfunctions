@@ -51,6 +51,11 @@ describe('class helpers', () => {
     const [entry] = extract('fixture.js', String.raw`clsx('p-1\np-2')`).classes;
     expect(entry).toMatchObject({ value: 'p-1\np-2', index: 6, line: 1, column: 7, offsets: [6, 7, 8, 9, 11, 12, 13, 14] });
   });
+
+  it('finds helper calls in template substitutions while skipping literal prose', () => {
+    const source = "const banner = `Skip cn('prose'), keep ${cn('p-3', `p-${gap}`)}`;";
+    expect(values('fixture.ts', source).classes).toEqual(['p-3', 'p-${}']);
+  });
 });
 
 describe('markup sites', () => {
@@ -109,6 +114,11 @@ export const page = <main title="cn('hidden')">
   <p className={classes} />
   <p className={'p-3'} />
 </main>;`;
+    expect(values('fixture.tsx', source).classes).toEqual(['p-3']);
+  });
+
+  it('skips JSX tag comments and reads the following attribute', () => {
+    const source = '<p /* class="ignored" */ // className="ignored"\n className="p-3" />';
     expect(values('fixture.tsx', source).classes).toEqual(['p-3']);
   });
 });

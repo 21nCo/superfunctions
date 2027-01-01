@@ -163,6 +163,13 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         if (jsxTag) jsxMarkup.push([markupStart, close]);
         return { close, selfClosing };
       }
+      if (jsxTag && source[index] === '/') {
+        const close = matchEnd(COMMENT, index, end);
+        if (close === -1) return;
+        comments.push([index, close]);
+        index = close;
+        continue;
+      }
       if (source[index] === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
         const close = expression(index);
         if (close === -1) return;
@@ -194,6 +201,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         index = close;
       }
     }
+    return undefined;
   }
 
   /** The closing backtick, or -1 when there is none. */
