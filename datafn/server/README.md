@@ -368,9 +368,22 @@ Install the Postgres driver in the Quick Start folder:
 npm install pg
 ```
 
-Set `DATABASE_URL` in the terminal that starts the server. Use the connection
-string for a running Postgres database where the connecting user can create
-the counter table. Paste this block before `const server`:
+Use a running Postgres database where the connecting user can create the counter
+table. For a local database that accepts connections without a password, save
+`DATABASE_URL` once in a `.env` file beside `server.mts`. For example, if your
+local database is `postgres` on port `55432` and your database user is `fixture`,
+the file contains this line:
+
+```dotenv
+DATABASE_URL=postgres://127.0.0.1:55432/postgres?user=fixture
+```
+
+Use your local database's user, port and database name, and keep `.env` out of
+version control. If the connection requires a password, save the connection
+string in your server host's secret settings so it supplies `DATABASE_URL` to
+the process at startup.
+
+Paste this block before `const server`:
 
 ```typescript
 import pg from "pg";
@@ -378,7 +391,10 @@ import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from "@superfunctions/db";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
-  throw new Error("Set DATABASE_URL to your Postgres connection string before starting the server.");
+  throw new Error(
+    "DATABASE_URL is required. For password-free local Postgres, set it in .env beside server.mts. " +
+    "For a connection that requires a password, use your server host's secret settings.",
+  );
 }
 
 const pool = new pg.Pool({
@@ -396,8 +412,15 @@ const atomicKv = createSqlAtomicKVStore({
 ```
 
 Add `stores: { atomicKv },` after `database,` in the server options and uncomment
-`await pool.end();` in the Quick Start's `stop` handler. For Redis, use
-`redisAtomicKVStore` from `@superfunctions/db/adapters`. A store of your own
+`await pool.end();` in the Quick Start's `stop` handler. Start or restart the
+server from the Quick Start folder with this command. It loads `.env` when the
+file exists:
+
+```bash
+node --env-file-if-exists=.env --import tsx server.mts
+```
+
+For Redis, use `redisAtomicKVStore` from `@superfunctions/db/adapters`. A store of your own
 implements `AtomicKVStoreAdapter` from `@superfunctions/db`. DataFn counts with its
 `incr`, which must add and return the new value in one atomic step for all servers,
 and must let the key expire after `ttlSeconds`. It also reads with `get`.
