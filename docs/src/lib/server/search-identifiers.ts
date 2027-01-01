@@ -2,6 +2,8 @@ import { redactSensitiveText, type DocsManifest, type DocsSearchArtifact } from 
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes } from "mdast";
 import { callSignature, endOfCall } from "../search-call.ts";
+import type { SectionedDocument } from "../search-sections.ts";
+import { searchSections } from "./search-lines.ts";
 
 function* callNames(name: string, args?: string) {
   const full = name.toLowerCase();
@@ -27,13 +29,17 @@ function* codeIdentifiers(node: Nodes): Generator<string> {
   }
 }
 
+/** Adds what DocsFn's index leaves out: the names in code, and each section with its lines. */
 export function withSearchIdentifiers(artifact: DocsSearchArtifact, manifest: DocsManifest): DocsSearchArtifact {
-  const documents = artifact.documents.map((document) => {
+  const documents = artifact.documents.map((document): SectionedDocument => {
     const page = manifest.pages[document.id];
     if (!page) return document;
-    const body = redactSensitiveText(page.body);
-    const identifiers = codeIdentifiers(fromMarkdown(body));
-    return { ...document, tags: [...new Set([...document.tags, ...identifiers])] };
+    const root = fromMarkdown(redactSensitiveText(page.body));
+    return {
+      ...document,
+      tags: [...new Set([...document.tags, ...codeIdentifiers(root)])],
+      sections: searchSections(root, page.headings),
+    };
   });
   const result = { ...artifact, documents };
   return { ...result, bytes: new TextEncoder().encode(JSON.stringify(result)).byteLength };

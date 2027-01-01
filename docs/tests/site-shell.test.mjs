@@ -176,6 +176,41 @@ test("central search keeps lexical matches and a small typo, and rejects partial
       assert.equal(first?.title, title, query);
     }
   });
+
+  await t.test("a result names the section and line that match", async () => {
+    for (const [query, title, slug, line] of [
+      ["toHono", "@superfunctions/http-hono", "main-exports", /toHono/],
+      ["FLOWFN_QUEUE_TABLE_MISSING", "@superfunctions/queue", undefined, /FLOWFN_QUEUE_TABLE_MISSING/],
+      ["quue", "@superfunctions/queue", undefined, /queue/i],
+    ]) {
+      const [first] = await runtime.query({ query, limit: 10 });
+      assert.equal(first?.title, title, query);
+      if (slug) assert.equal(first.section?.slug, slug, query);
+      assert.match(first.line ?? "", line, query);
+    }
+  });
+
+  await t.test("a result shows no line when only the heading matches", async () => {
+    const found = await runtime.query({ query: "provision", limit: 10 });
+    assert.ok(found.some(({ section, line }) => /provision/i.test(section?.title) && !line));
+    for (const { line } of found) assert.match(line ?? "provision", /provision/i);
+  });
+
+  await t.test("every section a result opens is a heading of its page", async () => {
+    for (const query of ["createRouter", "webhook", "how do I verify a webhook", "database"]) {
+      for (const { path, section } of await runtime.query({ query, limit: 10 })) {
+        if (!section) continue;
+        const page = Object.values(manifest.pages).find((entry) => entry.path === path);
+        assert.ok(page.headings.some(({ slug }) => slug === section.slug), `${query}: ${path}#${section.slug}`);
+      }
+    }
+  });
+
+  await t.test("a query that matches only the page title opens the page itself", async () => {
+    const [first] = await runtime.query({ query: "Super Console", limit: 10 });
+    assert.equal(first?.path, "/docs/super-console");
+    assert.equal(first.section, undefined);
+  });
 });
 
 test("the README covers each required live docs site and is the source of the published states", async () => {
