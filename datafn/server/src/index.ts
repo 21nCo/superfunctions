@@ -56,6 +56,8 @@ export type {
   DataFnPayloadRejectedMetadata,
   DataFnRateLimitedEvent,
   DataFnRateLimitedMetadata,
+  DataFnRateLimitNearEvent,
+  DataFnRateLimitNearMetadata,
   DataFnRequestEventMetadata,
   DataFnRequestFailedEvent,
   DataFnRequestFailedMetadata,
