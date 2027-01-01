@@ -3390,13 +3390,13 @@
     },
     {
       "path": "uifn/components/src/generated/catalog.ts",
-      "sha256": "4bb4a1373b3056d163dfbcb1692268be5871d8f1f1ee80161cfe694d6a428e27",
-      "bytes": 510314
+      "sha256": "2af9584687002d043fdb66daa9d2d92c4e9c51513ae539638043a12b7a8bd4cf",
+      "bytes": 510423
     },
     {
       "path": "uifn/components/styles.css",
-      "sha256": "107230cac8b1a6d37023d214beca67b70b704f7ab49a68b9e16363c637388817",
-      "bytes": 219285
+      "sha256": "c3dd757835a36df61e32be1bd12d865f88010b25aecd32d577402bf4591045ae",
+      "bytes": 220334
     },
     {
       "path": "uifn/registry/generated/templates/react/accordion.ts",
