@@ -68,10 +68,20 @@
       --uifn-component-solid-hover-ink: oklch(from color(from var(--uifn-component-solid-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
       /* Composite see-through action fills over the theme surface before choosing readable ink. */
       --uifn-component-tint-alpha: color(from var(--uifn-action-bg) srgb none none none / alpha);
-      --uifn-component-tint-underlay: color(from color-mix(in srgb, var(--uifn-component-bg), var(--uifn-component-tint-alpha)) srgb r g b / calc(2 - 2 * alpha));
+      --uifn-component-tint-underlay: color(from color-mix(in srgb, var(--uifn-action-tint-surface, var(--uifn-component-bg)), var(--uifn-component-tint-alpha)) srgb r g b / calc(2 - 2 * alpha));
       --uifn-component-tint-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--uifn-component-tint-underlay)) srgb r g b / 1);
       --uifn-component-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-component-tint-base));
       --uifn-component-tint-hover-ink: oklch(from color(from var(--uifn-component-tint-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
+      /* Tint from the surface closer to the text, so the fill moves away from both surfaces. */
+      --uifn-component-canvas: var(--uifn-color-surface-canvas, var(--uifn-component-bg));
+      --uifn-component-surface-delta: oklab(from color-mix(in oklab, var(--uifn-component-canvas),
+        oklab(from var(--uifn-component-bg) calc(1 - l) 0 0)) 0 calc(l - .5) 0);
+      --uifn-component-surface-mask: oklab(from color-mix(in oklab, var(--uifn-component-surface-delta),
+        oklab(from var(--uifn-component-fg) l 0 0)) 0 0 0 / max(0, sign(a * (l - .25))));
+      --uifn-component-transparent-surface: oklab(from color-mix(in oklab,
+        oklab(from color-mix(in oklab, var(--uifn-component-bg), var(--uifn-component-surface-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
+        oklab(from color-mix(in oklab, var(--uifn-component-canvas), var(--uifn-component-surface-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
+      ) l a b / 1);
 
       --uifn-component-theme-accent: var(--uifn-color-accent-solid, #1d4ed8);
       --uifn-component-theme-hover: var(--uifn-color-accent-hover, var(--uifn-component-theme-accent));
@@ -1197,6 +1207,13 @@
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ) {
     --uifn-action-border: var(--uifn-component-border-strong);
+  }
+
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"]:is([data-uifn-variant="outline"], [data-uifn-variant="ghost"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"]:not([aria-pressed="true"], [data-state="checked"], [data-state="on"])
+  ) {
+    --uifn-action-tint-surface: var(--uifn-component-transparent-surface);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
@@ -2859,14 +2876,15 @@
     align-content: center;
   }
 
-  /* Auto tables may shrink controls to a single letter. Leave a short word's worth of room
-     beside an icon without using the width of the longest unbroken label as the minimum. */
-  :where(td, th):where(:has(> :is(
-    [data-uifn-component="button"]:not([data-uifn-size^="icon-"]),
-    [data-uifn-component="toggle"],
-    [data-uifn-component="badge"]
-  )[data-uifn-part="root"]:not([data-uifn-unstyled="true"]))) {
-    min-inline-size: calc(9em + 2 * var(--uifn-data-padding-inline, 0px));
+  /* Give auto tables the intrinsic width of a word, even inside action wrappers.
+     Cap a single long word so it can still break on a narrow screen. */
+  :where(td, th) :where(
+    [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
+    [data-uifn-component="toggle"][data-uifn-part="root"],
+    [data-uifn-component="badge"][data-uifn-part="root"]
+  ):where(:not([data-uifn-unstyled="true"])) {
+    max-inline-size: min(100%, 60vi);
+    overflow-wrap: break-word;
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {
@@ -3224,13 +3242,6 @@
     text-align: start;
     vertical-align: middle;
     white-space: nowrap;
-  }
-
-  /* Large buttons use larger text, padding and icon spacing. */
-  :where([data-uifn-component="table"]:is([data-uifn-part="head"], [data-uifn-part="cell"])):where(:has(
-    > [data-uifn-component="button"][data-uifn-part="root"][data-uifn-size="lg"]:not([data-uifn-unstyled="true"])
-  )) {
-    min-inline-size: calc(11em + 2 * var(--uifn-data-padding-inline));
   }
 
   :where([data-uifn-component="table"][data-uifn-part="head"]) {

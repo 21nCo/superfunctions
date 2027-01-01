@@ -22,7 +22,9 @@ describe('button and badge text', () => {
     for (const rule of rules.filter(({ selector }) => selector.includes(part(component)))) {
       rule.walkDecls('white-space', ({ value }) => { expect(value, rule.selector).not.toBe('nowrap'); });
     }
-    const root = declared(part(component));
+    const root = component === 'badge'
+      ? declared(`:where(${part(component)})`)
+      : declared(`:where(${part('button')}, ${part('toggle')})`);
     expect(root['overflow-wrap']).toBe('anywhere');
     expect(root['white-space']).toBe('normal');
     expect(root['max-inline-size']).toBe('100%');

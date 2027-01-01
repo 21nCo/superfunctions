@@ -102,7 +102,14 @@ test.describe('text', () => {
 
   test('a button or badge in a narrow table wraps between words, not letters', async ({ page }) => {
     const filler = 'A much longer text that takes the width of the table for itself. '.repeat(6);
-    await open(page, boxes('In progress').map((box) => table(cell(filler) + cell(box))).join(''));
+    const controls = boxes('In progress');
+    const actions = (content: string) => `<div style="display: flex; gap: .5rem">${content}</div>`;
+    const rows = [
+      ...controls,
+      ...controls.map((control) => actions(control)),
+      ...controls.map((control, index) => actions(control + controls[(index + 1) % controls.length])),
+    ];
+    await open(page, rows.map((row) => table(cell(filler) + cell(row))).join(''));
     const splitWords = await page.locator('[data-box]').evaluateAll((nodes) => nodes.flatMap((node) => {
       const range = document.createRange();
       range.selectNodeContents(document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!);
@@ -110,6 +117,19 @@ test.describe('text', () => {
       return lines > 2 ? [{ control: node.outerHTML, lines }] : [];
     }));
     expect(splitWords).toEqual([]);
+  });
+
+  test('a mobile table with short control labels fits at its intrinsic column widths', async ({ page }) => {
+    const controls = [
+      `<span ${attributes('badge', 'root')}>Yes</span>`,
+      `<button ${attributes('toggle', 'root')}>No</button>`,
+      `<button ${attributes('button', 'root', 'outline', 'lg')}>Edit</button>`,
+    ];
+    const cells = controls.map(cell).join('');
+    await open(page, table(cells) + `<table><tbody><tr>${controls.map((control) => `<td>${control}</td>`).join('')}</tr></tbody></table>`);
+    for (const element of await page.locator('table').all()) {
+      expect(await element.evaluate((node) => node.getBoundingClientRect().right)).toBeLessThanOrEqual(374);
+    }
   });
 
   test('an icon-only button keeps its square', async ({ page }) => {
@@ -255,6 +275,28 @@ test('transparent buttons and toggles keep readable hover labels on midtone surf
     const hover = await readButton();
     expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
     expect(hover.fill).not.toEqual(rest.fill);
+    expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test('outline, ghost and unpressed toggles show hover on both dark surfaces', async ({ page }) => {
+  const canvas = '#1f1f1f';
+  const raised = '#000';
+  const controls = ['outline', 'ghost'].map((variant) =>
+    `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')
+    + `<button data-box aria-pressed="false" ${attributes('toggle', 'root')}>Pin</button>`;
+  await open(page, `<main style="color-scheme: dark; --uifn-color-surface-canvas: ${canvas}; --uifn-color-surface-raised: ${raised}; --uifn-color-text-primary: #fff">
+    ${[canvas, raised].map((surface) => `<div style="background: ${surface}">${controls}</div>`).join('')}
+  </main>`);
+  await addMeter(page);
+  for (const button of await page.locator('[data-box]').all()) {
+    await button.hover();
+    const hover = await button.evaluate((node) => {
+      const meter = (window as unknown as { meter: Meter }).meter;
+      const { behind, fill, contrast } = meter.read(node);
+      return { contrast, distance: meter.distance(behind, fill) };
+    });
+    expect(hover.distance).toBeGreaterThan(CLEAR);
     expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
   }
 });
