@@ -454,7 +454,7 @@ describe('a refund or dispute that carries the product of the payment it takes b
   ] as const)('keeps the newer charge and its paid price after an in-order Apple %s', async (type, status) => {
     const env = await subscriber(false, true, undefined, undefined, 'apple');
     env.now = at('03.200');
-    await env.deliver({ ...state('plus'), providerChargeId: 'pay_renewal' }, at('03'), 'DID_RENEW');
+    await env.deliver({ ...state('plus'), providerChargeId: 'pay_renewal', ...(status === 'active' && { currentPeriodStart: at('03') }) }, at('03'), 'DID_RENEW');
     env.now = at('05.000');
     env.live = { ...state('max'), providerChargeId: 'pay_renewal' };
     env.change = async () => ({ operationStatus: 'applied', billingState: { ...state('max'), providerChargeId: 'pay_renewal' } });
@@ -466,7 +466,7 @@ describe('a refund or dispute that carries the product of the payment it takes b
     });
 
     env.now = at('08.200');
-    await env.deliver({ ...state('basic', status), providerChargeId: 'pay_first' }, at('08'), type);
+    await env.deliver({ ...state('basic', status), providerChargeId: 'pay_first', ...(status === 'active' && { currentPeriodStart: at('01') }) }, at('08'), type);
 
     const after = await env.stored();
     expect.soft(after).toMatchObject({ planKey: 'max', priceId: 'price_max', status: 'active', providerChargeId: 'pay_renewal' });
@@ -504,6 +504,81 @@ describe('a refund or dispute that carries the product of the payment it takes b
 
     expect(await env.customer()).toMatchObject({ priceId: 'price_max', plan: 'max', access: 'active', providerChargeId: providerSubscriptionId });
     expect(await env.db.findMany({ model: 'refunds', namespace: 'billfn', where: [] })).toMatchObject([{ status: 'succeeded' }]);
+  });
+});
+
+describe('Apple renewal and refund notice ordering', () => {
+  const first = { ...state('basic'), providerChargeId: 'pay_first', currentPeriodStart: at('01') };
+  const renewal = { ...state('basic'), providerChargeId: 'pay_renewal', currentPeriodStart: at('04') };
+  const notices = ['CONSUMPTION_REQUEST', 'REFUND_DECLINED', 'REFUND_REVERSED'];
+
+  async function signedAppleSubscriber(hasPeriodStart = true) {
+    const env = await subscriber(false, false, undefined, undefined, 'apple');
+    env.verify = async () => ({ ...first, currentPeriodStart: hasPeriodStart ? first.currentPeriodStart : undefined });
+    expect((await env.verifyCheckout()).ok).toBe(true);
+    return env;
+  }
+
+  async function noticeBeforeRenewal(env: Subscriber, type: string) {
+    env.now = at('06.200');
+    await env.deliver(renewal, at('06'), type);
+    env.now = at('07.200');
+    await env.deliver(renewal, at('05'), 'DID_RENEW');
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+  }
+
+  it.each(notices)('authorizes the renewal after its %s arrives first', async (type) => {
+    await noticeBeforeRenewal(await signedAppleSubscriber(), type);
+  });
+
+  it('authorizes the renewal when the older row has no period start', async () => {
+    const env = await signedAppleSubscriber(false);
+    expect((await env.stored()).currentPeriodStart).toBeFalsy();
+    await noticeBeforeRenewal(env, 'CONSUMPTION_REQUEST');
+  });
+
+  it('keeps the renewal through two refund notices about the first charge', async () => {
+    const env = await signedAppleSubscriber();
+    env.now = at('05.200');
+    await env.deliver(renewal, at('05'), 'DID_RENEW');
+    for (const [type, second] of [['CONSUMPTION_REQUEST', '06'], ['REFUND_DECLINED', '08']]) {
+      env.now = at(`${second}.200`);
+      await env.deliver(first, at(second), type);
+    }
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+  });
+
+  it('authorizes the renewal without the first price when it changed the plan', async () => {
+    const env = await signedAppleSubscriber();
+    const upgraded = { ...renewal, ...state('plus'), providerProductId: 'pdt_plus' };
+    env.now = at('06.200');
+    await env.deliver(upgraded, at('06'), 'CONSUMPTION_REQUEST');
+    expect.soft(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    const approval = env.approvals.at(-1);
+    if (approval?.priceId === undefined) {
+      expect.soft(approval?.planKey).toBeUndefined();
+    } else {
+      expect.soft(approval).toMatchObject({ planKey: 'plus', priceId: 'price_plus' });
+    }
+
+    env.now = at('07.200');
+    await env.deliver(upgraded, at('05'), 'DID_RENEW');
+    expect(await env.customer()).toMatchObject({ plan: 'plus', priceId: 'price_plus', providerChargeId: 'pay_renewal' });
+  });
+
+  it('authorizes a later-signed renewal after an older row is first updated by a notice', async () => {
+    const env = await signedAppleSubscriber();
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [],
+      data: { metadata: { billfnProviderEventOccurredAt: at('05') } }
+    });
+    env.now = at('06.200');
+    await env.deliver(first, at('06'), 'DID_CHANGE_RENEWAL_STATUS');
+    env.now = at('08.200');
+    await env.deliver(renewal, at('08'), 'DID_RENEW.BILLING_RECOVERY');
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
   });
 });
 

@@ -4,13 +4,15 @@
 
 - A plan that the provider has already changed stays. A payment, cancel, resume
   or refund that crosses the change no longer writes the old plan back, and a
-  plan event that arrives late still changes the plan and the price. A payment
-  event that arrives late still links its charge, so a refund goes to the
-  newest payment and one that names it is no longer answered with `409`. A
+  plan event that arrives late still changes the plan and the price. A late
+  `payment.succeeded` can still link its charge when it wins charge ordering.
+  An Apple refund notice can link a new renewal's charge before the renewal
+  notice arrives, and keeps the existing charge when both period starts show
+  the notice concerns a payment from the same or an earlier period. A
   refund or dispute event never changes the plan, also when it carries the
-  product of the payment it takes back, as Apple's `REFUND` does. When
-  the plan changed after that payment, `refunds.authorize` gets no price for it,
-  as when the events arrive in order. Two
+  product of the payment it takes back, as Apple's `REFUND` does.
+  When BillFn cannot establish which price the charge paid,
+  `refunds.authorize` omits the charge's plan and price. Two
   payments with the same time end with the same charge in either order. A
   repeated `verifyCheckout`, for example a success page opened again, keeps the
   newest charge and a completed checkout. A restore takes the plan from the

@@ -156,6 +156,7 @@ const CHARGE_OCCURRED_AT_METADATA_KEY = 'billfnChargeOccurredAt';
 /** Refund metadata naming the provider event that settled the refund. */
 const REFUND_SETTLEMENT_METADATA_KEY = 'billfnSettlement';
 const REFUND_TARGET_PRICE_METADATA_KEY = 'billfnRefundTargetPrice';
+const APPLE_REFUND_NOTICE = /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/;
 const PURCHASE_TIME_ATTESTATION = 'billfn.purchase_time.attested';
 const ACCESS_TERM_METADATA_KEY = 'billfnAccessTerm';
 const ACCESS_TERM_ATTESTATION = 'billfn.access_term.attested';
@@ -5197,7 +5198,9 @@ async function applyVerificationState(
       const row = baseSubscription ?? { id: subscriptionId, billingAccountId: input.billingAccount.id, createdAt: timestamp };
       const previousPurchaseTime = await readPurchaseTime(deps, baseSubscription);
       const purchasedAt = purchaseTimeForWrite(deps, input, priceKind, status, baseSubscription, previousPurchaseTime, writeTime);
-      const chargePrice = await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
+      const chargePrice = named?.appleRefundNotice && providerChargeId && providerChargeId !== baseSubscription?.providerChargeId &&
+        !providerReportedProducts('apple', input.state).includes(input.price?.providerProductId ?? '')
+        ? { providerChargeId } : await chargePriceForWrite(deps, input, baseSubscription, { planKey, priceId, providerChargeId });
       if (purchasedAt !== undefined && purchasedAt !== previousPurchaseTime) {
         await attestSubscriptionFact(deps, row, PURCHASE_TIME_ATTESTATION, [purchasedAt], writeTime);
       }
@@ -5423,9 +5426,12 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
   // A read or mutation repeats the charge it was asked with, and a checkout's read (Apple's names the current one) its first charge.
   const repeats = input.liveStateObservedAt && (charge === input.subscription?.providerChargeId || (checkoutSession &&
     subscription.provider !== 'apple' && !awaitsPayment(subscription.status) && knownPriceKind(deps, subscription) === 'subscription'));
-  // A refund or dispute names a charge without replacing the current one.
-  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || refundOrDispute);
-  return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost };
+  const appleRefundNotice = subscription.provider === 'apple' && APPLE_REFUND_NOTICE.test(providerEventType ?? '');
+  // An Apple refund notice can name a renewal the row has not seen.
+  const keepsRefundCharge = appleRefundNotice
+    ? Date.parse(state.currentPeriodStart ?? '') <= Date.parse(subscription.currentPeriodStart ?? '') : refundOrDispute;
+  const keepsCharge = stored && charge && stored !== charge && (pays ? older : repeats || keepsRefundCharge);
+  return { plan, charge: takesCharge ? pays : undefined, keepsCharge, tieLost, appleRefundNotice };
 }
 
 /** Writes the plan and charge of a message too old for the row's state and returns the current row, or null when it holds them. */
@@ -8446,7 +8452,7 @@ async function applyEventToLinkedSubscription(
 function classifyRefundOrDispute(providerName: BillingProviderName, event: ParsedProviderEvent, state: VerifiedBillingState) {
   const reversal = event.refund?.scope === 'transaction' || (providerName === 'apple' && state.subscriptionStatus === 'canceled') ||
     /^(refund|dispute)\./.test(event.type);
-  const refundOrDispute = reversal || (providerName === 'apple' && /^(REFUND([_.]|$)|CONSUMPTION_REQUEST(\.|$))/.test(event.type));
+  const refundOrDispute = reversal || (providerName === 'apple' && APPLE_REFUND_NOTICE.test(event.type));
   return { reversal, refundOrDispute };
 }
 
