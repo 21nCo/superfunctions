@@ -11,36 +11,36 @@ import { check, manifest, only } from './helpers';
 describe('uifn/no-arbitrary-value', () => {
   it.each([
     ['text-[13px]', 'text-uifn-sm', true],
-    ['text-[length:17px]', 'text-uifn-lg', false],
     ['w-[16px]', 'w-uifn-4', true],
     ['h-[1rem]', 'h-uifn-4', true],
-    ['size-[30px]', 'size-uifn-8', false],
     ['min-w-[8px]', 'min-w-uifn-2', true],
     ['max-h-[0.5rem]', 'max-h-uifn-2', true],
-    ['rounded-[7.9px]', 'rounded-uifn-lg', false],
     ['rounded-t-[8px]', 'rounded-t-uifn-lg', true],
     ['p-[12px]', 'p-uifn-3', true],
-    ['mx-[13px]', 'mx-uifn-3', false],
     ['gap-x-[4px]', 'gap-x-uifn-1', true],
     ['space-y-[24px]', 'space-y-uifn-6', true],
-    ['rounded-[100px]', 'rounded-uifn-full', false],
-    ['rounded-[999px]', 'rounded-uifn-full', false],
-    ['[padding:12px]', 'p-uifn-3', true],
     // The variants, importance, sign and modifier stay.
     ['hover:!p-[12px]', 'hover:!p-uifn-3', true],
     ['md:[&>*]:p-[12px]!', 'md:[&>*]:p-uifn-3!', true],
     ['-mt-[8px]', '-mt-uifn-2', true],
     ['mt-[-8px]', '-mt-uifn-2', true],
-    ['text-[16px]/[20px]', 'text-uifn-lg/[20px]', false],
   ])('suggests a token for %s', (value, replacement, exact) => {
     expect(only(value)).toEqual(['no-arbitrary-value', replacement, exact]);
   });
 
   it.each([
+    ['[padding:12px]', 'p-uifn-3, 12px'], ['[color:12px]', 'text-uifn-text-primary, oklch('],
+    ['rounded-[24px]', 'rounded-uifn-xl, 12px'], ['rounded-[32px]', 'rounded-uifn-xl, 12px'],
+    ['rounded-[100px]', 'rounded-uifn-xl, 12px'], ['rounded-[999px]', 'rounded-uifn-xl, 12px'],
+    ['max-w-[1200px]', 'max-w-uifn-12, 48px'], ['w-[320px]', 'w-uifn-12, 48px'],
+    ['text-[48px]', 'text-uifn-xl, 18px'], ['p-[0px]', 'p-uifn-1, 4px'],
+    ['p-[13px]', 'p-uifn-3, 12px'], ['text-[length:17px]', 'text-uifn-lg, 16px'],
+    ['size-[30px]', 'size-uifn-8, 32px'], ['rounded-[7.9px]', 'rounded-uifn-lg, 8px'],
+    ['mx-[13px]', 'mx-uifn-3, 12px'], ['text-[16px]/[20px]', 'text-uifn-lg, 16px'],
     ['w-[1em]', 'w-uifn-1'], ['p-[0.5em]', 'p-uifn-1'], ['text-[1em]', 'text-uifn-lg'],
     ['w-[50%]', 'w-uifn-1'], ['text-[calc(1rem+2px)]', 'text-uifn-lg'], ['h-[calc(100%-1rem)]', 'h-uifn-1'], ['w-[var(--sidebar)]', 'w-uifn-1'],
-    ['font-[Inter]', 'font-uifn-mono'], ['font-[450]', 'font-uifn-bold'], ['leading-[1.45]', 'leading-uifn-normal'],
-    ['tracking-[-0.02em]', 'tracking-tighter'], ['shadow-[0_1px_3px]', 'shadow-uifn-lg'],
+    ['font-[Inter]', 'font-uifn-mono'], ['font-[450]', 'font-uifn-medium'], ['leading-[1.45]', 'leading-uifn-normal'],
+    ['tracking-[-0.02em]', 'tracking-tight'], ['shadow-[0_1px_3px]', 'shadow-uifn-lg'],
     ['text-[var(--brand)]', 'text-uifn-text-primary'], ['text-[color:var(--brand)]', 'text-uifn-text-primary'],
     ['[color:var(--brand)]', 'text-uifn-text-primary'], ['[color:inherit]', 'text-uifn-text-primary'],
     ['text-[length:var(--size)]', 'text-uifn-lg'],
@@ -81,34 +81,35 @@ describe('uifn/no-arbitrary-value', () => {
 
 describe('uifn/no-raw-color', () => {
   it.each([
-    ['bg-[#fff]', 'bg-uifn-surface-canvas', false],
-    ['bg-[#ffff]', 'bg-uifn-surface-canvas', false],
-    ['text-[#1A2B3C]', 'text-uifn-text-primary', false],
-    ['border-[#1a2b3c4d]', 'border-uifn-border-default', false],
-    ['bg-[rgb(0,0,0)]', 'bg-uifn-surface-canvas', false],
-    ['bg-[rgba(0,0,0,0.5)]', 'bg-uifn-surface-canvas', false],
-    ['bg-[hsl(0_0%_0%)]', 'bg-uifn-surface-canvas', false],
-    ['bg-[hsla(0,0%,0%,0.5)]', 'bg-uifn-surface-canvas', false],
     ['bg-[oklch(55%_0.18_250)]', 'bg-uifn-accent-solid', true],
-    ['bg-[oklab(50%_0.1_0.1)]', 'bg-uifn-surface-canvas', false],
-    ['bg-[color(display-p3_1_0_0)]', 'bg-uifn-surface-canvas', false],
-    ['bg-[color:white]', 'bg-uifn-surface-canvas', false],
-    ['[color:black]', 'text-uifn-text-primary', false],
-    ['bg-red-500', 'bg-uifn-danger-solid', false],
-    ['bg-green-50', 'bg-uifn-success-subtle', false],
-    ['text-slate-950', 'text-uifn-text-primary', false],
-    ['border-t-amber-300', 'border-t-uifn-warning-solid', false],
-    ['from-blue-600', 'from-uifn-info-solid', false],
-    ['bg-white', 'bg-uifn-surface-canvas', false],
-    ['text-black', 'text-uifn-text-primary', false],
-    ['dark:hover:bg-red-500/50', 'dark:hover:bg-uifn-danger-solid/50', false],
-    ['bg-[oklch(55%_0.18_250)]/50', 'bg-uifn-accent-solid/50', false],
   ])('suggests a token for %s', (value, replacement, exact) => {
     expect(only(value)).toEqual(['no-raw-color', replacement, exact]);
   });
 
-  it.each(['shadow-[0_8px_24px_#0003]', 'text-[color-mix(in_srgb,#fff_50%,transparent)]'])('reports one colour finding without a replacement for %s', (value) => {
-    expect(check(value).map(({ rule, suggestion }) => [rule, suggestion])).toEqual([['uifn/no-raw-color', undefined]]);
+  it.each([
+    'bg-[#fff]', 'bg-[#ffff]', 'text-[#1A2B3C]', 'border-[#1a2b3c4d]', 'bg-[rgb(0,0,0)]',
+    'bg-[rgba(0,0,0,0.5)]', 'bg-[hsl(0_0%_0%)]', 'bg-[hsla(0,0%,0%,0.5)]',
+    'bg-[oklab(50%_0.1_0.1)]', 'bg-[color(display-p3_1_0_0)]', 'bg-[color:white]', '[color:black]',
+    'bg-red-500', 'bg-green-50', 'text-slate-950', 'border-t-amber-300', 'from-blue-600',
+    'bg-white', 'text-black', 'dark:hover:bg-red-500/50', 'bg-[oklch(55%_0.18_250)]/50',
+    'shadow-black/10', 'text-white',
+  ])('uses a colour example with its value for %s', (value) => {
+    expect(check(value)).toEqual([expect.objectContaining({ rule: 'uifn/no-raw-color', message: expect.stringMatching(/such as [^,]+, .+/) })]);
+    expect(check(value)[0].suggestion).toBeUndefined();
+  });
+
+  it('names the scrim token for a translucent black background', () => {
+    expect(check('bg-black/50')[0]).toMatchObject({ message: expect.stringContaining('such as bg-uifn-overlay-scrim, ') });
+    expect(check('bg-black/50')[0].suggestion).toBeUndefined();
+  });
+
+  it.each([
+    ['shadow-[0_8px_24px_#0003]', 'shadow-uifn-lg, '],
+    ['text-[color-mix(in_srgb,#fff_50%,transparent)]', 'text-uifn-text-primary, '],
+  ])('reports a mixed colour without a replacement for %s', (value, example) => {
+    const found = check(value);
+    expect(found.map(({ rule, suggestion }) => [rule, suggestion])).toEqual([['uifn/no-raw-color', undefined]]);
+    expect(found[0].message).toContain(`such as ${example}`);
   });
 
   it.each(['font-black', 'bg-uifn-surface-canvas', 'bg-current', 'bg-transparent', 'whitespace-nowrap', 'mix-blend-color'])(
@@ -121,29 +122,11 @@ describe('uifn/no-raw-color', () => {
 
 describe('uifn/token-misuse', () => {
   it.each([
-    ['bg-uifn-text-primary', 'bg-uifn-surface-canvas', false],
     ['bg-[var(--uifn-color-surface-canvas)]', 'bg-uifn-surface-canvas', true],
     ['border-b-[var(--uifn-color-border-strong)]', 'border-b-uifn-border-strong', true],
     ['from-[var(--uifn-color-accent-solid)]', 'from-uifn-accent-solid', true],
     ['p-[var(--uifn-space-3)]', 'p-uifn-3', true],
-    ['[color:var(--uifn-color-text-muted)]', 'text-uifn-text-muted', true],
-    ['bg-[var(--uifn-color-text-primary)]', 'bg-uifn-surface-canvas', false],
-    // Unknown and misspelled variables.
-    ['bg-[var(--uifn-color-surfce-raised)]', 'bg-[var(--uifn-color-surface-raised)]', false],
-    ['w-[calc(100%-var(--uifn-spce-4))]', 'w-[calc(100%-var(--uifn-space-4))]', false],
-    ['top-[var(--uifn-spce-2)]', 'top-[var(--uifn-space-2)]', false],
-    ['h-[calc(var(--uifn-control-size-md)-var(--uifn-control-size-m))]',
-      'h-[calc(var(--uifn-control-size-md)-var(--uifn-control-size-sm))]', false],
     ['text-[length:var(--uifn-typography-size-sm)]', 'text-uifn-sm', true],
-    ['outline-[var(--uifn-color-focus-ring)]', 'outline-uifn-focus-ring', false],
-    ['ring-[var(--uifn-color-focus-ring)]', 'ring-uifn-focus-ring', false],
-    ['shadow-[color:var(--uifn-color-accent-solid)]', 'shadow-uifn-accent-solid', false],
-    ['shadow-[color:var(--uifn-color-border-strong)]', 'shadow-uifn-border-strong', false],
-    ['h-[var(--uifn-control-size-mdd)]', 'h-[var(--uifn-control-size-md)]', false],
-    // Decorative tokens as text.
-    ['text-uifn-accent-emphasis', 'text-uifn-accent-solid', false],
-    ['hover:text-uifn-danger-border/80', 'hover:text-uifn-danger-solid/80', false],
-    ['text-[var(--uifn-color-danger-emphasis)]', 'text-uifn-danger-solid', false],
   ])('suggests what the manifest allows for %s', (value, replacement, exact) => {
     expect(only(value)).toEqual(['token-misuse', replacement, exact]);
   });
@@ -154,8 +137,50 @@ describe('uifn/token-misuse', () => {
     'border-[var(--uifn-color-border-strong,#ccc)]', 'text-[var(--uifn-color-text-muted,#666)]',
     'bg-[var(--uifn-brand-new-thing-entirely)]', '[background:var(--uifn-color-surface-canvas)]',
     'text-[var(--uifn-typography-size-sm)]', '-w-[var(--uifn-space-4)]', 'shadow-[var(--uifn-color-accent-solid)]',
+    '[color:var(--uifn-color-text-muted)]', 'bg-[var(--uifn-color-text-primary)]', 'bg-uifn-text-primary',
+    'bg-[var(--uifn-color-surfce-raised)]', 'outline-[var(--uifn-color-focus-ring)]', 'ring-[var(--uifn-color-focus-ring)]',
+    'shadow-[color:var(--uifn-color-accent-solid)]', 'shadow-[color:var(--uifn-color-border-strong)]',
+    'drop-shadow-[var(--uifn-color-surface-canvas)]', 'drop-shadow-[color:var(--uifn-color-surface-canvas)]',
+    'text-uifn-accent-emphasis', 'hover:text-uifn-danger-border/80', 'text-[var(--uifn-color-danger-emphasis)]',
+    'h-[var(--uifn-control-size-mdd)]', 'top-[var(--uifn-spce-2)]',
+    'h-[calc(var(--uifn-control-size-md)-var(--uifn-control-size-m))]',
   ])('gives one token-misuse finding without a replacement for %s', (value) => {
     expect(check(value).map(({ rule, suggestion }) => [rule, suggestion])).toEqual([['uifn/token-misuse', undefined]]);
+  });
+
+  it.each([
+    ['grid-cols-[1fr_var(--uifn-spce-4)]', '--uifn-spce-4', undefined],
+    ['w-[calc(100%_-_var(--uifn-spce-4))]', '--uifn-spce-4', 'w-uifn-4, 16px'],
+    ['p-[0_var(--uifn-spce-2)]', '--uifn-spce-2', 'p-uifn-2, 8px'],
+    ['shadow-[0_0_0_1px_var(--uifn-colr-border-strong)]', '--uifn-colr-border-strong', 'shadow-uifn-lg, '],
+    ['w-[calc(100%-var(--uifn-spce-4))]', '--uifn-spce-4', 'w-uifn-4, 16px'],
+    ['p-[var(--uifn-space-7)]', '--uifn-space-7', 'p-uifn-1, 4px'],
+    ['p-[var(--uifn-space-10)]', '--uifn-space-10', 'p-uifn-1, 4px'],
+    ['gap-[var(--uifn-space-16)]', '--uifn-space-16', 'gap-uifn-1, 4px'],
+  ])('reports the unknown variable in %s', (value, name, example) => {
+    const [finding, ...rest] = check(value);
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({ rule: 'uifn/token-misuse', message: expect.stringContaining(`${name} is not a UIfn token.`) });
+    expect(finding.suggestion).toBeUndefined();
+    if (example) expect(finding.message).toContain(`such as ${example}`);
+  });
+
+  it.each([['from', 'text-primary'], ['via', 'border-subtle'], ['to', 'text-primary']])(
+    'keeps the same gradient colour for %s', (utility, name) => {
+      const value = `${utility}-[var(--uifn-color-${name})]`;
+      const named = `${utility}-uifn-${name}`;
+      expect(check(named)).toEqual([]);
+      expect(only(value)).toEqual(['token-misuse', named, true]);
+      const [withSibling] = check(`${utility}-black ${value}`, 'token-misuse');
+      expect(withSibling.suggestion).toBeUndefined();
+      expect(withSibling.message).toContain(`such as ${named}, `);
+    });
+
+  it('skips comparisons for an oversized variable and an oversized known name', () => {
+    const middle = 'a'.repeat(140_000);
+    const options = { knownVariables: [`--uifn-b${middle}y`, `--uifn-${'a'.repeat(194)}`] };
+    expect(check(`bg-[var(--uifn-a${middle}x)]`, 'token-misuse', options)).toEqual([]);
+    expect(check(`bg-[var(--uifn-${'a'.repeat(193)})]`, 'token-misuse', options)).toHaveLength(1);
   });
 
   it.each(['text-uifn-sm', 'text-uifn-text-primary', 'border-uifn-accent-emphasis', 'rounded-uifn-lg', 'uifn-button uifn-button--primary',
@@ -175,10 +200,22 @@ describe('uifn/token-misuse', () => {
 
 describe('the pack', () => {
   it.each([
-    ['p-[12px]', 'Use p-uifn-3 instead of the arbitrary value p-[12px].'],
-    ['p-[13px]', 'Use p-uifn-3 instead of the arbitrary value p-[13px]. Review this replacement before using it.'],
-  ])('says in the message of %s whether the replacement changes the value', (value, message) => {
-    expect(check(value).map((finding) => finding.message)).toEqual([message]);
+    ['p-4 [padding:12px]', '[padding:12px]', 'p-uifn-3, 12px'],
+    ['p-[12px] ${classes}', 'p-[12px]', 'p-uifn-3, 12px'],
+    ['p-4 p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
+    ['p-[16px] p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
+    ['hover:w-10 size-[16px]', 'size-[16px]', 'size-uifn-4, 16px'],
+    ['[grid-gap:16px] gap-[12px]', 'gap-[12px]', 'gap-uifn-3, 12px'],
+    ['px-4 [padding-inline:16px] p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
+  ])('gives advice only in a competing class list %s', (value, match, example) => {
+    const found = check(value);
+    const finding = found.find((report) => report.match === match);
+    expect(finding?.message).toContain(`such as ${example}`);
+    expect(found.every(({ suggestion }) => suggestion === undefined)).toBe(true);
+  });
+
+  it('offers a replacement alongside an unrelated utility', () => {
+    expect(only('flex p-[12px]')).toEqual(['no-arbitrary-value', 'p-uifn-3', true]);
   });
 
   it('reports where a class is, also when the source was decoded', () => {
@@ -191,13 +228,23 @@ describe('the pack', () => {
     const cwd = await mkdtemp(join(tmpdir(), 'uifn-lint-'));
     try {
       const file = join(cwd, 'a.ts');
-      await writeFile(file, "const a = 'flex p-[12px]';\nconst b = `flex hover:bg-${a} p-2`;\n");
+      await writeFile(file, [
+        "const a = 'flex p-[12px]';",
+        'const b = `flex hover:bg-${a} p-2`;',
+        String.raw`const c = "flex\t[&[data-state=\"open\"]]:p-[12px]";`,
+        String.raw`const d = "flex\tp-[12px]";`,
+      ].join('\n'));
       const project: LintProject = { cwd, scopes: [], walkFiles: async () => [file], localWorktreeLock: undefined };
       const pack = createUifnPack({ manifest, classes: (source) => source.facet('strings') });
-      expect(await runLint({ project, packs: [pack] })).toMatchObject([
+      const findings = await runLint({ project, packs: [pack] });
+      expect(findings).toMatchObject([
         { rule: 'uifn/no-arbitrary-value', pack: 'uifn', line: 1, column: 17, match: 'p-[12px]', suggestion: { replacement: 'p-uifn-3', exact: true } },
-        { rule: 'uifn/require-static-classes', line: 2, column: 17, match: 'hover:bg-${a}', suggestion: { replacement: 'hover:bg-uifn-surface-canvas', exact: false } },
+        { rule: 'uifn/require-static-classes', line: 2, column: 17, match: 'hover:bg-${a}' },
+        { rule: 'uifn/no-arbitrary-value', line: 3, column: 18, match: String.raw`[&[data-state=\"open\"]]:p-[12px]` },
+        { rule: 'uifn/no-arbitrary-value', line: 4, column: 18, match: 'p-[12px]', suggestion: { replacement: 'p-uifn-3', exact: true } },
       ]);
+      expect(findings[1].suggestion).toBeUndefined();
+      expect(findings[2].suggestion).toBeUndefined();
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

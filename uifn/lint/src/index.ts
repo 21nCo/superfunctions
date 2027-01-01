@@ -5,7 +5,8 @@ import type { ClassRule, Problem } from './rules/problem';
 import { noRawColor } from './rules/raw-color';
 import { requireStaticClasses } from './rules/static-classes';
 import { tokenMisuse } from './rules/token-misuse';
-import { tokenize, type ClassToken } from './tokenize';
+import { tokenize } from './tokenize';
+import { cascadeGroup, pixels } from './value';
 
 export type { UtilityEntry, UtilityManifest } from './catalog';
 export { LAYOUT_UTILITIES } from './rules/arbitrary';
@@ -28,43 +29,66 @@ export interface UifnPackOptions {
 /** Creates the rule pack that keeps Tailwind classes on UIfn tokens. */
 export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTILITIES, knownVariables = [] }: UifnPackOptions): Pack {
   const catalog = new Catalog(manifest, knownVariables);
-  // The rules of one run read the same file, so split its classes once.
-  const read = new WeakMap<LintFile, {
-    entry: Entry;
-    tokens: { token: ClassToken; misuse: Problem | undefined; color: Problem | undefined }[];
-    dynamic: (Problem & { match: string; offset: number })[];
-  }[]>();
+  const arbitrary = noArbitraryValue(allowArbitrary);
+  // Share classification across rules. Dynamic fragments and arbitrary properties can set unknown properties.
+  const read = new WeakMap<LintFile, Map<string, { entry: Entry; offset: number; match: string; problem: Problem }[]>>();
 
-  function tokensOf(file: LintFile) {
+  function findingsOf(file: LintFile) {
     const known = read.get(file);
     if (known) return known;
-    const tokens = file.facet('classes').map((entry) => {
-      const classes = tokenize(entry.value);
-      const dynamic = [...requireStaticClasses(entry.value, catalog, classes)];
+    const findings = new Map<string, { entry: Entry; offset: number; match: string; problem: Problem }[]>();
+    for (const entry of file.facet('classes')) {
+      const tokens = tokenize(entry.value);
+      const dynamic = [...requireStaticClasses(entry.value, catalog, tokens)];
       const offsets = new Set(dynamic.map(({ offset }) => offset));
-      return { entry, dynamic, tokens: classes.filter(({ offset }) => !offsets.has(offset)).map((token) => {
-        const misuse = tokenMisuse(token, catalog);
-        return { token, misuse, color: misuse ? undefined : noRawColor(token, catalog) };
-      }) };
-    });
-    read.set(file, tokens);
-    return tokens;
-  }
-
-  function report(ctx: CheckContext, entry: Entry, offset: number, match: string, problem: Problem | undefined) {
-    if (problem) ctx.report({ match, index: entry.offsets?.[offset] ?? entry.index + offset, ...problem });
-  }
-
-  const classRule = (id: string, message: string, find: ClassRule): Rule => ({
-    id, message,
-    check(file, ctx) {
-      for (const { entry, tokens } of tokensOf(file)) {
-        for (const { token, misuse, color } of tokens) {
-          const found = find === tokenMisuse ? misuse : find === noRawColor ? color : misuse || color ? undefined : find(token, catalog);
-          const changes = found?.suggestion?.exact === false;
-          report(ctx, entry, token.offset, token.raw, changes ? { ...found, message: `${found.message} Review this replacement before using it.` } : found);
-        }
+      const groups = tokens.map(cascadeGroup);
+      const seen = new Set<string | undefined>();
+      const competing = new Set<string | undefined>();
+      for (const group of groups) {
+        if (seen.has(group)) competing.add(group);
+        seen.add(group);
       }
+      for (const { offset, match, ...problem } of dynamic) add('require-static-classes', entry, offset, match, problem);
+      tokens.forEach((token, index) => {
+        if (offsets.has(token.offset)) return;
+        for (const [id, rule] of classRules) {
+          const problem = rule(token, catalog);
+          if (!problem) continue;
+          if (dynamic.length > 0 || seen.has('*') || competing.has(groups[index])) problem.replacement = undefined;
+          add(id, entry, token.offset, token.raw, problem);
+          break;
+        }
+      });
+    }
+    read.set(file, findings);
+    return findings;
+
+    function add(id: string, entry: Entry, offset: number, match: string, problem: Problem) {
+      const group = findings.get(id) ?? [];
+      group.push({ entry, offset, match, problem });
+      findings.set(id, group);
+    }
+  }
+
+  function report(file: LintFile, ctx: CheckContext, entry: Entry, offset: number, match: string, problem: Problem) {
+    const index = entry.offsets?.[offset] ?? entry.index + offset;
+    const end = entry.offsets ? entry.offsets[offset + match.length] : index + match.length;
+    const source = end === undefined ? undefined : file.source.slice(index, end);
+    const replacement = source === match ? problem.replacement : undefined;
+    const example = problem.example;
+    const length = example && pixels(example.value);
+    const message = replacement ? `${problem.message} Use ${replacement}.` :
+      example ? `${problem.message} Prefer a utility such as ${example.className}, ${length === undefined ? example.value : `${length}px`}.` : problem.message;
+    ctx.report({ match: source || match, index, message, ...(replacement && { suggestion: { replacement, exact: true } }) });
+  }
+
+  const classRules: [string, ClassRule][] = [
+    ['token-misuse', tokenMisuse], ['no-raw-color', noRawColor], ['no-arbitrary-value', arbitrary],
+  ];
+  const rule = (id: string, message: string): Rule => ({
+    id: `uifn/${id}`, message,
+    check(file, ctx) {
+      for (const { entry, offset, match, problem } of findingsOf(file).get(id) ?? []) report(file, ctx, entry, offset, match, problem);
     },
   });
 
@@ -73,25 +97,10 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
     engine: '^0.1',
     facets: { classes },
     rules: [
-      classRule('uifn/no-arbitrary-value', 'Use a token utility instead of an arbitrary value.', noArbitraryValue(allowArbitrary)),
-      classRule('uifn/no-raw-color', 'Use a UIfn colour utility instead of a raw colour.', noRawColor),
-      {
-        id: 'uifn/require-static-classes',
-        message: 'Write complete class names, so that Tailwind can find them.',
-        check(file, ctx) {
-          for (const { entry, dynamic } of tokensOf(file)) {
-            for (const { match, offset, ...problem } of dynamic) {
-              const start = entry.offsets?.[offset] ?? entry.index + offset;
-              const end = entry.offsets?.[offset + match.length];
-              // A cooked template can put ${} in place of the original expression.
-              const source = end === undefined ? undefined : file.source.slice(start, end);
-              const patchable = source || !file.source || file.source.startsWith(match, start);
-              report(ctx, entry, offset, source || match, patchable ? problem : { message: problem.message });
-            }
-          }
-        },
-      },
-      classRule('uifn/token-misuse', 'Use a UIfn token where the manifest allows it.', tokenMisuse),
+      rule('no-arbitrary-value', 'Use a token utility instead of an arbitrary value.'),
+      rule('no-raw-color', 'Use a UIfn colour utility instead of a raw colour.'),
+      rule('require-static-classes', 'Write complete class names, so that Tailwind can find them.'),
+      rule('token-misuse', 'Use a UIfn token where the manifest allows it.'),
     ],
   };
 }

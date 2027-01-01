@@ -7,10 +7,10 @@ export const manifest = createUtilityManifest();
 export type Report = Parameters<CheckContext['report']>[0];
 
 /** Runs one rule, or all of them, over class strings without a project. */
-export function check(classes: string | Entry[], rule?: string, options: Partial<UifnPackOptions> = {}): (Report & { rule: string })[] {
+export function check(classes: string | Entry[], rule?: string, options: Partial<UifnPackOptions> = {}, source = typeof classes === 'string' ? classes : ''): (Report & { rule: string })[] {
   const entries = typeof classes === 'string' ? [{ value: classes, index: 0 }] : classes;
   const pack = createUifnPack({ manifest, classes: () => entries, ...options });
-  const file: LintFile = { path: 'a.tsx', source: '', text: '', facet: (name) => pack.facets![name](file) };
+  const file: LintFile = { path: 'a.tsx', source, text: source, facet: (name) => pack.facets![name](file) };
   const found: (Report & { rule: string })[] = [];
   for (const { id, check } of pack.rules) {
     if (rule !== undefined && id !== `uifn/${rule}`) continue;

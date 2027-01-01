@@ -1,10 +1,11 @@
-import type { Catalog, Suggestion } from '../catalog';
+import type { Catalog, Example } from '../catalog';
 import type { ClassToken } from '../tokenize';
 
 export interface Problem {
   message: string;
-  /** Present when the replacement can take the place of the match. */
-  suggestion?: Suggestion;
+  example?: Example;
+  /** Present only when the same declarations can be emitted for this utility. */
+  replacement?: string;
 }
 
 export type ClassRule = (token: ClassToken, catalog: Catalog) => Problem | undefined;

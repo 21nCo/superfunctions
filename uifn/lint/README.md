@@ -6,7 +6,7 @@ A rule pack for [`@superfunctions/lint`](../../packages/lint/README.md) that kee
 npm install --save-dev @uifn/lint @superfunctions/lint @superfunctions/project @uifn/theme-tailwind
 ```
 
-The pack checks the class strings that **your** `classes` function hands over; it brings no reader of source files yet. Do not take `file.facet('strings')` for one: it sees string and template literals in scripts only (no Svelte, Vue, Astro or HTML markup and no CSS, so no finding there does not mean the file is clean), it also hands over strings that are no classes, and it sees each literal of a join with `+`, `concat` or `join` alone.
+The pack checks the class strings that **your** `classes` function hands over; it brings no reader of source files yet. `file.facet('strings')` reads script literals, including strings that contain no classes. It skips markup and CSS and returns each literal in a join with `+`, `concat` or `join` separately.
 
 The example reads the `className` and `class` attributes of `.tsx` and `.jsx` files. Save it as `uifn-lint.ts` in a project whose `package.json` has `"type": "module"`, and run `node uifn-lint.ts`. It has no types of its own, so on a Node that cannot run `.ts` files, name it `uifn-lint.mjs`.
 
@@ -48,13 +48,13 @@ Without the last line, the script exits with 0 whatever it finds. `formatJson(fi
 | Rule | Reports | Example |
 | --- | --- | --- |
 | `uifn/no-arbitrary-value` | A value in brackets | `p-[12px]` becomes `p-uifn-3` |
-| `uifn/no-raw-color` | A colour literal, a Tailwind palette colour, `white` or `black` | `bg-red-500` becomes `bg-uifn-danger-solid` |
+| `uifn/no-raw-color` | A colour literal, a Tailwind palette colour, `white` or `black` | `bg-red-500` names `bg-uifn-danger-solid` as an example |
 | `uifn/require-static-classes` | A class that code puts together, which Tailwind cannot find | `bg-${color}` |
-| `uifn/token-misuse` | A token on the wrong utility, a `--uifn-*` variable that does not exist or has a utility of its own, a cryptic token name, or a decorative colour used for text | `bg-uifn-text-primary` becomes `bg-uifn-surface-canvas` |
+| `uifn/token-misuse` | A token on the wrong utility, a `--uifn-*` variable that does not exist or has a utility of its own, a cryptic token name, or a decorative colour used for text | `from-[var(--uifn-color-text-primary)]` becomes `from-uifn-text-primary` |
 
-A finding can have `suggestion: { replacement, exact }`. An exact replacement sets the same CSS declaration to the same value in the theme of the manifest. A literal colour can be exact in that theme and change in another. Review other replacements before using them. A replacement keeps the variants, importance and modifier of the class.
+A finding has a structured `suggestion: { replacement, exact: true }` when the replacement sets the same CSS property to the same value in the manifest's theme and preserves the effect in the class list. An exact replacement preserves variants and importance. A literal colour can be exact in that theme and change in another. The pack checks that the source spelling matches before offering a replacement. Arbitrary properties, dynamic class lists, and classes that may compete in the cascade get advice in the message.
 
-Colour suggestions use semantic roles. For sizes, the pack compares px and rem using a root font size of 16px. Values it cannot compare, such as `50%`, `calc()`, an app variable or a font, get an example from the relevant scale when one is available. The example appears only in the message. For letter spacing, the examples are built-in Tailwind names.
+When the kind of value is clear, the message can name a token as an example and show its value, such as `p-uifn-3`, 12px. The pack compares px and rem and shows their pixel equivalents using a 16px root. It uses the nearest comparable value when available and a named token of the same kind otherwise. Letter spacing examples use built-in Tailwind names. Variable names over 200 characters are skipped during typo lookup.
 
 `require-static-classes` applies the same check as `assertSafeTailwindClassFragments()` in `@uifn/theme-tailwind`. The rule also reports a `+` outside arbitrary values, template literals, and `${}` when class names are complete, as in `[&+p]:mt-2` or `` `flex ${className}` ``. Join complete names with a helper instead: `cn('flex', className)`. It does not report `concat` or `join`.
 
