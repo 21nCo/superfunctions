@@ -1,3 +1,4 @@
+import { parseDurationSeconds, SWIFT_NUMBER } from './css-number';
 import { createFoundationalTokens } from './foundations';
 import { oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbGamut, type RgbTriple } from './gamut';
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
@@ -147,13 +148,8 @@ function finite(amount: number, path: string, value: unknown): number {
   return amount;
 }
 
-// A CSS <number> amount: optional sign, digits with an optional fraction, and an
-// optional exponent, so `+4px`, `4e0px` and `1.2e2ms` parse like `4px` and `120ms`.
-const CSS_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
-// Dimensions and durations allow only `+`, so negative amounts stay unsupported.
-const DIMENSION_PATTERN = new RegExp(String.raw`^\s*(\+?${CSS_NUMBER})(px|rem)\s*$`, 'i');
-const DURATION_PATTERN = new RegExp(String.raw`^\s*(\+?${CSS_NUMBER})(ms|s)\s*$`, 'i');
-const BEZIER_NUMBER_PATTERN = new RegExp(String.raw`^[+-]?${CSS_NUMBER}$`);
+const DIMENSION_PATTERN = new RegExp(String.raw`^\s*(\+?${SWIFT_NUMBER})(px|rem)\s*$`, 'i');
+const BEZIER_NUMBER_PATTERN = new RegExp(String.raw`^[+-]?${SWIFT_NUMBER}$`);
 
 /** Converts a non-negative `px` or `rem` dimension (1rem = 16pt) to points. */
 export function dimensionToPoints(value: string | number, path: string): number {
@@ -167,12 +163,14 @@ export function dimensionToPoints(value: string | number, path: string): number 
 
 /** Converts an `ms` or `s` duration to seconds. */
 export function durationToSeconds(value: string | number, path: string): number {
-  const match = DURATION_PATTERN.exec(String(value));
-  if (!match) {
+  return requireDurationSeconds(parseDurationSeconds(value, 'swift'), path, value);
+}
+
+function requireDurationSeconds(seconds: number | undefined, path: string, value: string | number): number {
+  if (seconds === undefined) {
     throw unsupported('Swift durations must use ms or s units.', { path, value });
   }
-  const amount = Number(match[1]);
-  return finite(match[2].toLowerCase() === 'ms' ? amount / 1000 : amount, path, value);
+  return finite(seconds, path, value);
 }
 
 /** Parses `cubic-bezier(x1, y1, x2, y2)` with control point x values in 0...1. */
@@ -249,7 +247,8 @@ function fontWeight(token: DesignToken, path: string): string {
 function duration(token: DesignToken, path: string): string {
   const seconds = durationToSeconds(token.$value, path);
   const reducedPath = `${path}.reducedMotionValue`;
-  const reduced = durationToSeconds(token.$extensions!.uifn!.reducedMotionValue!, reducedPath);
+  const reducedValue = token.$extensions!.uifn!.reducedMotionValue!;
+  const reduced = requireDurationSeconds(parseDurationSeconds(reducedValue), reducedPath, reducedValue);
   return `UIFnDuration(seconds: ${swiftNumber(seconds, path)}, reducedMotionSeconds: ${swiftNumber(reduced, reducedPath)})`;
 }
 

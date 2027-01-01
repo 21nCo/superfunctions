@@ -1,6 +1,6 @@
 ---
 package: "@superfunctions/lint"
-description: Check how far Superfunctions dependencies are behind npm latest.
+description: Check how far Superfunctions dependencies are behind npm latest, and suggest replacements from a rule.
 ---
 
 <!-- package-facts -->
@@ -22,3 +22,22 @@ The rule compares a dependency's exact npm pin or its resolved installed version
 | `superfunctions/version-lag-unknown` | The rule cannot compare versions, for example when it has no comparable dependency version, npm lookup fails or times out, or npm's `latest` tag is missing or invalid. |
 
 Both findings default to warning severity.
+
+## Finding severity
+
+A rule's `check(file, ctx)` can set `defaultSeverity` to `info`, `warn`, or `error` on an individual `ctx.report()` call. Project rule overrides, adoption decisions (including configured adapters and libraries), adoption scopes, allow entries, exceptions, and inline disables take precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
+
+## Suggestions
+
+A rule's `check(file, ctx)` can pass a `suggestion` to `ctx.report()`. The finding that `runLint` returns has the same `suggestion`, and leaves it out when the rule gave none.
+
+| Form | Use |
+| --- | --- |
+| `string` | Advice in words. |
+| `{ replacement, exact }` | Text that can take the place of `match`. `exact` is `true` when the replacement keeps the value of the match, and `false` when it is only the nearest choice. |
+
+The rule passes this suggestion as `ctx.report({ match: 'p-[12px]', index, suggestion })`:
+
+```ts
+const suggestion = { replacement: 'p-uifn-3', exact: true };
+```

@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "authfn": "0.13.2",
-    "@superfunctions/db": "0.3.4"
+    "@superfunctions/db": "0.4.4"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

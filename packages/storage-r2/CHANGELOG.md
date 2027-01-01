@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `R2RequestError` reports the `Key` and `UploadId` an S3 error names, or `null` when that is not certain (it cannot be read, the response names another bucket, the response names something but its code cannot be read, or it names none and its code is not plain text), so an answer about another object or upload is not taken as an answer about yours.
+- S3 error fields wrapped in CDATA are read, and an empty `Code`, `Message` or `RequestId` counts as missing.
+
 ## 0.5.0
 
 - Resume multipart uploads across Worker requests with `proxyMultipart` and an R2 bucket binding. Save the returned part numbers, ETags and sizes to complete the upload.

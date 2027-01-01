@@ -29,7 +29,7 @@
       "exception": { "issue": "BILL-116", "missing": "no declaration, no superfunctions field in package.json, option db" }
     },
     "botfn": { "outside": "The persistence service is a deployable app, not a library an app sets up." },
-    "catchfn": { "outside": "No server and no tables: browser collectors." },
+    "catchfn": { "declaration": { "module": "@catchfn/server", "export": "catchfn" } },
     "clifn": { "outside": "No server and no tables: a toolkit for building CLIs." },
     "datafn": {
       "declaration": {

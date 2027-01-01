@@ -18,7 +18,8 @@ export interface DesignToken {
       additionalContrastAgainst?: readonly string[];
       minimumContrast?: number;
       fallbackValue?: string | number;
-      reducedMotionValue?: string | number;
+      /** A non-negative duration with an explicit `ms` or `s` unit. */
+      reducedMotionValue?: string;
     };
   };
 }
@@ -166,8 +167,19 @@ function isPublicTokenLeafPath(path: string[]): boolean {
   return path.length === 3 && Object.hasOwn(branches, section) && branches[section].includes(leaf);
 }
 
-export function isDesignToken(value: unknown): value is DesignToken {
+function hasTokenFields(value: unknown): value is Record<string, unknown> {
   return isTokenObject(value) && '$type' in value && '$value' in value;
+}
+
+function readReducedMotionValue(token: Record<string, unknown>): unknown {
+  const extensions = token.$extensions as { uifn?: { reducedMotionValue?: unknown } } | undefined;
+  return extensions?.uifn?.reducedMotionValue;
+}
+
+export function isDesignToken(value: unknown): value is DesignToken {
+  if (!hasTokenFields(value)) return false;
+  const reducedMotionValue = readReducedMotionValue(value);
+  return reducedMotionValue === undefined || typeof reducedMotionValue === 'string';
 }
 
 export function flattenTokens(
@@ -187,6 +199,11 @@ export function flattenTokens(
       const nextPath = [...path, key];
       if (isDesignToken(value)) {
         flattened.push({ path: nextPath, token: value });
+      } else if (hasTokenFields(value)) {
+        throw new UIFnTokenError('UIFN_REDUCED_MOTION_VIOLATION', 'Reduced-motion alternatives must be finite, non-negative durations with ms or s units.', {
+          path: nextPath.join('.'),
+          value: readReducedMotionValue(value),
+        });
       } else if (isTokenObject(value) && ('$value' in value || isPublicTokenLeafPath(nextPath))) {
         throw new UIFnTokenError('UIFN_TOKEN_PUBLIC_NAME_INVALID', 'Tokens must include $type and $value.', {
           path: nextPath.join('.'),

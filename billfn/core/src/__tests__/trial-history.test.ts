@@ -199,6 +199,23 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
+  it('delivers an older paused event again when its trial could not be written', async () => {
+    const env = await setup();
+    const { checkoutSession } = await env.checkout();
+    env.setVerification(async () => observation('failed'));
+    expect((await env.verify(checkoutSession)).ok).toBe(true);
+    await env.deliver(observation('canceled'), last);
+    let failures = 0;
+    env.hooks.beforeCreate = (args) => {
+      if (args.data?.type === 'subscription.trial_consumed' && failures++ === 0) throw new Error('test trial history write failure');
+    };
+    const deliver = () => env.deliver(naming(observation('paused'), checkoutSession), later);
+    await expect(deliver()).rejects.toThrow('test trial history write failure');
+    await deliver();
+    expect(await env.subscriptions()).toMatchObject([{ status: 'canceled' }]);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
   it('records a superseded live trial read without moving the subscription', async () => {
     const env = await setup();
     const first = await env.checkout();
