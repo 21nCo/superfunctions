@@ -2,7 +2,9 @@
 
 The new per-function sites supply their config and Vite raw-content globs to `createDocsSiteRuntime`. Each factory call owns its own manifest/search/compiled-content cache. Keep this module server-only; layout loaders return only site/navigation metadata, and search is loaded from `/docs/search.json` when needed.
 
-`Search.svelte` uses DocsFn's search runtime with a native modal dialog. It supports the visible trigger, Ctrl/Cmd+K, Escape, keyboard-focusable result links, loading state, and errors without the published UI dialog's SSR limitation.
+`Search.svelte` uses DocsFn's search runtime with a native modal dialog. It supports the visible trigger, Ctrl/Cmd+K, one Escape to close, arrow keys that mark a result and Enter that opens it (the first when none is marked), loading state, and errors without the published UI dialog's SSR limitation. A site's search adapter can add `section` (`slug`, `title`) and `line` to a result: the box shows both and the link opens that section (see `docs/src/lib/docs-search.ts`).
+
+`HashPlace.svelte` puts the heading a `#fragment` names below the sticky header on load, page changes, reload and Back, unless the reader had scrolled on: then their own place is restored. `RailsDocsPage.svelte` includes it; a site with its own docs page renders it once.
 
 Each site resolves the shared module's DocsFn imports through the scoped Vite resolver so it uses the versions pinned by that site. In a workspace checkout, build the affected site from the repository root with `npm exec -- turbo run build --filter=<consumer-package>` so its `^build` prerequisites are prepared; `npm run build` in `<function>/docs` alone is enough only for a standalone install. After changing shared code, build all consumers and verify desktop search (including a result navigation and Escape) plus the mobile Menu drawer. Keep the responsive open-drawer override when using the current published theme.
 
