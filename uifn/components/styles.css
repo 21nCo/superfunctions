@@ -73,31 +73,27 @@
       --uifn-component-tint-base: color(from color-mix(in srgb, var(--uifn-action-bg), var(--uifn-component-tint-underlay)) srgb r g b / 1);
       --uifn-component-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-component-tint-base));
       --uifn-component-tint-hover-ink: oklch(from color(from var(--uifn-component-tint-hover) xyz-d65 0 0 0 / max(0, sign(.179 - y))) alpha 0 0 / 1);
-    }
-  }
 
-  @supports (fill: oklab(from red l a b / sign(hypot(a, b)))) {
-    :where([data-uifn-component]) {
       --uifn-component-theme-accent: var(--uifn-color-accent-solid, #1d4ed8);
       --uifn-component-theme-hover: var(--uifn-color-accent-hover, var(--uifn-component-theme-accent));
       --uifn-component-theme-hover-ink: var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg));
       /* Subtract in Oklab by mixing with the reflected colour. The distance from (.5, 0, 0) is half the colour difference. */
       --uifn-component-hover-delta: color-mix(in oklab, var(--uifn-component-theme-hover), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
       --uifn-component-accent-delta: color-mix(in oklab, var(--uifn-component-accent), oklab(from var(--uifn-component-theme-accent) calc(1 - l) calc(-1 * a) calc(-1 * b)));
-      /* An alpha of 1 picks the derived pair if the hover colour is too close or the component's accent is overridden. */
+      /* Compare squared distances to .02² for hover and .001² for a component accent override. */
       --uifn-component-use-derived-hover: color-mix(in oklab,
-        oklab(from var(--uifn-component-hover-delta) 0 0 0 / max(0, sign(.02 - hypot(l - .5, a, b)))),
-        oklab(from var(--uifn-component-accent-delta) 0 0 0 / max(0, sign(hypot(l - .5, a, b) - .001)))
+        oklab(from var(--uifn-component-hover-delta) 0 0 0 / max(0, sign(.0004 - (l - .5) * (l - .5) - a * a - b * b))),
+        oklab(from var(--uifn-component-accent-delta) 0 0 0 / max(0, sign((l - .5) * (l - .5) + a * a + b * b - .000001)))
       );
-      /* Missing channels preserve the other colour when mixed. The shared mask only changes its alpha. */
-      --uifn-component-hover-mask: oklab(from var(--uifn-component-use-derived-hover) none none none / sign(alpha));
+      /* A black mask encodes the choice in alpha. Undo its effect on the channels before zeroing the unused colour's alpha. */
+      --uifn-component-hover-mask: oklab(from var(--uifn-component-use-derived-hover) 0 0 0 / min(1, alpha * 2));
       --uifn-component-primary-hover: oklab(from color-mix(in oklab,
-        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-hover-mask)) l a b / calc(2 - 2 * alpha)),
-        oklab(from color-mix(in oklab, var(--uifn-action-solid-hover), var(--uifn-component-hover-mask)) l a b / calc(2 * alpha - 1))
+        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
+        oklab(from color-mix(in oklab, var(--uifn-action-solid-hover), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
       ) l a b / 1);
       --uifn-component-primary-hover-ink: oklab(from color-mix(in oklab,
-        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover-ink), var(--uifn-component-hover-mask)) l a b / calc(2 - 2 * alpha)),
-        oklab(from color-mix(in oklab, var(--uifn-component-solid-hover-ink), var(--uifn-component-hover-mask)) l a b / calc(2 * alpha - 1))
+        oklab(from color-mix(in oklab, var(--uifn-component-theme-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 - 2 * alpha)),
+        oklab(from color-mix(in oklab, var(--uifn-component-solid-hover-ink), var(--uifn-component-hover-mask)) calc(l * 2 * alpha) calc(a * 2 * alpha) calc(b * 2 * alpha) / calc(2 * alpha - 1))
       ) l a b / 1);
     }
   }
