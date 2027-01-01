@@ -9,7 +9,21 @@ description: Framework-agnostic render-intent resolver utilities for filefn clie
 npm install @filefn/viewer
 ```
 
-The npm package supports the direct examples on this page. The scoped cache setup, including `createViewerResolver(client, options)` and `resolveViewerSource({ resolver, ... })`, is unreleased and requires building `@filefn/viewer` and `@filefn/client` from the same source checkout.
+The npm package supports the direct examples on this page. The scoped cache setup, including `createViewerResolver(client, options)` and `resolveViewerSource({ resolver, ... })`, is unreleased. To use it, build both SDKs from the same [Superfunctions `dev` checkout](https://github.com/21nCo/superfunctions/tree/dev). Run these commands from the checkout root with Node.js 22 and the repository's pnpm version.
+
+```bash
+pnpm --filter '@filefn/client...' --filter '@filefn/viewer...' install --frozen-lockfile
+pnpm --filter @filefn/client --filter @filefn/viewer run build
+filefn_packages=$(mktemp -d)
+pnpm -C filefn/client pack --out "$filefn_packages/filefn-client.tgz"
+pnpm -C filefn/viewer pack --out "$filefn_packages/filefn-viewer.tgz"
+```
+
+In the same shell, change to your app's directory and install the two tarballs before using the scoped example below.
+
+```bash
+npm install "$filefn_packages/filefn-client.tgz" "$filefn_packages/filefn-viewer.tgz"
+```
 
 `@filefn/viewer` ships two helpers that sit on top of any `FileFnClientLike` instance:
 
