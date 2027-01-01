@@ -507,6 +507,78 @@ describe('a refund or dispute that carries the product of the payment it takes b
   });
 });
 
+describe('Apple renewal charges', () => {
+  const renewal = (planKey: string, providerChargeId: string, second: string) => ({
+    ...state(), providerProductId: `pdt_${planKey}`, providerChargeId, currentPeriodStart: at(second)
+  });
+
+  it.each(['CONSUMPTION_REQUEST', 'REFUND_DECLINED', 'REFUND_REVERSED'])('takes a late DID_RENEW charge after %s', async (type) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    const renewed = renewal('plus', 'pay_renewal', '03');
+    env.now = at('06.200');
+    await env.deliver(renewed, at('06'), type);
+    expect((await env.stored()).providerChargeId).toBe('pay_first');
+    env.now = at('07.200');
+    await env.deliver(renewed, at('04'), 'DID_RENEW');
+
+    expect.soft(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect.soft(await env.customer()).toMatchObject({ plan: 'plus', priceId: 'price_plus', providerChargeId: 'pay_renewal' });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_renewal', planKey: 'plus', priceId: 'price_plus' });
+  });
+
+  it.each(['CONSUMPTION_REQUEST', 'REFUND_DECLINED', 'REFUND_REVERSED'])('keeps an in-order DID_RENEW charge through %s', async (type) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    const renewed = renewal('plus', 'pay_renewal', '03');
+    env.now = at('04.200');
+    await env.deliver(renewed, at('04'), 'DID_RENEW');
+    env.now = at('06.200');
+    await env.deliver(renewed, at('06'), type);
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_renewal', planKey: 'plus', priceId: 'price_plus' });
+  });
+
+  it.each(['06', '09'])('keeps the newer renewal charge when the older transaction was signed at :%s', async (signedAt) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    env.now = at('08.200');
+    await env.deliver(renewal('plus', 'pay_newer', '07'), at('08'), 'DID_RENEW');
+    env.now = at('10.200');
+    await env.deliver(renewal('plus', 'pay_older', '05'), at(signedAt), 'DID_RENEW');
+
+    expect((await env.stored()).metadata?.billfnChargeOccurredAt).toBe(at('07'));
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_newer' });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_newer', planKey: 'plus', priceId: 'price_plus' });
+  });
+
+  it.each([
+    ['DID_RENEW.BILLING_RECOVERY', 'plus'], ['SUBSCRIBED.RESUBSCRIBE', 'plus'],
+    ['OFFER_REDEEMED.UPGRADE', 'plus'], ['DID_CHANGE_RENEWAL_PREF.UPGRADE', undefined]
+  ])('takes the charge of a late Apple %s', async (type, paidPlan) => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    const renewed = renewal('plus', 'pay_renewal', '03');
+    env.now = at('06.200');
+    await env.deliver(renewed, at('06'), 'CONSUMPTION_REQUEST');
+    env.now = at('07.200');
+    await env.deliver(renewed, at('04'), type);
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(env.approvals.at(-1)?.planKey).toBe(paidPlan);
+    expect(env.approvals.at(-1)?.priceId).toBe(paidPlan && `price_${paidPlan}`);
+  });
+
+  it('leaves the paid price unknown when a newer plan hides the plan of the late renewal', async () => {
+    const env = await subscriber(false, true, undefined, undefined, 'apple');
+    await plan(env, 'max', '06');
+    env.now = at('07.200');
+    await env.deliver(renewal('plus', 'pay_renewal', '03'), at('04'), 'DID_RENEW');
+
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(await env.customer()).toMatchObject({ plan: 'max', providerChargeId: 'pay_renewal' });
+    expect(env.approvals.at(-1)?.planKey).toBeUndefined();
+    expect(env.approvals.at(-1)?.priceId).toBeUndefined();
+  });
+});
+
 describe('reads', () => {
   it.each(checks.slice(0, 2))('%s after a plan change and a renewal keeps the new plan and charge', async (check) => {
     const env = await subscriber();

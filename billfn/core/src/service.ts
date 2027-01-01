@@ -5240,7 +5240,7 @@ async function applyVerificationState(
       ...factTimes(baseSubscription, input.occurredAt, providerStateAt, {
         plan: Boolean(baseSubscription ? named?.plan : input.namesPlan),
         charge: providerChargeId !== baseSubscription?.providerChargeId || Boolean(named?.charge)
-      }),
+      }, chargeFactTime(input, input.occurredAt)),
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
     };
@@ -5402,11 +5402,20 @@ async function applyVerificationState(
   };
 }
 
+function isPaymentEvent(type: string | undefined, provider: BillingProviderName | undefined) {
+  return type === 'payment.succeeded' || (provider === 'apple' &&
+    /^(?:(?:DID_RENEW|SUBSCRIBED)(?:\.|$)|(?:OFFER_REDEEMED|DID_CHANGE_RENEWAL_PREF)\.UPGRADE$)/.test(type ?? ''));
+}
+
+function chargeFactTime({ price, state }: ApplyVerificationStateInput | RetiredPriceStateInput, at: string | undefined) {
+  return price?.provider === 'apple' && state.providerSubscriptionId ? state.currentPeriodStart ?? at : at;
+}
+
 /** The plan and the payment a message names, each unless a newer message named it. A read also loses a tie against a message. */
 async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription) {
   const { state, price, checkoutSession, providerEventType, refundOrDispute } = input;
   const at = input.occurredAt ?? input.committedAt ?? input.liveStateObservedAt;
-  const order = (key: string) => compareFactTime(subscription, key, at);
+  const order = (key: string) => compareFactTime(subscription, key, key === CHARGE_OCCURRED_AT_METADATA_KEY && providerEventType ? chargeFactTime(input, at) : at);
   const tied = (key: string) => Boolean(subscription.metadata?.[key]) && order(key) === 0;
   const tieLost = Boolean(input.liveStateObservedAt && !input.committedAt) && (tied(PLAN_OCCURRED_AT_METADATA_KEY) || tied(CHARGE_OCCURRED_AT_METADATA_KEY));
   const takesPlan = price && input.namesPlan !== false && order(PLAN_OCCURRED_AT_METADATA_KEY) >= 0 && !tieLost;
@@ -5414,7 +5423,7 @@ async function namedFacts(deps: ServiceDeps, input: ApplyVerificationStateInput 
     : await resolveNamedPlan(deps, price.provider, { type: 'subscription.read', billingState: state }, subscription, checkoutSession);
   const stored = subscription.providerChargeId;
   const charge = state.providerChargeId;
-  const pays = !refundOrDispute && price && providerEventType === 'payment.succeeded' && state.providerSubscriptionId ? charge : undefined;
+  const pays = !refundOrDispute && price && isPaymentEvent(providerEventType, price.provider) && state.providerSubscriptionId ? charge : undefined;
   // Of two payments of one time the greater id wins, whichever arrives last.
   const older = order(CHARGE_OCCURRED_AT_METADATA_KEY) < 0 ||
     (tied(CHARGE_OCCURRED_AT_METADATA_KEY) && compareCodeUnits(charge ?? '', stored ?? '') < 0);
@@ -5438,16 +5447,17 @@ async function writeLateFacts(
   const providerChargeId = charge ?? current.providerChargeId;
   const moved = planKey !== current.planKey || priceId !== current.priceId;
   const paid = asRecord(current.metadata?.[CHARGE_PRICE_METADATA_KEY]);
-  // Like `chargePriceForWrite`: a price reported for a kept charge does not say which price that charge paid. Nor does the
-  // row's price for a new charge that is older than its plan, when the plan changed since the charge it replaces.
+  // A late charge has no known price if the row's plan cannot be matched to the payment.
   const unpriced = charge && charge !== current.providerChargeId
-    ? paid && paid.providerChargeId === current.providerChargeId && compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0
+    ? (paid?.providerChargeId === current.providerChargeId && compareFactTime(current, PLAN_OCCURRED_AT_METADATA_KEY, at) < 0) ||
+      (input.price?.provider === 'apple' && (input.price.priceId !== priceId ||
+        (input.state.providerProductId && input.state.providerProductId !== input.price.providerProductId)))
     : moved && !charge && paid?.providerChargeId !== providerChargeId;
   const facts = {
     [PRICE_KIND_METADATA_KEY]: (moved && plan?.price.kind) || current.metadata?.[PRICE_KIND_METADATA_KEY],
     [CHARGE_PRICE_METADATA_KEY]: unpriced && providerChargeId
-      ? { providerChargeId, reported: { planKey, priceId } } : current.metadata?.[CHARGE_PRICE_METADATA_KEY],
-    ...factTimes(current, at, null, { plan: Boolean(plan), charge: Boolean(charge) })
+      ? { providerChargeId, reported: { planKey, priceId } } : providerChargeId !== current.providerChargeId ? undefined : current.metadata?.[CHARGE_PRICE_METADATA_KEY],
+    ...factTimes(current, at, null, { plan: Boolean(plan), charge: Boolean(charge) }, chargeFactTime(input, at))
   };
   if (moved || providerChargeId !== current.providerChargeId || Object.entries(facts).some(([key, fact]) => fact !== current.metadata?.[key])) {
     const updatedAt = nextSubscriptionUpdatedAt(deps.now(), current.updatedAt);
@@ -5477,7 +5487,7 @@ function checkoutPaymentCharge(checkout: BillFnCheckoutSession, state: VerifiedB
   const sameSession = nativeId && nativeId === checkout.providerCheckoutId;
   const recurring = chargesSubscription(state);
   if (eventType) {
-    if (eventType !== 'payment.succeeded') return;
+    if (!isPaymentEvent(eventType, checkout.provider)) return;
     const knownPayment = checkout.status === 'succeeded' && checkout.providerChargeId === charge;
     if ((recurring || checkout.providerCheckoutId) && !sameSession && !knownPayment) return;
   } else if (!recurring && checkout.providerCheckoutId && !sameSession && !provesPayment(checkout.billingAccountId, state)) {
@@ -5538,7 +5548,7 @@ async function recordLateCheckoutPayment(
   const charge = checkoutPaymentCharge(checkout, state, event.type);
   if (!charge || checkout.providerChargeId !== charge) return;
   // A read can grant access before a dated payment arrives. Use the payment's time, never the read's time.
-  const occurredAt = event.type === 'payment.succeeded' ? event.occurredAt : undefined;
+  const occurredAt = isPaymentEvent(event.type, checkout.provider) ? event.occurredAt : undefined;
   const { expiresAt } = checkout;
   if (!occurredAt || !expiresAt || !(Date.parse(occurredAt) >= Date.parse(expiresAt))) return;
   await recordBillingEvent(deps, {
@@ -5658,7 +5668,7 @@ async function accessTermForWrite(
       input.price.provider === 'apple' ? state.currentPeriodStart : undefined,
       // Dodo's payment record says only when the payment was created, which can be days before it succeeded. A read
       // that shows it succeeded first therefore dates it by this first confirmed state.
-      input.providerEventType === 'payment.succeeded' && !input.untimed ? input.occurredAt : undefined,
+      isPaymentEvent(input.providerEventType, input.price.provider) && !input.untimed ? input.occurredAt : undefined,
       input.receivedAt
     ) : null;
     if (stored && !paidAt) return stored;
@@ -10055,15 +10065,15 @@ function compareFactTime(subscription: BillFnSubscription, key: string, at: stri
 }
 
 /**
- * The fact times of a write. A named fact takes the message's time, or none for a read or mutation, whose time the state
- * takes; any other keeps its time, stored once the state time moves away from it.
+ * The fact times of a write. A named fact takes its event time or Apple's purchase date for the charge.
+ * Other facts keep their times when the state clock moves on.
  */
-function factTimes(subscription: BillFnSubscription | null, at: string | undefined, stateAt: string | null, named: { plan: boolean; charge: boolean }) {
+function factTimes(subscription: BillFnSubscription | null, at: string | undefined, stateAt: string | null, named: { plan: boolean; charge: boolean }, chargeAt: string | undefined) {
   const previous = readProviderStateOccurredAt(subscription);
   const kept = (key: string) => readString(subscription?.metadata ?? {}, key) ?? (stateAt && previous !== stateAt ? previous ?? undefined : undefined);
   return {
     [PLAN_OCCURRED_AT_METADATA_KEY]: named.plan ? at : kept(PLAN_OCCURRED_AT_METADATA_KEY),
-    [CHARGE_OCCURRED_AT_METADATA_KEY]: named.charge ? at : kept(CHARGE_OCCURRED_AT_METADATA_KEY)
+    [CHARGE_OCCURRED_AT_METADATA_KEY]: named.charge ? chargeAt : kept(CHARGE_OCCURRED_AT_METADATA_KEY)
   };
 }
 
