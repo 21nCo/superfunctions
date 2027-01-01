@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { memoryAdapter } from "../../adapters/memory/index.js";
-import { wrapWithSchema } from "../schema-codecs.js";
+import { registerAdapterCodecs, wrapWithSchema } from "../schema-codecs.js";
 import type { TableSchemaMap } from "../types.js";
 
 it.each([undefined, "native"] as const)("retains integer boolean ownership through %s schema", async booleanStorageType => {
@@ -23,4 +23,20 @@ it.each([undefined, "native"] as const)("retains integer boolean ownership throu
     expect(await owner.findMany({ model: "records" })).toEqual([{ id: "one", active: false }]);
     expect(await raw.findMany({ model: "records" })).toEqual([{ id: "one", active: 0 }]);
   } finally { await db.close(); }
+});
+
+it("registers codec ownership independently of inherited accessor fields", () => {
+  const adapter = {};
+  const schema: TableSchemaMap = {};
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "get");
+  const inherited = { __proto__: null, value: () => undefined, configurable: true };
+  try {
+    Object.defineProperty(Object.prototype, "get", inherited);
+    registerAdapterCodecs(adapter, schema);
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "get");
+    if (previous) Object.defineProperty(Object.prototype, "get", previous);
+  }
+  const key = Symbol.for("@superfunctions/db/schema-codecs");
+  expect(Object.getOwnPropertyDescriptor(adapter, key)?.value).toBe(schema);
 });
