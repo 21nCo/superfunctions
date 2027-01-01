@@ -55,7 +55,11 @@ describe('button hover feedback', () => {
     const derived = rules.filter(({ nodes }) => nodes.some((node) => node.type === 'decl' && node.value.includes('oklch(from')));
     expect(derived.length).toBeGreaterThan(0);
     for (const { parent } of derived) expect(parent?.type === 'atrule' && (parent as AtRule).name).toBe('supports');
-    expect(declared(part('button'))['--uifn-action-solid-hover']).toMatch(/^var\(--uifn-component-solid-hover, color-mix\(/);
-    expect(declared(part('button'))['--uifn-action-tint-hover-fg']).toContain('var(--uifn-component-ink, var(--uifn-component-fg))');
+    const shared = declared(`:where(${part('button')}, ${part('toggle')})`);
+    expect(shared['--uifn-action-solid-hover']).toMatch(/^var\(--uifn-component-solid-hover, color-mix\(/);
+    expect(shared['--uifn-action-tint-hover-fg']).toContain('var(--uifn-component-ink, var(--uifn-component-fg))');
+    const secondary = declared(part('button'), '[data-uifn-variant="secondary"]');
+    expect(secondary['--uifn-action-tint-hover']).toMatch(/^var\(--uifn-component-tint-hover, color-mix\(/);
+    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-tint-hover-ink, var(--uifn-component-fg))');
   });
 });
