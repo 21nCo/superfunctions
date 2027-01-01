@@ -1,9 +1,8 @@
 import { lex, type Entry, type Lexed, type Range } from '@superfunctions/lint';
 
-const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|=>|[<>]=|\S/gu;
+const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|\S/gu;
 const WHITESPACE = /\s*/y;
 const CLOSE: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
-const TYPE_ARGUMENT_BOUNDARY = new Set([';', '||', '&&', '??', '?.', '<=', '>=', '+', '*', '/', '%', '^', '!']);
 
 interface Token {
   text: string;
@@ -24,16 +23,14 @@ export interface Property {
 type ClassObjects = 'none' | 'keys' | 'values';
 
 /** Reads just literals, balanced containers and their comma-separated items. */
-export function scriptSites({ code, strings }: Lexed, typed = false) {
+export function scriptSites({ code, strings }: Lexed) {
   const tokens: Token[] = [];
   const starts = new Map<number, number>();
   const ends = new Map<number, number>();
   const opening: number[] = [];
   const questions: number[][] = [[]];
-  const angles: number[][] = [[]];
   const conditionalEnds = new Map<number, number>();
   const templateEnds = new Map<number, number>();
-  const typeEnds = new Map<number, number>();
   const literals = new Map(strings.map(entry => [entry.index - 1, entry]));
   const pattern = new RegExp(TOKEN);
   for (let match = pattern.exec(code); match; match = pattern.exec(code)) {
@@ -56,11 +53,9 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
       tokens[last].after = index + 1;
       opening.pop();
       questions.pop();
-      angles.pop();
     } else if (Object.hasOwn(CLOSE, text)) {
       opening.push(index);
       questions.push([]);
-      angles.push([]);
     } else {
       const pending = questions[opening.length];
       if (text === '?') pending.push(index);
@@ -68,14 +63,6 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
         const question = pending.pop();
         if (question !== undefined) conditionalEnds.set(question, index);
       } else if (text === ',' || text === ';') pending.length = 0;
-      if (typed) {
-        const typeStarts = angles[opening.length];
-        if (text === '<') typeStarts.push(index);
-        else if (text === '>') {
-          const typeStart = typeStarts.pop();
-          if (typeStart !== undefined) typeEnds.set(typeStart, index + 1);
-        } else if (TYPE_ARGUMENT_BOUNDARY.has(text)) typeStarts.length = 0;
-      }
     }
   }
 
@@ -225,8 +212,7 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
         const { text, literal } = tokens[index];
         const previous = tokens[index - 1]?.text;
         if (literal || !helpers.has(text) || previous === '.' || previous === '?.' || previous === 'function' || previous === 'new') continue;
-        const afterHelper = index + (tokens[index + 1]?.text === '?.' ? 2 : 1);
-        const openIndex = typeEnds.get(afterHelper) ?? afterHelper;
+        const openIndex = index + (tokens[index + 1]?.text === '?.' ? 2 : 1);
         const open = tokens[openIndex];
         if (open?.text !== '(' || open.after === openIndex + 1) continue;
         const start = openIndex + 1;
@@ -272,7 +258,7 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
 }
 
 export function vueClassExpression({ value, index, offsets }: Entry, helpers: ReadonlySet<string>): Entry[] {
-  const sites = scriptSites(lex(value, 'script'), true);
+  const sites = scriptSites(lex(value, 'script'));
   const at = (position: number) => offsets?.[position] ?? index + position;
   return sites.classExpression([0, value.length], true).concat(sites.helperClasses(helpers)).map(entry => ({
     value: entry.value,

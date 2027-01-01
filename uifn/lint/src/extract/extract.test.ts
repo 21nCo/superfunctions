@@ -75,24 +75,22 @@ describe('class helpers', () => {
     expect(values('fixture.ts', source).classes).toEqual(['hidden', 'p-1', 'p-2']);
   });
 
-  it.each(['ts', 'tsx'])('reads runtime arguments of typed class helpers in .%s', extension => {
+  it.each(['ts', 'tsx'])('skips class helpers with written type arguments in .%s', extension => {
     const source = `cva<{ tone: Record<string, string> }>('bg-red-500', { variants: { tone: { danger: 'p-[12px]' } } });
-      cn<() => 'ignore', ['also-ignore']>('p-3');`;
-    expect(extract(`fixture.${extension}`, source).classes).toMatchObject(
-      ['bg-red-500', 'p-[12px]', 'p-3'].map(value => ({ value, index: source.indexOf(value) })),
-    );
+      cn<() => 'ignore', ['also-ignore']>('p-3'); cn<string>('p-1');`;
+    expect(values(`fixture.${extension}`, source).classes).toEqual([]);
   });
 
-  it('skips comparisons that resemble typed helper calls', () => {
-    const source = "const show = cn < 2 || width > ('p-[12px]').length; cn<string>('p-1');";
-    expect(values('fixture.ts', source).classes).toEqual(['p-1']);
+  it.each([
+    'const show = cn < 2 || width > ("p-[12px]").length;',
+    'const show = cn < 2 ? width > ("p-[12px]").length : false;',
+  ])('skips comparisons that resemble typed helper calls in %s', source => {
+    expect(values('fixture.ts', source).classes).toEqual([]);
   });
 
   it('reads direct optional helpers in JSX expressions', () => {
     const source = "<p className={cn?.('p-1', cn?.<string>('p-2'), obj?.cn('ignore'))} />";
-    expect(extract('fixture.tsx', source).classes).toMatchObject(
-      ['p-1', 'p-2'].map(value => ({ value, index: source.indexOf(value) })),
-    );
+    expect(extract('fixture.tsx', source).classes).toMatchObject([{ value: 'p-1', index: source.indexOf('p-1') }]);
   });
 
   it.each([
@@ -358,6 +356,16 @@ describe('style sites', () => {
       { kind: 'variable', value: '--uifn-base', index: source.indexOf('--uifn-base') },
       { kind: 'variable', value: '--uifn-active', index: source.indexOf('--uifn-active') },
     ]);
+  });
+
+  it.each([
+    'style="color: var(--uifn-color-{tone}, var(--uifn-base, {fallback}))"',
+    'style:color="var(--uifn-color-{tone},var(--uifn-base,{fallback}))"',
+    'style:color=var(--uifn-color-{tone},var(--uifn-base,{fallback}))',
+  ])('reads only complete variable names in Svelte %s', attribute => {
+    const source = `<p ${attribute} />`;
+    const references = extract('fixture.svelte', source).styles.filter(site => site.kind === 'variable');
+    expect(references).toMatchObject([{ value: '--uifn-base', index: source.indexOf('--uifn-base') }]);
   });
 
   it('reads style shorthand and variable references from conditional results', () => {

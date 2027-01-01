@@ -35,12 +35,12 @@ function readVariables(code: string, start: number, offsets?: number[]): StyleVa
   });
 }
 
-/** Replace Svelte expressions (including braces) with CSS-safe text of the same length. */
+/** Mask Svelte expressions at the same offsets using a marker outside CSS variable names. */
 export function maskExpressions(source: string, offset: number, expressions: readonly Range[]): string {
   let masked = '';
   let start = 0;
   for (const [from, to] of expressions) {
-    masked += source.slice(start, from - offset - 1) + '_' + source.slice(from - offset, to - offset + 1).replace(/[^\r\n]/g, ' ');
+    masked += source.slice(start, from - offset - 1) + '?' + source.slice(from - offset, to - offset + 1).replace(/[^\r\n]/g, ' ');
     start = to - offset + 1;
   }
   return masked + source.slice(start);

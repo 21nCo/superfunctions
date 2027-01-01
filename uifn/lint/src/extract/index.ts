@@ -10,7 +10,6 @@ const DEFAULT_HELPERS = ['cn', 'clsx', 'classnames', 'cva', 'tv', 'twMerge'];
 const SCRIPT = /^(?:[jt]sx?|[cm]js)$/;
 const JSX = /^(?:tsx|[cm]?jsx?)$/;
 const STYLED_MARKUP = /^(?:svelte|vue|astro|html)$/;
-const TYPED_SCRIPT = /^(?:tsx?|svelte|vue|astro)$/;
 
 // JSX uses the HTML 4 names plus apos, rather than the HTML named-reference table.
 const JSX_ENTITIES = new Set(`
@@ -49,7 +48,7 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
     const markup = STYLED_MARKUP.test(extension);
     const sites = markup ? extension as LexOptions['sites'] : JSX.test(extension) ? 'jsx' : undefined;
     const lexed = lex(source, markup ? 'markup' : 'script', { sites });
-    const scripts = scriptSites(lexed, TYPED_SCRIPT.test(extension));
+    const scripts = scriptSites(lexed);
     for (const entry of scripts.helperClasses(helpers)) classes.push(entry);
     for (const attribute of lexed.attributes) addAttribute(attribute, scripts);
     for (const [start, end] of lexed.styles) addCss(source.slice(start, end), start);
