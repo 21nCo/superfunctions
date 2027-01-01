@@ -1,0 +1,10 @@
+{
+  "title": "Python",
+  "pages": [
+    "index",
+    "superfunctions-core",
+    "superfunctions-fastapi",
+    "superfunctions-flask",
+    "superfunctions-sqlalchemy"
+  ]
+}

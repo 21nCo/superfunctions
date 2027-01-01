@@ -3,8 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import semver from 'semver';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import ownVersions from '../../generated/own-versions.json';
 import type { BuiltRegistry } from '../build-registry';
 import { REGISTRY_CATALOG_PAYLOAD } from '../generated/catalog';
+import { fillOwnVersions } from '../own-versions';
 import { planInstall } from '../plan';
 import { REQUIRED_FRAMEWORKS, type RegistryFramework } from '../schema';
 
@@ -20,7 +22,7 @@ it.each(REQUIRED_FRAMEWORKS)('generates %s peer ranges from the framework manife
 });
 
 describe('framework peer compatibility in the install plan', () => {
-  const button = REGISTRY_CATALOG_PAYLOAD.artifacts.find(({ slug }) => slug === 'button')!;
+  const button = fillOwnVersions(REGISTRY_CATALOG_PAYLOAD, ownVersions).artifacts.find(({ slug }) => slug === 'button')!;
   // Exercise planning on generated metadata while the signing workflow is pending.
   const registry: BuiltRegistry = {
     ok: true,

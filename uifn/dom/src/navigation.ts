@@ -4,11 +4,12 @@ import type {
   NavigationMenuController,
   UIFnChangeMeta,
 } from '@uifn/core';
+import { mountPopup } from './popup-ownership';
 import type { UIFnDomPlatform } from './platform';
 import type { UIFnDismissableLayerHandle } from './layers';
 import type { UIFnFocusScopeHandle } from './focus-scope';
-import { createUIFnPortal, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
-import { createUIFnPositioner, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
+import { createUIFnPortal, type UIFnPortalEnvironment, type UIFnPortalHandle, type UIFnPortalTarget } from './portal';
+import { createUIFnPositioner, type UIFnPlacement, type UIFnPositioner, type UIFnVirtualAnchor } from './positioning';
 import { createUIFnPresence, type UIFnPresence } from './presence';
 import { revealUIFnItemInScrollport } from './scrollport';
 import { canUIFnFlyoutLeave, createUIFnContextMenuViewport } from './context-menu-viewport';
@@ -32,6 +33,8 @@ export interface UIFnMenuDomBindingOptions {
   readonly positioner?: ResolveElement;
   readonly portalNode?: Node | null;
   readonly portalTarget?: UIFnPortalTarget;
+  /** The environment whose default container applies; the platform scope's when it sets none. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   readonly portalDisabled?: boolean;
   readonly portalManagedExternally?: boolean;
   /** The complete list of flyouts owned by the binding. Pass an empty list for a context menu with no flyouts to enable viewport scrolling. */
@@ -129,12 +132,71 @@ function virtualAnchor(state: MenuState): UIFnVirtualAnchor | null {
  * framework adapters only render controller parts and pass their elements here.
  */
 export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UIFnMenuDomBinding {
+  const { platform, controller, portalTarget } = options;
+  platform.scope.assertAlive('create menu DOM binding');
+  if (typeof portalTarget !== 'function' || options.portalManagedExternally || options.portalDisabled) {
+    return mountMenuBinding(options);
+  }
+  const target = portalTarget();
+  if (target) return mountMenuBinding({ ...options, portalTarget: target });
+
+  // A container ref can be assigned after its menu is registered. Try again on the next commit or controller update.
+  let mounted: UIFnMenuDomBinding | undefined;
+  let destroyed = false;
+  const update = () => {
+    if (destroyed) return;
+    if (mounted) {
+      mounted.update();
+      return;
+    }
+    const target = portalTarget();
+    if (!target) return;
+    unsubscribe();
+    mounted = mountMenuBinding({ ...options, portalTarget: target });
+  };
+  const unsubscribe = controller.subscribe(update, { emitInitial: false });
+  return {
+    get open() { return mounted?.open ?? false; },
+    get destroyed() { return destroyed; },
+    get layerIds() { return mounted?.layerIds ?? []; },
+    update,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      if (mounted) mounted.destroy();
+      else unsubscribe();
+    },
+  };
+}
+
+function mountMenuBinding(options: UIFnMenuDomBindingOptions): UIFnMenuDomBinding {
+  const cleanups: Array<() => void> = [];
+  const dispose = () => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  };
+  try {
+    return installMenuBinding(options, cleanups, dispose);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+function installMenuBinding(
+  options: UIFnMenuDomBindingOptions,
+  cleanups: Array<() => void>,
+  dispose: () => void,
+): UIFnMenuDomBinding {
   const { platform, controller } = options;
   const { scope } = platform;
-  scope.assertAlive('create menu DOM binding');
+  const own = <T extends { destroy(): void }>(resource: T): T => {
+    cleanups.push(() => resource.destroy());
+    return resource;
+  };
   const submenus = [...(options.submenus ?? [])];
   let destroyed = false;
   let open = false;
+  let releasePopup: () => void = () => undefined;
   let rootFocus: UIFnFocusScopeHandle | null = null;
   let rootPositioner: UIFnPositioner | null = null;
   let rootPresence: UIFnPresence | null = null;
@@ -165,7 +227,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       .some((menu) => menu !== null && menu !== active && menu.contains(active));
   };
 
-  const layer: UIFnDismissableLayerHandle = platform.layers.register({
+  const rootContent = content();
+  if (!rootContent) throw new TypeError('Menu DOM binding requires a content element.');
+  const layer: UIFnDismissableLayerHandle = own(platform.layers.register({
     id: `${bindingId}-root-layer`,
     element: content,
     enabled: false,
@@ -173,13 +237,13 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     dismissOnFocusOutside: true,
     dismissOnEscape: true,
     onDismiss: () => controller.actions.close(),
-  });
-  const releaseTriggerBranch = trigger() ? layer.addBranch(trigger() as HTMLElement) : () => undefined;
+  }));
+  const rootTrigger = trigger();
+  if (rootTrigger) cleanups.push(layer.addBranch(rootTrigger));
 
   const submenuLayers = new Map<string, UIFnDismissableLayerHandle>();
-  const submenuBranchReleases: Array<() => void> = [];
   for (const submenu of submenus) {
-    const submenuLayer = platform.layers.register({
+    const submenuLayer = own(platform.layers.register({
       id: `${bindingId}-${submenu.id}-layer`,
       element: () => resolve(submenu.content),
       enabled: false,
@@ -187,42 +251,53 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       dismissOnFocusOutside: true,
       dismissOnEscape: true,
       onDismiss: () => controller.actions.closeSubmenu(),
-    });
+    }));
     const submenuContent = resolve(submenu.content);
     const submenuTrigger = resolve(submenu.trigger);
-    if (submenuContent) submenuBranchReleases.push(layer.addBranch(submenuContent));
-    if (submenuTrigger) submenuBranchReleases.push(submenuLayer.addBranch(submenuTrigger));
+    if (submenuContent) cleanups.push(layer.addBranch(submenuContent));
+    if (submenuTrigger) cleanups.push(submenuLayer.addBranch(submenuTrigger));
     submenuLayers.set(submenu.id, submenuLayer);
   }
 
-  const rootContent = content();
-  if (!rootContent) throw new TypeError('Menu DOM binding requires a content element.');
   const contextMenu = controller.getState().primitive === 'ContextMenu';
-  rootPresence = createUIFnPresence(scope, { element: content, present: controller.getState().open, initialAnimation: false });
+  rootPresence = own(createUIFnPresence(scope, { element: content, present: controller.getState().open, initialAnimation: false }));
+  // Without a Positioner, positioner() returns Content, which can itself be portaled.
   const portalNode = options.portalNode ?? positioner();
-  if (portalNode && !options.portalManagedExternally) portal = createUIFnPortal(scope, { id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget, disabled: options.portalDisabled });
+  if (portalNode && !options.portalManagedExternally) {
+    portal = own(createUIFnPortal(scope, {
+      id: `${bindingId}-portal`, node: portalNode, target: options.portalTarget,
+      environment: options.portalEnvironment, disabled: options.portalDisabled,
+    }));
+  }
 
   const viewport = contextMenu && options.submenus === undefined && options.getSubmenuContentElement
-    ? createUIFnContextMenuViewport(scope, {
+    ? own(createUIFnContextMenuViewport(scope, {
         content: rootContent,
         getPositioner: positioner,
         getState: controller.getState,
         getItemElement: itemElement,
         getSubmenuContentElement: options.getSubmenuContentElement,
-      })
+      }))
     : null;
 
   const rootReference = () => virtualAnchor(controller.getState()) ?? trigger();
+  // The composed menu supplies its preference on Content, including when it changes while open.
+  const preferredPlacement = (): UIFnPlacement => {
+    if (contextMenu) return 'right-start';
+    const value = rootContent.dataset.uifnMenuPlacement;
+    return value === 'top-start' || value === 'top-end' || value === 'bottom-end' ? value : 'bottom-start';
+  };
+  let placement = preferredPlacement();
   if (rootReference() && positioner()) {
-    rootPositioner = createUIFnPositioner(scope, {
+    rootPositioner = own(createUIFnPositioner(scope, {
       reference: rootReference,
       floating: positioner,
-      placement: controller.getState().primitive === 'ContextMenu' ? 'right-start' : 'bottom-start',
-      strategy: controller.getState().primitive === 'ContextMenu' ? 'fixed' : 'absolute',
+      get placement() { return placement; },
+      strategy: contextMenu ? 'fixed' : 'absolute',
       autoUpdate: true,
       collisionPadding: 8,
       onUpdate: viewport ? (result) => viewport.fit(result.middleware.availableHeight) : undefined,
-    });
+    }));
   }
   for (const submenu of submenus) {
     const reference = resolve(submenu.trigger);
@@ -231,7 +306,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     // A flyout inside the root scrollport, or one whose root content doubles as the
     // positioner, goes in viewport coordinates so the scrollport cannot clip it.
     const viewportFlyout = contextMenu && (positioner() === rootContent || rootContent.contains(floating));
-    submenuPositioners.set(submenu.id, createUIFnPositioner(scope, {
+    submenuPositioners.set(submenu.id, own(createUIFnPositioner(scope, {
       reference,
       floating,
       placement: controller.getState().dir === 'rtl' ? 'left-start' : 'right-start',
@@ -239,7 +314,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       boundary: viewportFlyout ? [] : undefined,
       autoUpdate: true,
       collisionPadding: 8,
-    }));
+    })));
   }
 
   const scrollAttribute = 'data-uifn-context-menu-scroll';
@@ -250,9 +325,16 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
   const managesContextViewport = contextMenu && rootPositioner !== null && options.submenus !== undefined
     && submenuPositioners.size === submenus.length && submenus.every(flyoutEscapes);
   const previousScrollAttribute = managesContextViewport ? rootContent.getAttribute(scrollAttribute) : null;
-  if (managesContextViewport) rootContent.setAttribute(scrollAttribute, '');
+  if (managesContextViewport) {
+    rootContent.setAttribute(scrollAttribute, '');
+    cleanups.push(() => {
+      if (previousScrollAttribute === null) rootContent.removeAttribute(scrollAttribute);
+      else rootContent.setAttribute(scrollAttribute, previousScrollAttribute);
+    });
+  }
 
   const openRootResources = () => {
+    releasePopup = mountPopup(scope, trigger(), positioner());
     portal?.refreshContext();
     if (!rootFocus) {
       rootFocus = platform.focusScopes.register({
@@ -269,6 +351,7 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     rootPositioner?.start();
   };
   const closeRootResources = () => {
+    releasePopup();
     submenuFocus.forEach((focus) => focus.destroy()); submenuFocus.clear();
     submenuPositioners.forEach((value) => value.stop());
     rootPositioner?.stop(); rootFocus?.destroy(); rootFocus = null;
@@ -291,6 +374,14 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     if (destroyed) return;
     const state = controller.getState();
     const opening = state.open && !open;
+    const nextPlacement = preferredPlacement();
+    if (placement !== nextPlacement) {
+      placement = nextPlacement;
+      if (open && state.open) {
+        rootPositioner?.stop();
+        rootPositioner?.start();
+      }
+    }
     layer.update({ enabled: state.open });
     rootPresence?.update({ present: state.open });
     if (opening) {
@@ -328,13 +419,13 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     viewport?.sync(keyDown !== null);
   };
 
-  const releaseKeyDown = managesContextViewport || viewport
-    ? scope.on('keydown', (event) => {
+  if (managesContextViewport || viewport) {
+    cleanups.push(scope.on('keydown', (event) => {
         // Capture the dispatch before the content handler changes the active item.
         if (content()?.contains(event.target as Node)) contextMenuKeyDown = event;
-      }, { capture: true })
-    : () => undefined;
-  const releasePointerOut = scope.on('pointerout', (raw) => {
+      }, { capture: true }));
+  }
+  cleanups.push(scope.on('pointerout', (raw) => {
     const event = raw as PointerEvent;
     const submenu = submenus.find((entry) => resolve(entry.trigger) === event.target || resolve(entry.trigger)?.contains(event.target as Node));
     if (!submenu || !controller.getState().submenuPath.includes(submenu.id)) return;
@@ -343,8 +434,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     grace = { id: submenu.id, triangle: graceTriangle({ x: event.clientX, y: event.clientY }, submenuContent.getBoundingClientRect()) };
     cancelGrace();
     cancelGrace = scope.setTimeout(() => { if (grace?.id === submenu.id) controller.actions.closeSubmenu(); grace = null; }, options.pointerGraceDelay ?? 300);
-  });
-  const releasePointerMove = scope.on('pointermove', (raw) => {
+  }));
+  cleanups.push(scope.on('pointermove', (raw) => {
     const event = raw as PointerEvent;
     if (contextMenuKeyDown && content()?.contains(event.target as Node)) contextMenuKeyDown = null;
     if (event.pointerType === 'touch' && touchOrigin && Math.hypot(event.clientX - touchOrigin.x, event.clientY - touchOrigin.y) > 10) {
@@ -360,8 +451,8 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     }
     cancelGrace();
     cancelGrace = scope.setTimeout(() => { controller.actions.closeSubmenu(); grace = null; }, 40);
-  });
-  const releasePointerDown = scope.on('pointerdown', (raw) => {
+  }));
+  cleanups.push(scope.on('pointerdown', (raw) => {
     const event = raw as PointerEvent;
     if (controller.getState().primitive !== 'ContextMenu' || event.pointerType !== 'touch' || !trigger()?.contains(event.target as Node)) return;
     cancelLongPress(); touchOrigin = { x: event.clientX, y: event.clientY };
@@ -369,11 +460,18 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
       controller.actions.openAt(event.clientX, event.clientY, 'touch');
       touchOrigin = null;
     }, options.longPressDelay ?? 700);
-  });
+  }));
   const cancelTouch = () => { cancelLongPress(); touchOrigin = null; };
-  const releasePointerUp = scope.on('pointerup', cancelTouch);
-  const releasePointerCancel = scope.on('pointercancel', cancelTouch);
-  const unsubscribe = controller.subscribe(() => sync(), { emitInitial: false });
+  cleanups.push(scope.on('pointerup', cancelTouch));
+  cleanups.push(scope.on('pointercancel', cancelTouch));
+  cleanups.push(controller.subscribe(() => sync(), { emitInitial: false }));
+  cleanups.push(() => {
+    destroyed = true;
+    cancelLongPress();
+    cancelGrace();
+    contextMenuKeyDown = null;
+    closeRootResources();
+  });
   sync();
 
   return {
@@ -382,19 +480,9 @@ export function createUIFnMenuDomBinding(options: UIFnMenuDomBindingOptions): UI
     get layerIds() { return [layer.id, ...[...submenuLayers.values()].map((entry) => entry.id)]; },
     update: sync,
     destroy() {
-      if (destroyed) return; destroyed = true;
-      cancelLongPress(); cancelGrace(); unsubscribe();
-      viewport?.destroy();
-      contextMenuKeyDown = null;
-      releaseKeyDown(); releasePointerOut(); releasePointerMove(); releasePointerDown(); releasePointerUp(); releasePointerCancel();
-      if (managesContextViewport) {
-        if (previousScrollAttribute === null) rootContent.removeAttribute(scrollAttribute);
-        else rootContent.setAttribute(scrollAttribute, previousScrollAttribute);
-      }
-      closeRootResources(); rootPositioner?.destroy(); rootPresence?.destroy(); portal?.destroy();
-      submenuPositioners.forEach((value) => value.destroy()); submenuPositioners.clear();
-      submenuLayers.forEach((value) => value.destroy()); submenuLayers.clear();
-      submenuBranchReleases.forEach((release) => release()); releaseTriggerBranch(); layer.destroy();
+      if (!destroyed) dispose();
+      submenuPositioners.clear();
+      submenuLayers.clear();
     },
   };
 }

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { findReadsInSource } from "./turbo-inputs-guard.mjs";
 import { gitBinary } from "./verify-package-lockfiles.mjs";
-import { changelogHasEntry, classifyPath, compareSemver, entryReferences, evaluatePackage, fileInventory, fileReferences, findConsumedExclusions, findUndeclaredReferences, globToRegExp, invokedScripts, parseInputDeclarations, reportSincePublished, resolveReference, scriptReferences, shellCommands, shellWords, shippedClosure, shippedScriptNames, tsconfigEntries, tsconfigRoots } from "./verify-uifn-version-bump.mjs";
+import { changedCheckInputs, changelogHasEntry, classifyPath, compareSemver, entryReferences, evaluatePackage, fileInventory, fileReferences, findConsumedExclusions, findUndeclaredReferences, globToRegExp, invokedScripts, parseInputDeclarations, reportSincePublished, resolveReference, scriptReferences, shellCommands, shellWords, shippedClosure, shippedScriptNames, tsconfigEntries, tsconfigRoots } from "./verify-uifn-version-bump.mjs";
 
 const script = fileURLToPath(new URL("./verify-uifn-version-bump.mjs", import.meta.url));
 
@@ -68,6 +70,174 @@ function check(root) {
   const result = spawnSync(process.execPath, [script, "--base", "base"], { cwd: root, encoding: "utf8" });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
+
+test("version-only inputs count only their version, with the stricter declaration at either end", (t) => {
+  const repo = fixtureRepo(t);
+  const registry = "@uifn/registry";
+  const input = "uifn/patterns/package.json";
+  const whole = "uifn/shared/package.json";
+  const version = "0.1.0-experimental.0";
+  const build = (v, extra) => manifest("@uifn/patterns", v, extra);
+  const declare = (rule) => repo.edit("uifn/version-bump-inputs.json", (text) => {
+    const document = JSON.parse(text);
+    document.packages[registry] = { inputs: { [input]: rule, [whole]: "whole manifest" } };
+    return JSON.stringify(document);
+  });
+  const needsBump = (file, result = check(repo.root)) => {
+    assert.equal(result.status, 1);
+    assert.ok(result.output.includes(`${registry}: shipped code changed (${file}) but version is still 1.0.0`), result.output);
+  };
+  const drift = () => reportSincePublished({ cwd: repo.root }).find(({ name }) => name === registry).shippedFiles;
+  repo.edit("uifn/package-graph.json", (text) => {
+    const graph = JSON.parse(text);
+    graph.stable.push({ name: registry, path: "uifn/registry" });
+    return JSON.stringify(graph);
+  });
+  repo.write("uifn/registry/package.json", manifest(registry, "1.0.0"));
+  repo.write("uifn/registry/src/index.ts", 'export { version } from "../../patterns/package.json";\n');
+  repo.write(whole, build(version));
+  repo.commit("fixture before input declarations");
+  repo.git("tag", "uifn-registry-v0.9.0");
+  declare("whole manifest before the rule changes");
+  repo.commit("declare whole input");
+  repo.git("branch", "-f", "base");
+  const versionOnly = { compare: "version", reason: "bundles the version" };
+  const devEdit = build(version, { devDependencies: { vitest: "3.0.0" } });
+  declare(versionOnly);
+  repo.write(input, devEdit);
+  repo.commit("adopt version-only with a dev dependency edit");
+  needsBump(input);
+  assert.deepEqual(drift(), []);
+  repo.git("tag", "uifn-registry-v1.0.0", "base");
+  assert.deepEqual(drift(), [input]);
+
+  repo.git("reset", "--hard", "base");
+  declare(versionOnly);
+  repo.commit("declare version-only on its own");
+  repo.git("branch", "-f", "base");
+  const validBase = repo.git("rev-parse", "base");
+  repo.git("tag", "-f", "uifn-registry-v1.0.0", "base");
+  const changeInput = (content) => {
+    repo.git("reset", "--hard", "base");
+    if (content === null) repo.git("rm", input);
+    else repo.write(input, content);
+    repo.commit("change the version-only input");
+  };
+  changeInput(devEdit);
+  const ignored = check(repo.root);
+  assert.equal(ignored.status, 0, ignored.output);
+  assert.deepEqual(drift(), []);
+  assert.deepEqual(changedCheckInputs({ cwd: repo.root, base: "base" }), [input]);
+  repo.write(whole, devEdit);
+  repo.commit("same edit to a whole input");
+  needsBump(whole);
+  for (const content of ["{", build(undefined), build("invalid"), null]) {
+    changeInput(content);
+    needsBump(input);
+  }
+  repo.git("branch", "-f", "base");
+  repo.write(input, build(version));
+  repo.commit("restore the previously missing input");
+  needsBump(input);
+  repo.git("branch", "-f", "base", validBase);
+  changeInput(build("0.1.1"));
+  needsBump(input);
+  assert.deepEqual(drift(), [input]);
+  repo.write("uifn/registry/package.json", manifest(registry, "1.0.1"));
+  repo.commit("bump the registry");
+  assert.match(check(repo.root).output, /@uifn\/registry: version bumped to 1\.0\.1 but .*CHANGELOG\.md has no/);
+  repo.write("uifn/registry/CHANGELOG.md", "## 1.0.1\n\n- Update the pin.\n");
+  repo.commit("log the registry bump");
+  const shipped = check(repo.root);
+  assert.equal(shipped.status, 0, shipped.output);
+});
+
+test("the registry reads only the version from each version-only input", () => {
+  const ts = createRequire(import.meta.url)("typescript");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const registry = "uifn/registry";
+  const document = JSON.parse(readFileSync(path.join(root, "uifn/version-bump-inputs.json"), "utf8"));
+  const declaration = document.packages["@uifn/registry"];
+  const inputs = new Set(Object.entries(declaration.inputs)
+    .filter(([, rule]) => rule.compare === "version").map(([file]) => file));
+  assert.deepEqual(inputs, new Set([
+    "components", "components-react", "components-solid", "components-svelte",
+    "react", "recipes", "solid", "svelte", "theme",
+  ].map((name) => `uifn/${name}/package.json`)));
+
+  const reads = new Set();
+  const inspect = (file, text) => {
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const imports = [];
+    const visit = (node) => {
+      if (ts.isStringLiteralLike(node)) {
+        const target = node.text.startsWith(".")
+          ? path.posix.join(path.posix.dirname(file), node.text)
+          : node.text.replace(/^@uifn\//, "uifn/");
+        const input = inputs.has(target) ? target : `${target}.json`;
+        if (inputs.has(input)) {
+          const declaration = node.parent;
+          const clause = ts.isImportDeclaration(declaration) && declaration.moduleSpecifier === node && declaration.importClause;
+          const bindings = clause && clause.namedBindings;
+          assert.ok(clause && !clause.isTypeOnly && !clause.name && bindings && ts.isNamedImports(bindings)
+            && bindings.elements.length === 1
+            && !bindings.elements[0].isTypeOnly
+            && (bindings.elements[0].propertyName ?? bindings.elements[0].name).text === "version",
+          `${file}: ${input} must be read with only a named version import`);
+          imports.push([declaration.getStart(source), declaration.end]);
+          reads.add(input);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    // Check build-time reads through static paths, including names bound to local variables.
+    for (const [start, end] of imports.reverse()) text = `${text.slice(0, start)}${text.slice(end)}`;
+    for (const { target } of findReadsInSource(file, text, registry)) {
+      assert.ok(!inputs.has(target?.slice(1)), `${file}: ${target} must be read with only a named version import`);
+    }
+  };
+  const files = ts.sys.readDirectory(path.join(root, registry), undefined, ["**/node_modules/**", "**/dist/**"])
+    .map((file) => path.relative(root, file));
+  const manifest = JSON.parse(readFileSync(path.join(root, registry, "package.json"), "utf8"));
+  const inspectPackage = (overrides = new Map()) => {
+    const inventory = [...new Set([...files, ...overrides.keys()])];
+    const read = (file) => overrides.get(file) ?? readFileSync(path.join(root, file), "utf8");
+    const excluded = Object.keys(declaration.excluded ?? {});
+    const { promoted, packed } = shippedClosure({
+      packagePath: registry, manifest, files: [...inventory, ...inputs], inputs: [...inputs], excluded,
+      read: (paths) => paths.map((file) => [file, read(file)]),
+    });
+    for (const file of inventory) {
+      const relative = file.slice(registry.length + 1);
+      const shipped = promoted.has(file) || packed(file) || (classifyPath(relative) === "shipped"
+        && !excluded.some((entry) => relative === entry || relative.startsWith(`${entry}/`)));
+      if (shipped && /\.[cm]?[jt]sx?$/.test(file)) inspect(file, read(file));
+    }
+  };
+  inspectPackage();
+  assert.deepEqual(reads, inputs);
+
+  const file = `${registry}/src/preset/workspace-versions.ts`;
+  const copy = readFileSync(path.join(root, file), "utf8");
+  const manifestPath = '"../../../components/package.json"';
+  for (const extra of [
+    `import pkg from ${manifestPath};`,
+    `import { version, devDependencies } from ${manifestPath};`,
+    `import * as pkg from ${manifestPath};`,
+    `export { version } from ${manifestPath};`,
+    `const pkg = import(${manifestPath});`,
+    `const pkg = require(${manifestPath});`,
+    `const pkg = new URL(${manifestPath}, import.meta.url);`,
+    'import path from "node:path";\nconst dir = path.resolve("../components");\nconst pkg = path.join(dir, "package.json");',
+  ]) {
+    assert.throws(() => inspect(file, `${copy}\n${extra}\n`), /must be read with only a named version import/, extra);
+  }
+  assert.throws(() => inspectPackage(new Map([
+    [file, `${copy}\nimport "./__fixtures__/manifest";\n`],
+    [`${registry}/src/preset/__fixtures__/manifest.ts`, 'export { devDependencies } from "../../../../components/package.json";\n'],
+  ])), /must be read with only a named version import/);
+});
 
 test("shipped source change without a version bump fails and names the package", (t) => {
   const repo = fixtureRepo(t);
@@ -1641,7 +1811,7 @@ test("--affected finds every file the check reads and nothing else, against the 
   };
   for (const file of ["datafn/core/src/index.ts", "scripts/other.mjs", "docs/package.json", "README.md", ".github/workflows/codeql.yml"]) assert.equal(change(file), "affected=false\n", file);
   // A new file beside a declared path can change what a reference resolves to.
-  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "scripts/build-react.ts", "config/tsconfig.json", "package.json", "package-lock.json", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", "scripts/git-binary.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
+  for (const file of ["uifn/core/src/index.ts", "uifn/notes.md", "scripts/build-react.mjs", "scripts/build-react.ts", "config/tsconfig.json", "package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.cjs", "release-packages.json", "scripts/verify-uifn-version-bump.mjs", "scripts/verify-uifn-version-bump.test.mjs", "scripts/verify-package-lockfiles.mjs", "scripts/git-binary.mjs", ".github/workflows/ci.yml", ".github/workflows/uifn-version-bump-retarget.yml"]) assert.equal(change(file), "affected=true\n", file);
   // An input whose declaration the head drops still counts: the base declares it.
   repo.git("checkout", "--quiet", "--detach", base);
   repo.git("rm", "--quiet", "scripts/build-react.mjs");

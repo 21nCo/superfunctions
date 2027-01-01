@@ -1,4 +1,5 @@
 import { OperationNotSupportedError } from './errors.js';
+import { isTextSearch } from './icontains.js';
 /**
  * Row-level namespace isolation wrapper for database adapters.
  *
@@ -106,7 +107,7 @@ function removeNamespaceWhere(
   col: string,
 ): WhereNode[] | undefined {
   return where?.filter((clause) => {
-    if (listWhereClauses([clause]).some(({ operator, field }) => operator === 'icontains' && refersToColumn(field, col))) {
+    if (listWhereClauses([clause]).some(({ operator, field }) => isTextSearch(operator) && refersToColumn(field, col))) {
       throw new TypeError('The namespace column cannot be searched; use the namespace parameter');
     }
     if (isWhereGroup(clause)) {

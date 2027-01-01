@@ -5,6 +5,7 @@
   import { openComponentPartRecipe, type ComponentRecipeClasses as StyledClasses, type ComponentRecipeDensity as StyledDensity, type ComponentRecipeStyle as StyledInlineStyle, type ComponentRecipeSize as StyledSize, type ComponentRecipeStyles as StyledStyles, type ComponentRecipeVariant as StyledVariant } from '@uifn/recipes/component';
   let {
     value = $bindable(),
+    value: given,
     ref = $bindable(),
     class: className = '',
     style = {},
@@ -30,4 +31,4 @@
   });
 </script>
 
-<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />
+<HeadlessPart {...props} {...semanticProps} {...recipe.data} bind:value={() => given == null ? given : value, (next) => { value = next; }} bind:ref={() => ref ?? null, (next) => { ref = next; }} class={recipe.className} style={recipe.style} />

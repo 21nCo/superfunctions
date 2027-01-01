@@ -49,6 +49,10 @@ Every catalog part is also a named export, such as `AccordionRoot` and `Accordio
 - Components use `$props.id()` plus the injected environment to keep IDs stable across SSR and hydration.
 - A `SveltePrimitiveBridge` wires only the `@uifn/dom` bindings its definition lists in `domBindings`, so an app bundles only the bindings of the primitives it imports. A hand-built `SveltePrimitiveDefinition` must list them too. To keep the bundle to one primitive, list the `@uifn/dom` adapter installers with that primitive's parts, as generated definitions do (for example `createUIFnRovingFocusAdapterBinding({ stateKey: 'focusedItem', parts: ['trigger'] })` for Tabs). For convenience, `@uifn/svelte/dom-bindings` exports installers (`overlayDomBinding`, `rovingFocusDomBinding` and so on) and `svelteDomBindingsFor({ name, family })`, which look the definition's parts up by its catalog `name`; importing that subpath bundles every primitive's bindings. A hand-built Menubar definition also sets `commitFocus: svelteMenubarCommitFocus` from that subpath, so focus moves after Svelte commits the new active item.
 
+## Styling
+
+Every rendered part carries `data-scope` (the primitive, such as `tabs`) and `data-part` (the part, such as `trigger`), and its state as `data-state` and flags such as `data-disabled` that are present only while true. Select on those from any CSS. The [theming guide](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/content/docs/theming.md#style-headless-parts) has examples, and the [styling hooks reference](https://github.com/21nCo/superfunctions/blob/dev/uifn/docs/reference/styling-hooks.md) lists every part.
+
 ## SSR and packaging
 
 The npm package exports only `dist` entries. JavaScript helpers and declarations are compiled, component sources are preprocessed by the standard Svelte library packager, and no repository TypeScript path is an npm entrypoint.
@@ -100,7 +104,7 @@ An `Input.Root` or `Textarea.Root` rendered inside `Field.Root` becomes the fiel
 
 ### Text typed before the scripts load
 
-Text a person types in a server-rendered `Input.Root` before the page's scripts load stays in the field and is sent with the form. The app is told, once and through `bind:value` or `oninput`, only when it gives the Input a `value`; an empty string counts, `undefined` does not. So start a bound text as `''`:
+Text a person types in a server-rendered `Input.Root` or `Textarea.Root` before the page's scripts load stays in the field and is sent with the form. The app is told once, through `bind:value` or `oninput`:
 
 ```svelte
 <script>
@@ -110,11 +114,68 @@ Text a person types in a server-rendered `Input.Root` before the page's scripts 
 <Input.Root name="name" bind:value={name} />
 ```
 
+### Clearing and form reset
+
+Text the app gives an `Input.Root` or `Textarea.Root` is the app's. Text a person types while the app gives no value (`undefined` or `null`) stays the field's own, also when the app takes it with `bind:value` or `oninput`.
+
+- When the app takes a text away (`undefined`, `null` or `''`), the field is empty, also with a `defaultValue`.
+- A form reset puts the field's own text back to the `defaultValue`, or empties the field, and later updates leave it so. The app is not told: a variable that took the text still holds it.
+- A form reset does not change text that is the app's. A Textarea shows its `defaultValue` (or nothing) until its next update, which shows the app's text again; an Input keeps showing the app's text.
+- What the app does in the form's `onreset` wins: a text it stores there is shown, and a text it takes away leaves the field empty, even with a `defaultValue`. Storing the text the app already holds changes nothing, so the rule above applies: a Textarea shows that text on its next update.
+
+So clear or restore a bound text in `onreset`:
+
+```svelte
+<form onreset={() => { note = ''; }}>
+  <Textarea.Root name="note" bind:value={note} />
+  <button type="reset">Start over</button>
+</form>
+```
+
 ## Forms and portals
 
 Render the catalog's `HiddenInput` parts for form primitives. Checkbox and radio families use native checked controls; other value families serialize through hidden inputs. Form reset is delegated to the shared DOM platform.
 
-Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function.
+Portal parts render in place during SSR and move through `@uifn/dom` after mount. Pass `container` to target an element, shadow root, selector, or target function. Menu, Popover, Tooltip, Select and the other popups without a Portal part take it on `Positioner`, or on `Content` when there is no Positioner.
+
+A default for every portaled part comes from the Root's `environment`, through the `portalContainer` capability:
+
+```svelte
+<script lang="ts">
+  import { Popover } from '@uifn/svelte';
+  import { UIFN_PORTAL_CONTAINER_CAPABILITY } from '@uifn/dom';
+
+  const environment = { capabilities: { [UIFN_PORTAL_CONTAINER_CAPABILITY]: '#app-overlays' } };
+</script>
+
+<Popover.Root {environment}>…</Popover.Root>
+```
+
+The part's own `container` comes first, then this default, then `document.body`. A selector that matches nothing falls back to the next step and, when the environment's `mode` is `development` or `test`, reports `UIFN_PORTAL_CONTAINER_NOT_FOUND` to its `warn`. Content mounted this way inherits the container's CSS variables and scoped styles.
+
+When the container is a shadow root and the popups use the styled components, that shadow root needs the UIfn stylesheet inside it, as a `<style>`, a `<link>` or an adopted stylesheet, because styles of the page do not reach into it. When the environment's `mode` is `development`, a shadow root without it is reported once to the environment's `warn` as `UIFN_PORTAL_STYLESHEET_MISSING`. With Vite, for example:
+
+```svelte
+<script lang="ts">
+  import { Popover } from '@uifn/components-svelte';
+  import styles from '@uifn/components/styles.css?inline';
+
+  function overlays() {
+    const host = document.querySelector('#overlays')!;
+    if (host.shadowRoot) return host.shadowRoot;
+    const shadow = host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(styles);
+    shadow.adoptedStyleSheets = [sheet];
+    return shadow;
+  }
+</script>
+
+<Popover.Root>
+  <Popover.Trigger>Open</Popover.Trigger>
+  <Popover.Positioner container={overlays}><Popover.Content aria-label="Details">…</Popover.Content></Popover.Positioner>
+</Popover.Root>
+```
 
 ## Workbench
 

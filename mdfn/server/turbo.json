@@ -1,11 +1,49 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "extends": ["//"],
+  "extends": [
+    "//"
+  ],
   "tasks": {
     "test": {
       "dependsOn": [
         "^build",
         "@superfunctions/observability#build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
+      ],
+      "env": [
+        "CI",
+        "SUPERFUNCTIONS_TEST_MYSQL_URL",
+        "SUPERFUNCTIONS_TEST_POSTGRES_URL",
+        "SUPERFUNCTIONS_TEST_PRISMA_CLI"
+      ]
+    },
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/test-support/**",
+        "$TURBO_ROOT$/packages/cli/src/**"
       ]
     }
   }

@@ -97,5 +97,5 @@ For most apps, `@filefn/client` already includes everything you need. `@filefn/v
 
 ## See also
 
-- [Render intents](../core-concepts/render-intents).
-- [@filefn/client](./client) — `client.resolveRenderable` directly.
+- [Render intents](https://filefn.com/docs/core-concepts/render-intents).
+- [@filefn/client](https://filefn.com/docs/sdk/client) — `client.resolveRenderable` directly.

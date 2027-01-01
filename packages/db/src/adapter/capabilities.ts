@@ -28,8 +28,12 @@ export interface AdapterCapabilities {
     jsonArrayMembership?: boolean;
     /** The `icontains` where-operator in reads, counts, updates and deletes. */
     caseInsensitiveContains?: boolean;
+    /** The `like`, `ilike`, `not_like` and `not_ilike` where-operators in reads, counts, updates and deletes. */
+    likePatterns?: boolean;
     /** Nested `and`, `or` and `not` where groups wherever a where list is accepted. */
     whereGroups?: boolean;
+    /** Explicit NULL placement (`nulls`) in the `orderBy` terms of `findMany`. */
+    orderNullPlacement?: boolean;
     strictUpdateNotFound?: boolean; // update() throws NotFoundError/canonical not-found on zero matched rows
   };
 

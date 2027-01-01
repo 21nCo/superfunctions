@@ -25,11 +25,21 @@ if (eventName === "workflow_dispatch") {
   if (!environment) fail(`Invalid docs environment: ${inputEnvironment}`);
   if (environment === "live") assertLiveTag(refType, refName);
   products = parseProducts(inputProduct, { existingOnly: inputProduct === "all", environment });
+  if (environment === "live") {
+    const isSuperfunctionsTag = productFromLiveTag(refName) === "superfunctions";
+    const selectsSuperfunctions = products.includes("superfunctions");
+    if (selectsSuperfunctions && !isSuperfunctionsTag) {
+      fail("Superfunctions docs must deploy from their dedicated live tag.");
+    }
+    if (isSuperfunctionsTag && !selectsSuperfunctions) {
+      fail("The dedicated Superfunctions docs live tag requires product=superfunctions.");
+    }
+  }
 } else if (refType === "tag") {
   environment = "live";
   const product = productFromLiveTag(refName);
   if (!product) fail(`Tag '${refName}' does not match a Superfunctions docs deploy target.`);
-  products = product === "all" ? existingProductIds("live") : [product];
+  products = parseProducts(product, { existingOnly: product === "all", environment });
 } else if (eventName === "schedule") {
   environment = "dev";
   products = existingProductIds("dev");

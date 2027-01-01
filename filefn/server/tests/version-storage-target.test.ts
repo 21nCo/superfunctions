@@ -10,7 +10,7 @@ import type { StoredFileVersionRecord } from '../src/files/service.js';
 import type { UploadSession } from '../src/upload-sessions/service.js';
 import { processAndSettle } from './helpers/processing-settled.js';
 import { uploadText } from './local-storage-harness.js';
-import { createInspectableMemoryStorage } from './workers/memory-storage.js';
+import { createInspectableMemoryStorage, type MemoryObjects } from './workers/memory-storage.js';
 
 const owner = { principalId: 'owner', tenantId: 'tenant' };
 const namespace = 'filefn';
@@ -57,12 +57,18 @@ function setup(overrides: Partial<FileFnConfig> = {}) {
   const removeVersionTarget = (versionId: string) => database.update({
     model: 'fileVersions', where: where('versionId', versionId), data: { storageTarget: null }, namespace,
   });
+  /** Points a version at the stored copy of an equal one, as an earlier server did, and removes its own copy. */
+  const share = async (shared: { versionId: string }, source: { versionId: string }, objects: MemoryObjects = durable.objects) => {
+    const { storageKey } = await version(source.versionId);
+    objects.delete((await version(shared.versionId)).storageKey);
+    await database.update({ model: 'fileVersions', where: where('versionId', shared.versionId), data: { storageKey }, namespace });
+  };
   const withoutTemporary = (options: Partial<FileFnConfig> = {}) => start({
     storage: createRoutedStorageAdapter({ adapters: { durable: durable.storage } }),
     policies: [{ name: 'keep', storageTarget: 'durable' }],
     ...options,
   });
-  return { database, storage, durable, temporary, fileFn, start, upload, version, removeVersionTarget, withoutTemporary };
+  return { database, storage, durable, temporary, fileFn, start, upload, version, share, removeVersionTarget, withoutTemporary };
 }
 
 async function replace(overrides?: Partial<FileFnConfig>) {
@@ -384,10 +390,11 @@ describe('version storage targets', () => {
     expect(recordUsage).toHaveBeenLastCalledWith(expect.objectContaining({ bytes: -(original.length + replacement.length) }));
   });
 
-  it('deduplicates only within the version target and keeps an object another file still uses', async () => {
-    const { durable, temporary, fileFn, fileId, next, upload, version } = await replace({ dedup: { enabled: true } });
+  it('keeps an object another file still uses in the version target, and the equal object of another target', async () => {
+    const { durable, temporary, fileFn, fileId, next, upload, version, share } = await replace({ dedup: { enabled: true } });
     const inDurable = await upload(replacement);
     const inTemporary = await upload(replacement, 'stage');
+    await share(inTemporary, next, temporary.objects);
     const kept = await version(next.versionId);
     const separate = await version(inDurable.versionId);
     expect(separate.storageKey).not.toBe(kept.storageKey);
@@ -399,7 +406,7 @@ describe('version storage targets', () => {
     expect(durable.objects.keys()).toEqual([separate.storageKey]);
   });
 
-  describe('reuses equal content only when the object is in the upload\'s store', () => {
+  describe('keeps the upload\'s own object next to an equal one', () => {
     async function withEarlierUpload() {
       const fixture = setup({ dedup: { enabled: true } });
       const earlier = await fixture.upload(original);
@@ -434,20 +441,23 @@ describe('version storage targets', () => {
       for (const each of [earlier, moved, later]) expect(await read(each)).toBe(original);
       expect(stored.storageTarget).toBe('temporary');
       expect(temporary.objects.keys()).toEqual([stored.storageKey]);
-      expect(await version(later.versionId)).toMatchObject({ storageKey: earlierKey, storageTarget: 'durable' });
-      expect(durable.objects.keys()).toEqual([earlierKey]);
+      const { storageKey: laterKey, storageTarget } = await version(later.versionId);
+      expect(storageTarget).toBe('durable');
+      expect(durable.objects.keys().sort()).toEqual([earlierKey, laterKey].sort());
     });
 
-    it.each(['a recorded', 'no recorded'])('reuses an object that is there and removes the second copy, for a version with %s target', async (target) => {
+    it.each(['a recorded', 'no recorded'])('keeps a second copy next to that of a version with %s target', async (target) => {
       const { durable, earlier, earlierKey, upload, version, removeVersionTarget, read } = await withEarlierUpload();
       if (target === 'no recorded') await removeVersionTarget(earlier.versionId);
       const equal = await upload(original);
-      expect(await version(equal.versionId)).toMatchObject({ storageKey: earlierKey, storageTarget: 'durable' });
-      expect(durable.objects.keys()).toEqual([earlierKey]);
+      const { storageKey, storageTarget } = await version(equal.versionId);
+      expect(storageTarget).toBe('durable');
+      expect(storageKey).not.toBe(earlierKey);
+      expect(durable.objects.keys().sort()).toEqual([earlierKey, storageKey].sort());
       expect(await read(equal)).toBe(original);
     });
 
-    it('reuses and deletes nothing when the look for the object fails', async () => {
+    it('completes without a look at the equal object', async () => {
       const { durable, earlier, earlierKey, upload, version, read } = await withEarlierUpload();
       const stat = durable.storage.statObject!.bind(durable.storage);
       const look = vi.spyOn(durable.storage, 'statObject').mockImplementation(async (input) => {
@@ -457,7 +467,7 @@ describe('version storage targets', () => {
       const equal = await upload(original);
       const { storageKey, storageTarget } = await version(equal.versionId);
 
-      expect(look).toHaveBeenCalledWith(expect.objectContaining({ key: earlierKey }));
+      expect(look).not.toHaveBeenCalledWith(expect.objectContaining({ key: earlierKey }));
       expect(storageTarget).toBe('durable');
       expect(storageKey).not.toBe(earlierKey);
       expect(durable.objects.keys().sort()).toEqual([earlierKey, storageKey].sort());
@@ -467,10 +477,11 @@ describe('version storage targets', () => {
 
   it('keeps shared bytes when a legacy policy moves on single-store storage', async () => {
     const { storage, objects } = createInspectableMemoryStorage();
-    const { fileFn, upload, version, removeVersionTarget } = setup({ storage, dedup: { enabled: true } });
+    const { fileFn, upload, version, share, removeVersionTarget } = setup({ storage, dedup: { enabled: true } });
     const legacy = await upload(original);
     await removeVersionTarget(legacy.versionId);
     const shared = await upload(original);
+    await share(shared, legacy, objects);
     const { storageKey } = await version(legacy.versionId);
     expect(await version(shared.versionId)).toMatchObject({ storageKey, storageTarget: 'durable' });
 
@@ -482,9 +493,9 @@ describe('version storage targets', () => {
   });
 
   it('deletes and refunds one object for two versions sharing a key on single-store storage', async () => {
-    const { storage } = createInspectableMemoryStorage();
+    const { storage, objects } = createInspectableMemoryStorage();
     const recordUsage = vi.fn(async () => {});
-    const { fileFn, upload, version, removeVersionTarget } = setup({
+    const { fileFn, upload, version, share, removeVersionTarget } = setup({
       storage,
       dedup: { enabled: true },
       quota: { checkQuota: async () => ({ allowed: true, current: 0, limit: 1000 }), recordUsage },
@@ -492,6 +503,7 @@ describe('version storage targets', () => {
     const legacy = await upload(original);
     await removeVersionTarget(legacy.versionId);
     const next = await upload(original, 'keep', legacy.fileId);
+    await share(next, legacy, objects);
     const { storageKey } = await version(legacy.versionId);
     expect(await version(next.versionId)).toMatchObject({ storageKey, storageTarget: 'durable' });
 
@@ -745,11 +757,12 @@ describe('version storage targets', () => {
   });
 
   it.each(['same', 'other'] as const)('keeps an object that an older version of a file with the %s policy still names', async (which) => {
-    const { database, durable, fileFn, upload, removeVersionTarget } = setup({ dedup: { enabled: true } });
+    const { database, durable, fileFn, upload, share, removeVersionTarget } = setup({ dedup: { enabled: true } });
     fileFn.definePolicy('other', { storageTarget: 'durable' });
     const legacy = await upload(original, which === 'same' ? 'keep' : 'other');
     await removeVersionTarget(legacy.versionId);
     const shared = await upload(original);
+    await share(shared, legacy);
     const { storageKey } = await storedVersion(database, legacy.versionId);
     expect(await storedVersion(database, shared.versionId)).toMatchObject({ storageKey, storageTarget: 'durable' });
 
@@ -802,13 +815,13 @@ describe('version storage targets', () => {
 
   it('refunds an object once when an older version of the same file names it without a target', async () => {
     const recordUsage = vi.fn(async () => {});
-    const { durable, fileFn, upload, removeVersionTarget } = setup({
+    const { durable, fileFn, upload, share, removeVersionTarget } = setup({
       dedup: { enabled: true },
       quota: { checkQuota: async () => ({ allowed: true, current: 0, limit: 1000 }), recordUsage },
     });
     const legacy = await upload(original);
     await removeVersionTarget(legacy.versionId);
-    await upload(original, 'keep', legacy.fileId);
+    await share(await upload(original, 'keep', legacy.fileId), legacy);
     fileFn.definePolicy('keep', { storageTarget: 'temporary' });
 
     await fileFn.deleteFile({ fileId: legacy.fileId }, owner);

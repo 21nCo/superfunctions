@@ -1,8 +1,5 @@
-import {
-  SendSmsParams,
-  SmsTransaction,
-  SendfnOptions
-} from '../types';
+import type { SmsTransaction } from '../server-types';
+import type { SendSmsParams, SendfnOptions } from '../types';
 import { SendfnDb } from '../database/sendfn-db';
 import { SmsProvider } from './provider';
 

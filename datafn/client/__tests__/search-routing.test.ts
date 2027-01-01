@@ -65,7 +65,7 @@ describe("TV-CLI-003: client.search() routing semantics", () => {
 
     const result = await client.search({ query: "task" });
     expect(remoteSearch).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ ok: true, result: remoteResult });
+    expect(result).toEqual(remoteResult);
   });
 
   it("uses remote when source=remote even if local provider exists", async () => {
@@ -89,7 +89,7 @@ describe("TV-CLI-003: client.search() routing semantics", () => {
     const result = await client.search({ query: "task", source: "remote" });
     expect(remoteSearch).toHaveBeenCalledTimes(1);
     expect(localProvider.searchAll).not.toHaveBeenCalled();
-    expect(result).toEqual({ ok: true, result: remoteResult });
+    expect(result).toEqual(remoteResult);
   });
 
   it("falls back to remote after switchContext clears the local provider", async () => {
@@ -115,7 +115,7 @@ describe("TV-CLI-003: client.search() routing semantics", () => {
     const result = await client.search({ query: "task" });
     expect(localProvider.searchAll).not.toHaveBeenCalled();
     expect(remoteSearch).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({ ok: true, result: remoteResult });
+    expect(result).toEqual(remoteResult);
   });
 
   it("fails source=local when no local provider is available", async () => {

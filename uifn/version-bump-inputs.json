@@ -1,5 +1,5 @@
 {
-  "$comment": "Read by scripts/verify-uifn-version-bump.mjs. inputs: repo paths outside a stable package that feed its tarball; a shipped change to them needs that package's version bump. references: out-of-root paths its shipped files or lifecycle scripts name that do not feed the tarball (validation scripts such as test, typecheck and generate:check are not followed from pack-time scripts; everything an install script reaches is; any command word that names a manifest script counts as reaching it, whatever the runner). A relative import in a shipped source is bundled, so it must resolve into inputs, not references. Each changed path is judged by the declarations at both ends of the range and counts if it ships at either end where it exists: a new path can be excluded in the same change, but an existing one counts until its exclusion is on the base branch. excluded: paths inside the package that never reach the tarball; the check fails if one is in files or is a build config loaded implicitly, or if it contains a file that a shipped file, lifecycle script, manifest entry field, build config string or tsconfig include names (resolving extensions, index files, .js to TypeScript sources, directories and globs). Every entry maps a path to the reason.",
+  "$comment": "Read by scripts/verify-uifn-version-bump.mjs. inputs: repo paths outside a stable package that feed its tarball; a shipped change to them needs that package's version bump. references: out-of-root paths its shipped files or lifecycle scripts name that do not feed the tarball (validation scripts such as test, typecheck and generate:check are not followed from pack-time scripts; everything an install script reaches is; any command word that names a manifest script counts as reaching it, whatever the runner). A relative import in a shipped source is bundled, so it must resolve into inputs, not references. Each changed path is judged by the declarations at both ends of the range and counts if it ships at either end where it exists: a new path can be excluded in the same change, but an existing one counts until its exclusion is on the base branch. excluded: paths inside the package that never reach the tarball; the check fails if one is in files or is a build config loaded implicitly, or if it contains a file that a shipped file, lifecycle script, manifest entry field, build config string or tsconfig include names (resolving extensions, index files, .js to TypeScript sources, directories and globs). Every entry maps a path to its reason. An exact foreign package.json input may use an object with compare set to version and a reason. An existing file keeps whole-input comparison if it ships whole at either end.",
   "schemaVersion": 1,
   "packages": {
     "@uifn/core": {
@@ -43,7 +43,13 @@
       }
     },
     "@uifn/components": {
+      "inputs": {
+        "uifn/catalog/generated/catalog.json": "scripts/split-styles.mjs names the per-component style files in dist/styles after the catalog's components."
+      },
       "excluded": {
+        "scripts/badge-tones.check.mjs": "Test only: it reads the stylesheet and the generated recipes; not in files and no lifecycle script runs it.",
+        "scripts/native-field-styles.check.mjs": "Test only: it reads the stylesheet; not in files and no lifecycle script runs it.",
+        "scripts/split-styles.check.mjs": "Test only: it compares the per-component style files with the stylesheet; not in files and no lifecycle script runs it.",
         "scripts/touch-text-size.check.mjs": "Test only: it reads the stylesheet and the catalog; not in files and no lifecycle script runs it.",
         "registry": "Per-component contract JSON. Not in files and src does not import it; read only by src/__tests__/registry-contract.ts and scripts/verify-uifn-{a11y,examples,secrets,stories}.mjs."
       }
@@ -61,19 +67,22 @@
     "@uifn/components-solid": {},
     "@uifn/registry": {
       "inputs": {
-        "uifn/components/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/components-react/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/components-solid/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/components-svelte/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/react/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/recipes/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/solid/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/svelte/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins.",
-        "uifn/theme/package.json": "src/preset/workspace-versions.ts bundles its version into the preset pins."
+        "uifn/components/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/components-react/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/components-solid/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/components-svelte/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/react/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/recipes/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/solid/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/svelte/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." },
+        "uifn/theme/package.json": { "compare": "version", "reason": "src/preset/workspace-versions.ts bundles its version into the preset pins." }
       },
       "excluded": {
         "catalog": "Hook, pattern and sf catalog JSON for the experimental lanes, read by scripts/generate-uifn-phase-17.mjs (which writes storybook workbenches and docs) and verify-uifn-* scripts. Not in files and src does not import it.",
-        "generated": "Repository copies written by scripts/generate-uifn-phase-16.mjs and the release-signing workflow (scripts/sign-uifn-registry-kms.mjs). The shipped copies are src/generated/*.ts, which count. Not in files and src does not import it.",
+        "generated/catalog-signature.json": "Repository copy written by the release-signing workflow (scripts/sign-uifn-registry-kms.mjs). The shipped copy is src/generated/signature.ts, which counts. Not in files and src does not import it.",
+        "generated/catalog.json": "Repository copy written by scripts/generate-uifn-phase-16.mjs. The shipped copy is src/generated/catalog.ts, which counts. Not in files and src does not import it. generated/own-versions.json is not excluded: src/build-registry.ts bundles it.",
+        "generated/delivery-manifest.json": "Hashes of the generated files, written by scripts/generate-uifn-phase-16.mjs and read by scripts/verify-uifn-phase-16.mjs. Not in files and src does not import it.",
+        "generated/templates": "Repository copies written by scripts/generate-uifn-phase-16.mjs. The shipped copies are in src/generated/catalog.ts, which counts. Not in files and src does not import it.",
         "schemas": "component.schema.json is not in files, and nothing in src or the build reads it.",
         "trust": "Pinned KMS signing public key read by scripts/verify-uifn-phase-16.mjs; src/trust-root.ts carries the same key, and the signature ships through src/generated/signature.ts. Not in files."
       }

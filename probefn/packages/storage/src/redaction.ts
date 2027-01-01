@@ -8,6 +8,9 @@ const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+\b/gi;
 const SENSITIVE_ASSIGNMENT_KEY = /KEY|TOKEN|SECRET|PASSWORD|COOKIE|SESSION/i;
 const SECRET_VALUE_PATTERN =
   /\b(?:(sk_(?:live|test)_|ghp_)[A-Za-z0-9]+|(xox[baprs]-)[A-Za-z0-9-]+)\b/g;
+// Find the password before the last sign-in @ in a single address.
+const ADDRESS_PASSWORD =
+  /(?<![\w+.-])[a-z][a-z\d+.-]*:\/\/[^\s/?#\\:@"'`<>()\[\]{},;]*:(?!\d{1,5}[|()&])((?:\[REDACTED\]|[^\s/?#\\"'`<>\[\]{},;])+)@(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?(?=[/?#\s"'`)\\\]>,;}]|$)/dgi;
 
 export interface RedactionResult<TValue> {
   value: TValue;
@@ -91,12 +94,25 @@ export function redactSensitiveData<TValue>(
 function redactString(value: string): string {
   const bearer = value.replace(BEARER_PATTERN, 'Bearer [REDACTED]');
   const assignments = applyRedactions(bearer, assignmentRanges(bearer)).value;
-  return assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
+  const masked = assignments.replace(SECRET_VALUE_PATTERN, REDACTED);
+  return applyRedactions(masked, addressPasswordRedactions(masked)).value;
 }
 
 export interface RedactionRange {
   start: number;
   end: number;
+}
+
+/** Scan one text value so an address cannot span separate page nodes. */
+export function addressPasswordRedactions(value: string): RedactionRange[] {
+  // Every address has a scheme separator. Most page text has none, and starting the pattern costs more than this check.
+  if (!value.includes('://')) return [];
+  const ranges: RedactionRange[] = [];
+  for (const match of value.matchAll(ADDRESS_PASSWORD)) {
+    const [start, end] = match.indices![1]!;
+    if (match[1] !== REDACTED) ranges.push({ start, end });
+  }
+  return ranges;
 }
 
 interface CredentialRange extends RedactionRange {

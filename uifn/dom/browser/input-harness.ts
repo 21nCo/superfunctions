@@ -129,7 +129,9 @@ export async function runInputVectors(): Promise<InputBrowserResult> {
   invariant(new FormData(form).get('amount') === '2,0', 'locale number did not participate in native FormData');
   amountInput.focus();
   number.actions.setCaret({ start: 1, end: 1, direction: 'none' });
-  for (let attempt = 0; attempt < 10 && amountInput.selectionStart !== 1; attempt += 1) await wait(20);
+  // The binding sets the caret in the next animation frame, which a browser that has just started can draw late. This
+  // callback is requested after the binding's, so it runs after it in that same frame.
+  await new Promise(requestAnimationFrame);
   invariant(
     amountInput.selectionStart === 1,
     `caret restoration did not reach the native input (actual=${amountInput.selectionStart}, active=${document.activeElement?.id}, state=${number.state.caret.start})`,

@@ -34,9 +34,13 @@ export function setShellContext(context: ShellContext): void {
   setContext(key, context);
 }
 
+export function getOptionalShellContext(): ShellContext | undefined {
+  return getContext<ShellContext | undefined>(key);
+}
+
 /** The enclosing AppShell's layout and state. Throws outside an AppShell. */
 export function getShellContext(): ShellContext {
-  const context = getContext<ShellContext | undefined>(key);
+  const context = getOptionalShellContext();
   if (!context) throw new Error('UIfn shell parts must be rendered inside <AppShell>.');
   return context;
 }

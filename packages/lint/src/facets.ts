@@ -1,6 +1,6 @@
 import type { SourceModule } from '@superfunctions/project/source';
 import type { CallExpression, Node } from 'typescript';
-import { lex, type Entry, type Lexed } from './lexer.js';
+import { lex, type Entry, type Lexed, type Range } from './lexer.js';
 
 export type Facet = (file: LintFile) => Entry[];
 
@@ -188,7 +188,7 @@ function createdTables(sql: string): Entry[] {
 }
 
 /** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */
-export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile {
+export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile & { comments: Range[] } {
   const isSql = path.endsWith('.sql');
   const lexed = lex(source, isSql ? 'sql' : MARKUP_FILE.test(path) ? 'markup' : 'script');
   const { text, strings } = lexed;
@@ -220,8 +220,8 @@ export function readFile(path: string, source: string, extra: Record<string, Fac
     routes: () => ROUTE_FILE.test(path) ? [{ value: path, index: 0 }] : [],
   };
   const read = new Map<string, Entry[]>();
-  const file: LintFile = {
-    path, source, text,
+  const file: LintFile & { comments: Range[] } = {
+    path, source, text, comments: lexed.comments,
     facet(name) {
       if (!Object.hasOwn(facets, name)) throw new Error(`No pack registers the facet ${name}`);
       const entries = read.get(name) ?? facets[name](file);

@@ -1,4 +1,4 @@
-import { AuthFnConfigError, AuthFnError, AuthFnPayloadTooLargeError } from '../core/errors.js';
+import { AuthFnConfigError, AuthFnError, AuthFnPayloadTooLargeError, AuthFnValidationError } from '../core/errors.js';
 
 /** Maximum body size for AuthFn routes that use the router's body limit. */
 export const AUTHFN_MAX_BODY_BYTES = 64 * 1024;
@@ -38,35 +38,59 @@ export async function assertAuthRequestBodyLimit(
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     throw new AuthFnConfigError('AuthFn body limit must be a positive integer number of bytes');
   }
+  await readWithinBodyLimit(request, maxBytes, false);
+}
+
+/** Consumes and bounds the incoming stream so a rejected upload has no unread copies. */
+export async function readAuthRequestBody(request: Request) {
+  if (request.bodyUsed || request.body?.locked) throw new AuthFnValidationError('Request body could not be read');
+  try {
+    return await readWithinBodyLimit(request, AUTHFN_MAX_BODY_BYTES, true);
+  } catch (error) {
+    throw error instanceof AuthFnError ? error : new AuthFnValidationError('Request body could not be read');
+  }
+}
+
+async function readWithinBodyLimit(request: Request, maxBytes: number, consume: boolean) {
   const length = request.headers.get('content-length');
   if (length !== null && Number(length) > maxBytes) {
     cancel(request.body);
     throw new AuthFnPayloadTooLargeError(maxBytes);
   }
 
-  if (!request.body || request.bodyUsed) return;
+  if (!request.body || request.bodyUsed) return null;
   const { signal } = request;
   if (signal.aborted) {
     cancel(request.body);
     throw canceledBodyError();
   }
-  const reader = request.clone().body!.getReader();
-  function cancelBothBranches() {
+  const reader = (consume ? request.body : request.clone().body!).getReader();
+  function cancelRead() {
     // Do not wait for a stream source's cancellation handler.
     void reader.cancel().catch(() => undefined);
-    cancel(request.body);
+    if (!consume) cancel(request.body);
   }
-  async function checkSize() {
+  async function readBody() {
     let size = 0;
+    const chunks: Uint8Array[] = [];
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) break;
       size += value.byteLength;
       if (size > maxBytes) {
-        cancelBothBranches();
+        cancelRead();
         throw new AuthFnPayloadTooLargeError(maxBytes);
       }
+      if (consume) chunks.push(value);
     }
+    if (!consume) return null;
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return body;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -74,16 +98,16 @@ export async function assertAuthRequestBodyLimit(
   const interrupted = new Promise<never>((_, reject) => {
     abort = () => {
       reject(canceledBodyError());
-      cancelBothBranches();
+      cancelRead();
     };
     signal.addEventListener('abort', abort, { once: true });
     timer = setTimeout(() => {
       reject(new AuthFnError('AUTHFN_VALIDATION_ERROR', 'Request body must arrive within 5 seconds', { status: 408 }));
-      cancelBothBranches();
+      cancelRead();
     }, AUTHFN_BODY_READ_TIMEOUT_MS);
   });
   try {
-    await Promise.race([checkSize(), interrupted]);
+    return await Promise.race([readBody(), interrupted]);
   } finally {
     clearTimeout(timer);
     if (abort) signal.removeEventListener('abort', abort);

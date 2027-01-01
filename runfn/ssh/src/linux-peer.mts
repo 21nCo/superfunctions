@@ -57,6 +57,17 @@ function processStart(stat: string, pid: string): string {
   return start;
 }
 
+/** A process can hide its open files from its own user. */
+async function whileReadable<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'EACCES' && code !== 'EPERM') throw error;
+    return undefined;
+  }
+}
+
 async function whilePresent<T>(read: () => Promise<T>): Promise<T | undefined> {
   try {
     return await read();
@@ -102,24 +113,30 @@ export function createPeerValidator({
     };
     const getStart = async (proc: string, pid: string) => processStart(await read(readText, `${proc}/stat`), pid);
 
+    const ownerIn = async (pid: string, proc: string, target: string) => {
+      const start = await whilePresent(() => getStart(proc, pid));
+      if (start === undefined || !await whilePresent(() => inCgroup(proc))) return undefined;
+      const names = await whilePresent(() => read(listNames, `${proc}/fd`));
+      for (const fd of names ?? []) {
+        if (!/^\d+$/.test(fd)) continue;
+        const fdPath = `${proc}/fd/${fd}`;
+        if (await whilePresent(() => read(readLink, fdPath)) === target) return { pid, proc, start, fdPath };
+      }
+      return undefined;
+    };
+
     const findOwner = async (inode: string) => {
       const pids = new Set((await read(readText, cgroupProcs)).trim().split(/\s+/).filter(Boolean));
       const target = `socket:[${inode}]`;
-      let owner: { pid: string; proc: string; start: string; fdPath: string } | undefined;
+      let owner: Awaited<ReturnType<typeof ownerIn>>;
       for (const pid of pids) {
         if (!positiveDecimal.test(pid)) throw new Error('Unverifiable cgroup membership');
         const proc = `/proc/${pid}`;
-        const start = await whilePresent(() => getStart(proc, pid));
-        if (start === undefined || !await whilePresent(() => inCgroup(proc))) continue;
-        const names = await whilePresent(() => read(listNames, `${proc}/fd`));
-        for (const fd of names ?? []) {
-          if (!/^\d+$/.test(fd)) continue;
-          const fdPath = `${proc}/fd/${fd}`;
-          if (await whilePresent(() => read(readLink, fdPath)) !== target) continue;
-          if (owner) throw new Error('Ambiguous TCP socket owner');
-          owner = { pid, proc, start, fdPath };
-          break;
-        }
+        // An unreadable process proves nothing. Without another owner the proof fails.
+        const found = await whileReadable(() => ownerIn(pid, proc, target));
+        if (!found) continue;
+        if (owner) throw new Error('Ambiguous TCP socket owner');
+        owner = found;
       }
       return owner;
     };

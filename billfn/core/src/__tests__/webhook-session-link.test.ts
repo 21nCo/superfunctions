@@ -1,7 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
-import { createBillFn } from '../index.js';
-import type { BillFnCatalog, BillFnParsedWebhookEvent, BillFnProviderAdapter } from '../types.js';
+import { MemoryQueueAdapter } from '@superfunctions/queue';
+import { createBillFn, createBillFnReconciliationWorker } from '../index.js';
+import { getSchema } from '../schema.js';
+import type {
+  BillFnCatalog,
+  BillFnCheckoutSession,
+  BillFnConfig,
+  BillFnParsedWebhookEvent,
+  BillFnProviderAdapter,
+  BillFnQueuedJob,
+  BillFnSubscription,
+  BillFnUnlinkedWebhookEvent,
+  BillFnVerifiedBillingState
+} from '../types.js';
+import { setupRefundTest } from './refund-fixture.js';
 
 // A webhook that names a BillFn checkout session only through metadata the payer can set links to that session's
 // plan and billing account only when it pays for the session's product.
@@ -549,3 +562,341 @@ describe('product carts of other providers', () => {
   });
 });
 
+describe('checkout product record', () => {
+  const SOLD = 'pdt_enterprise_month';
+  const CURRENT = 'pdt_enterprise_month_v2';
+  const STARTER = 'pdt_starter_month';
+  const CHECKOUT_PRICE = 'price_enterprise_month';
+
+  async function openProductCheckout(
+    checkoutCatalog: BillFnCatalog,
+    options: {
+      metadata?: Record<string, string>;
+      extraInput?: Record<string, unknown>;
+      queue?: BillFnConfig['queue'];
+      planKey?: string;
+      metrics?: BillFnConfig['metrics'];
+    } = {}
+  ) {
+    const { metadata, extraInput, queue, planKey = 'enterprise', metrics } = options;
+    const env = await setupRefundTest([], { catalog: checkoutCatalog, queue, metrics });
+    const created = await env.billfn.createCheckout({
+      subject: ATTACKER, planKey, provider: 'dodo', interval: 'month', metadata, ...extraInput
+    });
+    if (!created.ok) throw new Error('expected a checkout');
+    const { checkoutSessionId, billingAccountId } = created.data.checkoutSession;
+    const pay = async (
+      product?: string,
+      state: Partial<BillFnVerifiedBillingState> = {},
+      withAccount = false,
+      notice: Partial<Pick<BillFnParsedWebhookEvent, 'type' | 'providerEventId' | 'occurredAt' | 'raw'>> = {}
+    ) => {
+      const paymentMetadata = withAccount ? { billfn_billing_account_id: billingAccountId } : {};
+      const event = paidEvent(checkoutSessionId, product ?? '', paymentMetadata);
+      const raw = product ? event.billingState.raw : { metadata: paymentMetadata };
+      const billingState = { ...event.billingState, raw, ...state };
+      await env.deliver([{
+        ...event,
+        billingState,
+        raw: { data: billingState.raw },
+        providerEventId: 'evt_checkout_payment',
+        type: 'subscription.active',
+        signatureVerified: true,
+        occurredAt: '2026-11-20T00:00:00.000Z',
+        checkoutReferenceSource: 'metadata',
+        ...notice
+      }]);
+      return env.rows<BillFnSubscription>('subscriptions');
+    };
+    const patchSession = (data: Record<string, unknown>) => env.db.updateMany({
+      model: 'checkoutSessions', namespace: 'billfn',
+      where: [{ field: 'checkoutSessionId', operator: 'eq', value: checkoutSessionId }], data
+    });
+    const session = async () => (await env.rows<BillFnCheckoutSession>('checkoutSessions'))[0];
+    return { ...env, pay, patchSession, session };
+  }
+
+  async function openThenMovePrice(metadata?: Record<string, string>, extraInput: Record<string, unknown> = {}) {
+    const moving = structuredClone(catalog);
+    const env = await openProductCheckout(moving, { metadata, extraInput });
+    moving.plans[0]!.prices[0]!.providerProductId = CURRENT;
+    /** Gives another plan's price the sold product's id as its price id. */
+    const collidePriceId = () => {
+      moving.plans[1]!.prices[0]!.priceId = SOLD;
+    };
+    return { ...env, collidePriceId };
+  }
+
+  it('stores the sold product in its own optional column', () => {
+    const table = getSchema().schemas.find(({ modelName }) => modelName === 'checkoutSessions');
+    expect(table?.fields.providerProductId).toEqual({ type: 'string', required: false });
+  });
+
+  it('links a payment of the recorded product after the price changes', async () => {
+    const env = await openThenMovePrice();
+
+    expect(await env.pay(SOLD)).toEqual([
+      expect.objectContaining({
+        planKey: 'enterprise',
+        priceId: 'price_enterprise_month',
+        providerSubscriptionId: 'sub_paid',
+        currentPeriodStart: '2026-11-20T00:00:00.000Z',
+        currentPeriodEnd: '2026-12-20T00:00:00.000Z'
+      })
+    ]);
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'succeeded' });
+  });
+
+  it('requires the recorded product after the price changes', async () => {
+    const env = await openThenMovePrice();
+
+    expect(await env.pay(CURRENT)).toEqual([]);
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'requires_action' });
+  });
+
+  it('does not take an adapter value naming another catalog price as the sold product', async () => {
+    const env = await openThenMovePrice();
+    env.collidePriceId();
+
+    // The adapter reports the starter price by its id; the record names no product.
+    expect(await env.pay(SOLD, { providerProductId: SOLD, raw: { metadata: {} } })).toEqual([]);
+    const session = await env.session();
+    expect(session).toMatchObject({ providerProductId: SOLD, status: 'requires_action' });
+    expect(session?.providerSubscriptionId ?? null).toBeNull();
+  });
+
+  it('requires the notice product when only the adapter matches a previous catalog product', async () => {
+    const env = await openThenMovePrice();
+
+    expect(await env.pay(undefined, { providerProductId: SOLD })).toEqual([]);
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'requires_action' });
+  });
+
+  it('requires the checkout plan when the notice also resolves a catalog price', async () => {
+    const env = await openThenMovePrice();
+    env.collidePriceId();
+
+    expect(await env.pay(SOLD, { providerProductId: SOLD })).toEqual([]);
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, status: 'requires_action' });
+  });
+
+  type CheckoutProductCase = {
+    name: string;
+    rawProduct?: string;
+    adapterProduct?: string;
+    catalogChange?: 'reassignment' | 'replacement' | 'price removal';
+    oldCheckout?: true;
+    linked: boolean;
+  };
+
+  const productCases: CheckoutProductCase[] = [
+    { name: 'requires the recorded product in the notice after reassignment', rawProduct: STARTER, catalogChange: 'reassignment', linked: false },
+    { name: 'requires the recorded product for adapter confirmation after reassignment', adapterProduct: STARTER, catalogChange: 'reassignment', linked: false },
+    { name: 'checks the notice product against the price on an old checkout', rawProduct: STARTER, oldCheckout: true, linked: false },
+    { name: 'checks the adapter product against the price on an old checkout', adapterProduct: STARTER, oldCheckout: true, linked: false },
+    { name: 'requires a matching price for the notice product on an old checkout', rawProduct: 'pdt_other', oldCheckout: true, linked: false },
+    { name: 'uses the current price for the notice product on an old checkout', rawProduct: STARTER, oldCheckout: true, catalogChange: 'reassignment', linked: true },
+    { name: 'uses the current price for the adapter product on an old checkout', adapterProduct: STARTER, oldCheckout: true, catalogChange: 'reassignment', linked: true },
+    { name: 'uses the notice product when the adapter names the checkout price', rawProduct: STARTER, adapterProduct: CHECKOUT_PRICE, linked: false },
+    { name: 'accepts the adapter checkout price when the notice has no product', adapterProduct: CHECKOUT_PRICE, linked: true },
+    { name: 'accepts the adapter product when the checkout price still sells it', adapterProduct: SOLD, catalogChange: 'price removal', linked: true },
+    { name: 'links when the notice names the recorded product', rawProduct: SOLD, linked: true },
+    { name: 'links when the adapter and price name the recorded product', adapterProduct: SOLD, linked: true },
+    { name: 'links when the notice names the recorded product after replacement', rawProduct: SOLD, catalogChange: 'replacement', linked: true },
+    { name: 'links when the notice names the current product on an old checkout', rawProduct: SOLD, oldCheckout: true, linked: true }
+  ];
+
+  describe.each([false, true])('notice includes billing account %s', (withAccount) => {
+    it.each(productCases)('$name', async ({ rawProduct, adapterProduct, catalogChange, oldCheckout, linked }) => {
+      const checkoutCatalog = structuredClone(catalog);
+      const [enterprise, starter] = checkoutCatalog.plans;
+      const checkoutPrice = enterprise!.prices[0]!;
+      const starterPrice = starter!.prices[0]!;
+      if (catalogChange === 'price removal') starterPrice.priceId = SOLD;
+
+      const queue = new MemoryQueueAdapter<BillFnQueuedJob>();
+      const env = await openProductCheckout(checkoutCatalog, { queue });
+      if (oldCheckout) await env.patchSession({ providerProductId: null });
+
+      expect(await env.pay(rawProduct, { providerProductId: adapterProduct }, withAccount)).toEqual([]);
+      switch (catalogChange) {
+        case 'reassignment':
+          checkoutPrice.providerProductId = STARTER;
+          starterPrice.providerProductId = 'pdt_starter_month_v2';
+          break;
+        case 'replacement':
+          checkoutPrice.providerProductId = CURRENT;
+          break;
+        case 'price removal':
+          starter!.prices = [];
+          break;
+      }
+      const job = await createBillFnReconciliationWorker(env.billfnConfig).runNext();
+      expect(job?.status).toBe('succeeded');
+
+      const session = await env.session();
+      expect(session?.providerSubscriptionId ?? null).toBe(linked ? 'sub_paid' : null);
+      expect(session?.status).toBe(linked ? 'succeeded' : 'requires_action');
+      if (!withAccount) {
+        const subscriptions = await env.rows<BillFnSubscription>('subscriptions');
+        expect(subscriptions.map(({ planKey }) => planKey)).toEqual(linked ? ['enterprise'] : []);
+        expect(await env.rows('unlinkedWebhookEvents')).toHaveLength(linked ? 0 : 1);
+      }
+    });
+  });
+
+  const catalogAgreementCases = [
+    {
+      name: 'keeps both notices waiting when the catalog plan differs and no account is named',
+      catalogChange: 'another plan', withAccount: false, linked: false, expectedPlan: undefined, paymentFirst: false
+    },
+    {
+      name: 'uses the named account when the checkout plan differs',
+      catalogChange: 'another plan', withAccount: true, linked: false, expectedPlan: 'enterprise', paymentFirst: false
+    },
+    {
+      name: 'keeps the checkout plan when another price sells its product',
+      catalogChange: 'same plan', withAccount: false, linked: true, expectedPlan: 'starter', paymentFirst: false
+    },
+    {
+      name: 'keeps the checkout plan when its recorded product leaves the catalog',
+      catalogChange: 'removed', withAccount: false, linked: true, expectedPlan: 'starter', paymentFirst: false
+    }
+  ];
+
+  it.each([
+    ...catalogAgreementCases,
+    ...catalogAgreementCases.filter(({ linked }) => linked).map((testCase) => ({
+      ...testCase, name: `${testCase.name} (payment first)`, paymentFirst: true
+    }))
+  ])('$name', async ({ catalogChange, withAccount, linked, expectedPlan, paymentFirst }) => {
+    const checkoutCatalog = structuredClone(catalog);
+    const [enterprise, starter] = checkoutCatalog.plans;
+    const soldPrice = starter!.prices[0]!;
+    const queue = new MemoryQueueAdapter<BillFnQueuedJob>();
+    const env = await openProductCheckout(checkoutCatalog, { planKey: 'starter', queue });
+    const worker = createBillFnReconciliationWorker(env.billfnConfig);
+    soldPrice.providerProductId = 'pdt_starter_month_v2';
+    if (catalogChange === 'another plan') enterprise!.prices[0]!.providerProductId = STARTER;
+    if (catalogChange === 'same plan') {
+      starter!.prices.push({ ...soldPrice, priceId: 'price_starter_current', providerProductId: STARTER });
+    }
+
+    const waiting: string[] = [];
+    const noticeTypes = ['subscription.active', 'payment.succeeded'];
+    if (paymentFirst) noticeTypes.reverse();
+    for (const [index, type] of noticeTypes.entries()) {
+      const notice = {
+        type, providerEventId: `evt_checkout_${index}`, occurredAt: `2026-11-20T00:0${index}:00.000Z`
+      };
+      await env.pay(STARTER, {}, withAccount, notice);
+      expect(await worker.runNext()).toMatchObject({ status: 'succeeded' });
+      const session = await env.session();
+      expect.soft(session?.providerSubscriptionId ?? null).toBe(linked ? 'sub_paid' : null);
+      expect.soft(session?.status).toBe(linked ? 'succeeded' : 'requires_action');
+      const subscriptions = await env.rows<BillFnSubscription>('subscriptions');
+      expect.soft(subscriptions.map(({ planKey }) => planKey)).toEqual(expectedPlan ? [expectedPlan] : []);
+      if (expectedPlan) {
+        expect.soft(subscriptions[0]?.metadata?.billfnProviderEventOccurredAt).toBe(notice.occurredAt);
+      } else {
+        waiting.push(notice.providerEventId);
+      }
+      const retained = await env.rows<BillFnUnlinkedWebhookEvent>('unlinkedWebhookEvents');
+      expect.soft(retained.map(({ providerEventId, status }) => ({ providerEventId, status })))
+        .toEqual(waiting.map((providerEventId) => ({ providerEventId, status: 'unlinked' })));
+    }
+  });
+
+  it('tracks a waiting payment when the billing state omits the recorded product', async () => {
+    const moving = structuredClone(catalog);
+    const track = vi.fn();
+    const env = await openProductCheckout(moving, { metrics: { track } });
+    moving.plans[0]!.prices[0]!.providerProductId = CURRENT;
+
+    expect(await env.pay(undefined, { providerProductId: CHECKOUT_PRICE }, false, {
+      type: 'payment.succeeded',
+      raw: { data: { product_id: SOLD } }
+    })).toEqual([]);
+
+    expect(await env.session()).toMatchObject({ status: 'requires_action' });
+    expect(await env.rows('unlinkedWebhookEvents')).toEqual([
+      expect.objectContaining({ providerEventId: 'evt_checkout_payment', status: 'unlinked' })
+    ]);
+    expect(track).toHaveBeenCalledWith('billfn.webhook.checkout_reference.dropped', {
+      provider: 'dodo',
+      providerEventId: 'evt_checkout_payment'
+    });
+  });
+
+  it.each([undefined, ''])('requires product evidence on an old checkout (%j)', async (product) => {
+    const checkoutCatalog = structuredClone(catalog);
+    const env = await openProductCheckout(checkoutCatalog);
+    await env.patchSession({ providerProductId: null });
+    Object.assign(checkoutCatalog.plans[0]!.prices[0]!, { providerProductId: product });
+
+    expect(await env.pay(undefined, { providerProductId: product })).toEqual([]);
+    expect(await env.session()).toMatchObject({ status: 'requires_action' });
+  });
+
+  it('records the product the provider sells when the price moves while the checkout opens', async () => {
+    const moving = structuredClone(catalog);
+    const env = await setupRefundTest([], { catalog: moving });
+    const open = vi.spyOn(env.billfnConfig.providers.dodo!, 'createCheckout');
+    env.hooks.afterCreate = ({ model }) => {
+      if (model === 'checkoutSessions') moving.plans[0]!.prices[0]!.providerProductId = CURRENT;
+    };
+
+    await env.billfn.createCheckout({ subject: ATTACKER, planKey: 'enterprise', provider: 'dodo', interval: 'month' });
+
+    expect(moving.plans[0]!.prices[0]!.providerProductId).toBe(CURRENT);
+    expect(open.mock.calls.map(([{ price }]) => price.providerProductId)).toEqual([SOLD]);
+    expect(await env.rows<BillFnCheckoutSession>('checkoutSessions')).toEqual([
+      expect.objectContaining({ providerProductId: SOLD })
+    ]);
+  });
+
+  it.each(['refuses', 'approves'])('asks the hook about a price with inherited fields and %s it', async (decision) => {
+    // A price class: every field, including the eligibility tag, is a getter on the prototype.
+    const fields = { ...catalog.plans[0]!.prices[0]!, eligibility: 'first-purchase' };
+    const prototype = Object.defineProperties({}, Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [name, { get: () => value }])
+    ));
+    const plan = { ...catalog.plans[0]!, prices: [Object.create(prototype) as typeof fields] };
+    const isPriceEligible = vi.fn(() => decision === 'approves');
+    const env = await setupRefundTest([], { catalog: { plans: [plan] }, checkout: { isPriceEligible } });
+    const open = vi.spyOn(env.billfnConfig.providers.dodo!, 'createCheckout');
+
+    const checkout = env.billfn.createCheckout({
+      subject: ATTACKER, planKey: 'enterprise', provider: 'dodo', priceId: 'price_enterprise_month'
+    });
+
+    if (decision === 'approves') {
+      await expect(checkout).resolves.toMatchObject({ ok: true });
+    } else {
+      await expect(checkout).rejects.toMatchObject({ code: 'BILLFN_PRICE_NOT_ELIGIBLE' });
+    }
+    expect(isPriceEligible).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ planKey: 'enterprise', price: expect.objectContaining(fields) })
+    );
+    const sold = decision === 'approves' ? [SOLD] : [];
+    expect(open.mock.calls.map(([{ price }]) => price.providerProductId)).toEqual(sold);
+    const sessions = await env.rows<BillFnCheckoutSession>('checkoutSessions');
+    expect(sessions.map(({ providerProductId }) => providerProductId)).toEqual(sold);
+  });
+
+  it('does not link a payment of a product the caller named when opening the checkout', async () => {
+    const forged = { providerProductId: 'pdt_cheap_not_in_catalog' };
+    const env = await openThenMovePrice(forged, forged);
+
+    expect(await env.session()).toMatchObject({ providerProductId: SOLD, metadata: forged });
+    expect(await env.pay('pdt_cheap_not_in_catalog')).toEqual([]);
+  });
+
+  it.each([null, undefined])('does not take metadata of a session without a recorded product (%s) as that product', async (stored) => {
+    const env = await openThenMovePrice({ providerProductId: SOLD });
+    await env.patchSession({ providerProductId: stored });
+
+    expect((await env.session())?.providerProductId ?? null).toBeNull();
+    expect(await env.pay(SOLD)).toEqual([]);
+  });
+});

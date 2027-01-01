@@ -189,6 +189,13 @@ export class MemoryAdapter implements Adapter {
   }
 }
 
+/** Returns null for a row's missing tenant, like a SQL database. */
+export class NullTenants extends MemoryAdapter {
+  override async findMany<T = any>(params: Parameters<MemoryAdapter["findMany"]>[0]): Promise<T[]> {
+    return (await super.findMany<T & { tenantId?: string }>(params)).map((row) => ({ ...row, tenantId: row.tenantId ?? null }));
+  }
+}
+
 function createInternalCrud(adapter: MemoryAdapter): InternalCrud {
   const toWhere = (where: InternalWhereClauseLike[]): WhereClause[] =>
     where.map((clause) => ({

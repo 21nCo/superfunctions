@@ -89,5 +89,5 @@ OPFS offline (`offline.enabled: true`) and `client.resumeUpload` give you "user 
 
 ## See also
 
-- [Features › Processing](../features/processing).
-- [Recipes › OPFS offline](./opfs-offline).
+- [Features › Processing](https://filefn.com/docs/features/processing).
+- [Recipes › OPFS offline](https://filefn.com/docs/recipes/opfs-offline).

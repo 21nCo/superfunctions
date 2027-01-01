@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Adapter } from "@superfunctions/db";
 import { memoryAdapter } from "@superfunctions/db/adapters";
 import { createDatafnServer } from "../../../server.js";
 import type { DatafnSchema } from "../../../core-types.js";
+import { applyInactivePropagation, collectDeletePropagationSeeds } from "../relations.js";
 import {
   recomputeAncestorInactive,
   recomputeAncestorInactiveAll,
@@ -177,6 +179,195 @@ describe("isAncestorInactive as a system field (server)", () => {
       metadata: { includeAncestorInactive: true },
     });
     expect(shown.body.result.data.map((t: any) => t.id)).toEqual(["task:1"]);
+  });
+
+  describe("rows linked by the parent field alone", () => {
+    /** Rows as an older version left them: written without propagation. */
+    const seed = async (...rows: Array<{ id: string } & Record<string, unknown>>) => {
+      for (const row of rows) {
+        await db.create({ model: "goals", namespace: NS, data: { __ns: NS, isAncestorInactive: false, ...row } });
+      }
+    };
+    let mutations = 0;
+    const mutate = async (route: string, operation: string, id: string, extra: Record<string, unknown> = {}) => {
+      const mutation = { resource: "goals", version: 1, clientId: "c1", mutationId: `linked-${++mutations}`, operation, id, ...extra };
+      const { body } = await post(route, route === "push" ? { clientId: "c1", mutations: [mutation] } : mutation);
+      expect(body, JSON.stringify(body)).toMatchObject({ ok: true });
+      if (route === "push") expect(body.result.errors ?? []).toEqual([]);
+    };
+    const expectInactive = async (expected: Record<string, boolean>, repairs = 0) => {
+      for (const [id, inactive] of Object.entries(expected)) {
+        expect((await get("goals", id)).isAncestorInactive, id).toBe(inactive);
+      }
+      expect(await recomputeAncestorInactive(db, schema, { namespace: NS })).toMatchObject({ updated: repairs });
+    };
+
+    it.each(["mutation", "push"])("archives and restores a linked branch through %s", async (route) => {
+      await seed(
+        { id: "goal:root", parentPath: "" },
+        { id: "goal:stored", parentPath: "goal:root", parentId: "goal:root" },
+        { id: "goal:linked", parentId: "goal:stored" },
+        { id: "goal:leaf", parentId: "goal:linked", parentPath: null },
+      );
+      for (const [operation, inactive] of [["archive", true], ["unarchive", false]] as const) {
+        await mutate(route, operation, "goal:root");
+        await expectInactive({ "goal:stored": inactive, "goal:linked": inactive, "goal:leaf": inactive });
+      }
+    });
+
+    it.each(["mutation", "push"])("refreshes a linked branch after insert, move, relate, unrelate and delete through %s", async (route) => {
+      await seed(
+        { id: "goal:active", parentPath: "" },
+        { id: "goal:archived", parentPath: "", isArchived: true },
+        { id: "goal:linked", parentId: "goal:late" },
+        { id: "goal:leaf", parentId: "goal:linked" },
+      );
+      const expectBranch = (inactive: boolean) => expectInactive({ "goal:linked": inactive, "goal:leaf": inactive });
+      await mutate(route, "insert", "goal:late", { record: { parentPath: "", isArchived: true } });
+      await expectBranch(true);
+      await mutate(route, "merge", "goal:linked", { record: { parentId: "goal:active" } });
+      await expectBranch(false);
+      await mutate(route, "merge", "goal:linked", { record: { parentId: "goal:archived" } });
+      await expectBranch(true);
+      await mutate(route, "relate", "goal:active", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(false);
+      await mutate(route, "relate", "goal:archived", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(true);
+      await mutate(route, "unrelate", "goal:archived", { relations: { children: [{ $ref: "goal:linked" }] } });
+      await expectBranch(false);
+
+      await seed({ id: "goal:left", parentId: "goal:late", isAncestorInactive: true });
+      await mutate(route, "delete", "goal:late");
+      expect((await get("goals", "goal:left")).isAncestorInactive).toBe(false);
+    });
+
+    it("does not let a cycle of links keep its rows inactive", async () => {
+      await seed({ id: "goal:a", parentId: "goal:b" }, { id: "goal:b", parentId: "goal:a" }, { id: "goal:c", parentId: "goal:a" });
+      for (const [operation, inactive] of [["archive", true], ["unarchive", false]] as const) {
+        await mutate("mutation", operation, "goal:a");
+        expect((await get("goals", "goal:a")).isAncestorInactive).toBe(false);
+        expect((await get("goals", "goal:c")).isAncestorInactive).toBe(inactive);
+      }
+    });
+
+    it.each([undefined, ""])("shows a self-linked row with path %s again after unarchiving", async (parentPath) => {
+      await seed({ id: "goal:self", parentId: "goal:self", parentPath });
+      await mutate("mutation", "archive", "goal:self");
+      await mutate("mutation", "unarchive", "goal:self");
+      const { body } = await post("query", { resource: "goals", version: 1 });
+      expect(body.result.data).toMatchObject([{ id: "goal:self" }]);
+    });
+
+    it("inherits inactivity from a stored root with a stale link back to the child", async () => {
+      await seed({ id: "goal:root", parentPath: "", parentId: "goal:child", isArchived: true });
+      await mutate("mutation", "insert", "goal:child", { record: { parentId: "goal:root" } });
+      expect(await get("goals", "goal:child")).toMatchObject({ isAncestorInactive: true });
+      await mutate("mutation", "unarchive", "goal:root");
+      for (const id of ["goal:root", "goal:child"]) {
+        expect(await get("goals", id)).toMatchObject({ isAncestorInactive: false });
+      }
+    });
+
+    it("does not inherit from a descendant placed below a pathless row", async () => {
+      await seed(
+        { id: "goal:root", parentId: "goal:child" },
+        { id: "goal:child", parentPath: "goal:root", parentId: "goal:root" },
+      );
+      await mutate("mutation", "archive", "goal:root");
+      expect(await get("goals", "goal:child")).toMatchObject({ isAncestorInactive: true });
+      await mutate("mutation", "unarchive", "goal:root");
+      for (const id of ["goal:root", "goal:child"]) {
+        expect(await get("goals", id)).toMatchObject({ isAncestorInactive: false });
+      }
+    });
+
+    it("finds descendants inserted before their parent's flag changes", async () => {
+      await seed(
+        { id: "goal:root", isArchived: true, parentPath: "" },
+        { id: "goal:branch", parentId: "goal:root" },
+      );
+      const findMany = db.findMany.bind(db);
+      let inserted = false;
+      vi.spyOn(db, "findMany").mockImplementation(async (...args) => {
+        const rows = await findMany(...args);
+        if (!inserted && (args[0] as { model: string }).model === "goals") {
+          inserted = true;
+          await seed({ id: "goal:late", parentId: "goal:branch" });
+        }
+        return rows;
+      });
+      await applyInactivePropagation(db, schema, [{ resource: "goals", id: "goal:root" }], NS);
+      expect(await get("goals", "goal:late")).toMatchObject({ isAncestorInactive: true });
+    });
+
+    it.each(["archive", "delete"])("bounds tree reads during %s propagation", async (operation) => {
+      const ids = Array.from({ length: 8 }, (_, index) => `goal:chain-${index}`);
+      await seed(...ids.map((id, index) => ({
+        id,
+        parentId: ids[index - 1] ?? "goal:root",
+        isAncestorInactive: operation === "delete",
+      })));
+      const root = { resource: "goals", id: "goal:root" };
+      if (operation === "archive") await seed({ id: root.id, isArchived: true, parentPath: "" });
+      const seeds = operation === "archive" ? [root] : await collectDeletePropagationSeeds(db, schema, root, [], NS);
+      const findMany = vi.spyOn(db, "findMany");
+      const changes = await applyInactivePropagation(db, schema, seeds, NS);
+      const fullReads = findMany.mock.calls.map(([input]) => input as { model: string; where: unknown[] })
+        .filter(({ model, where }) => model === "goals" && where.length === 0);
+      expect(fullReads.length).toBeLessThanOrEqual(1);
+      expect(changes.map(({ id, record }) => [id, record?.isAncestorInactive]))
+        .toEqual(ids.map((id) => [id, operation === "archive"]));
+    });
+
+    it.each([true, false])("finds linked rows after a delete with parent field declared: %s", async (declared) => {
+      const deleteSchema = declared ? schema : {
+        ...schema,
+        resources: schema.resources.map((resource) => ({
+          ...resource,
+          fields: resource.fields.filter(({ name }) => name !== "parentId"),
+        })),
+      };
+      const rows = [
+        { id: "goal:linked", parentId: "goal:gone" },
+        { id: "goal:stored", parentId: "goal:gone", parentPath: "goal:gone" },
+        { id: "goal:unrelated", parentId: "goal:other" },
+      ];
+      const findMany = vi.fn(async ({ where }: { where: Array<{ value: unknown }> }) => {
+        if (!where.length) return rows;
+        if (!declared) throw new Error("column parentId does not exist");
+        return rows.filter((row) => row.parentId === where[0].value);
+      });
+      const adapter = { findMany } as unknown as Adapter;
+      expect(await collectDeletePropagationSeeds(adapter, deleteSchema, { resource: "goals", id: "goal:gone" }, [], NS))
+        .toEqual([{ resource: "goals", id: "goal:linked" }]);
+      expect(findMany).toHaveBeenCalledExactlyOnceWith({
+        model: "goals",
+        where: declared ? [{ field: "parentId", operator: "eq", value: "goal:gone" }] : [],
+        namespace: NS,
+      });
+    });
+
+    it("clears inherited flags when a later merge closes a cycle", async () => {
+      await seed({ id: "goal:a", parentPath: null }, { id: "goal:b", parentId: "goal:a" });
+      await mutate("mutation", "archive", "goal:a");
+      expect((await get("goals", "goal:b")).isAncestorInactive).toBe(true);
+      await mutate("mutation", "merge", "goal:a", { record: { parentId: "goal:b" } });
+      await mutate("mutation", "unarchive", "goal:a");
+      for (const id of ["goal:a", "goal:b"]) expect((await get("goals", id)).isAncestorInactive, id).toBe(false);
+    });
+
+    it("keeps the earlier flag of a row with a stored path and a link to another row", async () => {
+      await seed(
+        { id: "goal:root", parentPath: "" },
+        { id: "goal:stale", parentPath: "goal:root", parentId: "goal:late" },
+        { id: "goal:own-root", parentPath: "", parentId: "goal:late" },
+      );
+      await mutate("mutation", "insert", "goal:late", { record: { parentPath: "", isArchived: true } });
+      const flags = async () => [(await get("goals", "goal:stale")).isAncestorInactive, (await get("goals", "goal:own-root")).isAncestorInactive];
+      expect(await flags()).toEqual([false, false]);
+      await mutate("mutation", "delete", "goal:late");
+      expect(await flags()).toEqual([false, false]);
+    });
   });
 
   describe("recomputeAncestorInactive", () => {

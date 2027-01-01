@@ -1,0 +1,226 @@
+packages:
+  - "*/typescript"
+  - "*/typescript/*"
+  - "*/server/typescript"
+  - "*/admin"
+  - "*/adapters/*"
+  - "*/platforms/*"
+  - "*/apps/*"
+  - "*/packages/*"
+  - "searchfn/*"
+  - "botfn/*"
+  - "hostfn/*"
+  - "iconfn/cli"
+  - "authfn/*"
+  - "uifn/*"
+  - "uifn/catalogs/*"
+  - "uifn/examples/*"
+  - "authfn/examples/*"
+  - "authfn/examples/*/*"
+  - "apifn/*"
+  - "extfn/*"
+  - "extfn/examples/*"
+  - "datafn/client"
+  - "datafn/cli"
+  - "datafn/core"
+  - "datafn/docs"
+  - "datafn/extfn"
+  - "datafn/server"
+  - "datafn/svelte"
+  - "datafn/swift-bridge"
+  - "mcpfn/*"
+  - "probefn"
+  - "probefn/bare"
+  - "runfn/core"
+  - "runfn/e2b"
+  - "runfn/instabox"
+  - "runfn/ssh"
+  - "reviewfn/*"
+  - "mailfn/*"
+  - "mdfn/*"
+  - "mdfn/examples/*"
+  - "billfn/*"
+  - "filefn/*"
+  - "filefn/processing/container"
+  - "clifn/*"
+  - "devfn/*"
+  - "docs"
+  - "superconsole"
+  - "packages/*"
+  - "filefn/examples/full-demo/*"
+  - "filefn/examples/production/*"
+  - "plugfn/*"
+  - "sendfn/*"
+  - "langfn/docs"
+  - "memoryfn/docs"
+  - "memoryfn/bare"
+  - "secfn/core"
+  - "secfn/redaction-corpus"
+  - "secfn/keychain"
+  - "secfn/keys"
+  - "secfn/server"
+  - "secfn/runtime"
+  - "secfn/cli"
+  - "secfn/bare"
+  - "catchfn/docs"
+  - "iconfn/docs"
+  - "logfn/docs"
+  - "watchfn/docs"
+  - "watchfn/agents/browser"
+  - "watchfn/bare"
+  - "secfn/docs"
+
+nodeLinker: isolated
+hoist: false
+linkWorkspacePackages: deep
+preferWorkspacePackages: true
+# Turbo restores the theme build before running this uncached task.
+syncInjectedDepsAfterScripts:
+  - sync:injected
+
+# strictDepBuilds stops an install on a build script that is not listed here.
+allowBuilds:
+  '@carbon/charts': false
+  '@carbon/colors': false
+  '@carbon/utils-position': false
+  '@parcel/watcher': false
+  better-sqlite3: true
+  core-js: false
+  cpu-features: false
+  electron: false
+  esbuild: true
+  fsevents: false
+  koffi: true
+  msw: false
+  protobufjs: false
+  puppeteer: false
+  sharp: false
+  ssh2: false
+  svelte-preprocess: false
+  tesseract.js: false
+  workerd: true
+
+overrides:
+  "fast-uri@3": "3.1.9"
+  "nanoid": "3.3.20"
+  "vinxi>h3": "1.15.11"
+  "lodash-es": "4.18.1"
+  "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk"
+  "undici@7.14.0": "7.30.5"
+  "ws@8": "8.23.4"
+  "seroval": "1.9.9"
+  "seroval-plugins": "1.9.1"
+  "undici@6.21.3": "6.29.2"
+  "next>postcss": "8.5.23"
+  "@typescript-eslint/typescript-estree>minimatch": "9.0.9"
+  "ioredis": "6.0.0"
+
+packageExtensions:
+  # Miniflare's declarations import these types, which npm hoists to the root.
+  'miniflare@4.20251113.0':
+    dependencies:
+      '@cloudflare/workers-types': 4.20251120.0
+  # SolidStart's config imports Vinxi through the catalog's existing dependency.
+  '@solidjs/start@1.0.11':
+    dependencies:
+      vinxi: 0.4.3
+  # Input rules import the model at runtime without declaring it.
+  'prosemirror-inputrules@1.7.0':
+    dependencies:
+      prosemirror-model: 1.25.11
+  # Next.js otherwise resolves the root React 19 types even in apps that use React 18 types.
+  next:
+    peerDependencies:
+      '@types/react': '*'
+      '@types/react-dom': '*'
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      '@types/react-dom':
+        optional: true
+
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+# 21n product scopes and packages published by the npm maintainer 21native.
+# These may be installed without the 24-hour wait, so list a scope or a name only
+# once 21native has published under it: add it together with its first release.
+minimumReleaseAgeExclude:
+  - '@21n/*'
+  - '@21native/*'
+  - '@apifn/*'
+  - '@authfn/*'
+  - '@billfn/*'
+  - '@cachefn/*'
+  - '@catchfn/*'
+  - '@chartfn/*'
+  - '@cifn/*'
+  - '@clifn/*'
+  - '@cmsfn/*'
+  - '@contentfn/*'
+  - '@datafn/*'
+  - '@devfn/*'
+  - '@diffpanel/*'
+  - '@docsfn/*'
+  - '@drawfn/*'
+  - '@extfn/*'
+  - '@filefn/*'
+  - '@flowfn/*'
+  - '@hostfn/*'
+  - '@iconfn/*'
+  - '@iterbar/*'
+  - '@logfn/*'
+  - '@mailfn/*'
+  - '@mcpfn/*'
+  - '@mdfn/*'
+  - '@memoryfn/*'
+  - '@memotron/*'
+  - '@nucleum/*'
+  - '@plugfn/*'
+  - '@pointron/*'
+  - '@probefn/*'
+  - '@recfn/*'
+  - '@searchfn/*'
+  - '@secfn/*'
+  - '@sendfn/*'
+  - '@stateplane/*'
+  - '@subset.dev/*'
+  - '@superfunctions/*'
+  - '@testfn/*'
+  - '@uifn/*'
+  - '@watchfn/*'
+  - authfn
+  - billfn
+  - browsefn
+  - catchfn
+  - chartfn
+  - cmsfn
+  - compfn
+  - conduct-backend
+  - conduct-cli
+  - deargather
+  - devfunction
+  - devroll
+  - diffpanel
+  - docsfn
+  - drawfn
+  - filefn
+  - flowfn
+  - hostfn
+  - iterbar
+  - langfn
+  - localfn
+  - mailfn
+  - memoryfn
+  - plugfn
+  - reviewfn
+  - searchfn
+  - secfn
+  - sendfn
+  - skillplane
+  - stateplane
+  - subset.dev
+  - superfunctions
+  - uifn
+  - userfn
+
+autoInstallPeers: false
