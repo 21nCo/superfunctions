@@ -2366,6 +2366,25 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.43)(@vitest/ui@1.6.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(supports-color@10.2.2)(terser@5.50.0)
 
+  catchfn/admin:
+    dependencies:
+      '@catchfn/server':
+        specifier: 0.0.3
+        version: link:../server/typescript
+      '@superfunctions/admin':
+        specifier: 0.1.9
+        version: link:../../packages/admin
+    devDependencies:
+      '@superfunctions/db':
+        specifier: 0.6.2
+        version: link:../../packages/db
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
   catchfn/docs:
     dependencies:
       '@21n/fonts':
@@ -2426,6 +2445,28 @@ importers:
       vitest:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
+  catchfn/server/typescript:
+    dependencies:
+      '@superfunctions/db':
+        specifier: 0.6.2
+        version: link:../../../packages/db
+      '@superfunctions/http':
+        specifier: 0.3.1
+        version: link:../../../packages/http
+      zod:
+        specifier: ^3.22.0
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.8)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@22.20.8)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
 
   catchfn/typescript:
     devDependencies:
