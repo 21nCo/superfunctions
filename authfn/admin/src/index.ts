@@ -438,26 +438,28 @@ function prepareCapabilityConfig(config: AuthFnRuntimeConfig): { config: AuthFnR
 function iso(value: Date | string | null | undefined): string | null { return value == null ? null : new Date(value).toISOString(); }
 function userView(user: AuthFnUserRecord | AuthFnAdminUserSummary): AuthFnUserAdminView {
   const region = 'regionProfile' in user ? user.regionProfile : undefined;
-  return { id: user.id, primaryEmail: user.primaryEmail, emailVerifiedAt: iso(user.emailVerifiedAt), createdAt: iso(user.createdAt)!, updatedAt: iso(user.updatedAt)!, ...(region ? { regionId: region.regionId, authority: region.authority } : {}) };
+  return { id: user.id, ...(user.primaryEmail == null ? {} : { primaryEmail: user.primaryEmail }), emailVerifiedAt: iso(user.emailVerifiedAt), createdAt: iso(user.createdAt)!, updatedAt: iso(user.updatedAt)!, ...(region ? { regionId: region.regionId, authority: region.authority } : {}) };
 }
-function sessionView(session: AuthFnSessionRecord, regionId?: string): AuthFnSessionAdminView { return { id: session.id, userId: session.userId, methods: [...session.methods], expiresAt: iso(session.expiresAt)!, revokedAt: iso(session.revokedAt), createdAt: iso(session.createdAt)!, updatedAt: iso(session.updatedAt)!, regionId }; }
+function sessionView(session: AuthFnSessionRecord, regionId?: string): AuthFnSessionAdminView { return { id: session.id, userId: session.userId, methods: [...session.methods], expiresAt: iso(session.expiresAt)!, revokedAt: iso(session.revokedAt), createdAt: iso(session.createdAt)!, updatedAt: iso(session.updatedAt)!, ...(regionId === undefined ? {} : { regionId }) }; }
 
 export function createAuthFnAdminService(authFnConfig: AuthFnRuntimeConfig): AuthFnAdminService {
   const prepared = prepareCapabilityConfig(authFnConfig);
   const expectedNamespace = prepared.config.namespace ?? 'authfn';
+  const hasMultiRegion = prepared.config.plugins.some((plugin) => plugin.name === 'multiRegion');
+  const readRegionProfile = (id: string) => hasMultiRegion ? findRegionProfileByUserId(prepared.config, id) : null;
   const assertNamespace = (context: AdminOperationContext) => { if (context.scope.namespace !== undefined && context.scope.namespace !== expectedNamespace) throw new AdminError('forbidden', 'AuthFn is not bound to the active namespace.'); };
   const scopedUser = async (id: string, context: AdminOperationContext): Promise<AuthFnUserRecord> => {
     assertNamespace(context);
     const user = await findUserById(prepared.config, id); if (!user) throw new AdminError('not_found', 'AuthFn user not found.', { details: { id } });
     if (context.scope.region) {
-      const profile = await findRegionProfileByUserId(prepared.config, id);
+      const profile = await readRegionProfile(id);
       if (!profile || profile.regionId !== context.scope.region) throw new AdminError('not_found', 'AuthFn user not found in the active region.', { details: { id } });
     }
     return user;
   };
   return {
     async listUsers(input, context) { assertNamespace(context); const result = await listAuthFnAdminUsers(prepared.config, { ...input, regionId: context.scope.region }); return { items: result.users.map(userView), nextCursor: result.pageInfo.nextCursor ?? null }; },
-    async getUser(input, context) { const user = await scopedUser(input.id, context); const profile = await findRegionProfileByUserId(prepared.config, user.id); return { item: userView({ ...user, regionProfile: profile ? { regionId: profile.regionId, authority: profile.authority, domain: profile.domain } : undefined } as AuthFnAdminUserSummary) }; },
+    async getUser(input, context) { const user = await scopedUser(input.id, context); const profile = await readRegionProfile(user.id); return { item: userView({ ...user, regionProfile: profile ? { regionId: profile.regionId, authority: profile.authority, domain: profile.domain } : undefined } as AuthFnAdminUserSummary) }; },
     async deleteUser(input, context) { await scopedUser(input.id, context); await deleteAuthFnAdminUserById(prepared.config, prepared.hooks, { userId: input.id, actorId: context.actor.id }); return { deleted: true, id: input.id }; },
     async listSessions(input, context) { await scopedUser(input.userId, context); const records = await prepared.config.database.findMany<AuthFnSessionRecord>({ model: 'sessions', where: [{ field: 'userId', operator: 'eq', value: input.userId }], orderBy: [{ field: 'createdAt', direction: 'asc' }, { field: 'id', direction: 'asc' }], namespace: expectedNamespace }); const now = context.now ?? new Date(); return { items: records.filter((record) => !record.revokedAt && record.expiresAt > now).map((record) => sessionView(record, context.scope.region)) }; },
     async revokeSession(input, context) { await scopedUser(input.userId, context); return { item: sessionView(await revokeSessionById(prepared.config, input.id, { userId: input.userId }), context.scope.region) }; }
