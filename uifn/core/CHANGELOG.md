@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.56
+
+- Keep the core version aligned with the front door and registry CLI.
+
 ## 0.0.55
 
 - Keep the UIfn front door, Core and Registry aligned for the wrapped text and hover colours of buttons and badges.
-- Keep the core version aligned with the front door and registry CLI.
 
 ## 0.0.54
 

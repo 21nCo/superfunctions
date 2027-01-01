@@ -1,9 +1,12 @@
 # Changelog
 
+## 0.0.56
+
+- Use the matching core and registry CLI versions for the theme validation update.
+
 ## 0.0.55
 
 - Keep the UIfn front door, Core and Registry aligned for the wrapped text and hover colours of buttons and badges.
-- Use the matching core and registry CLI versions for the theme validation update.
 
 ## 0.0.54
 
