@@ -32,6 +32,8 @@ A rule's `check(file, ctx)` can pass a `suggestion` to `ctx.report()`. The findi
 | `string` | Advice in words. |
 | `{ replacement, exact }` | Text that can take the place of `match`. `exact` is `true` when the replacement keeps the value of the match, and `false` when it is only the nearest choice. |
 
+The rule passes this suggestion as `ctx.report({ match: 'p-[12px]', index, suggestion })`:
+
 ```ts
-ctx.report({ match: 'p-[12px]', index, suggestion: { replacement: 'p-uifn-3', exact: true } });
+const suggestion = { replacement: 'p-uifn-3', exact: true };
 ```
