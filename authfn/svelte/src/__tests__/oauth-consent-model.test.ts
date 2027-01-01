@@ -5,7 +5,7 @@ import { createAuthFnOAuthConsentStore } from '../index.js';
 
 const address = 'https://app.example.com';
 const request: AuthFnOAuthConsentRequest = {
-  client: { clientId: 'test-client', name: '<img src=x onerror=alert(1)>' },
+  client: { clientId: 'test-client', name: '<b>Example Client</b>' },
   resource: 'https://api.example.com',
   scopes: ['read', 'unknown'],
   params: { redirect_uri: address, client_id: 'test-client' },
@@ -117,7 +117,8 @@ describe('OAuth consent store with an app source', () => {
     ['http://[::1]:8765/cb', '[::1]:8765', undefined, true],
     ['http://localhost:8765/cb', 'localhost:8765', undefined, true],
     ['https://localhost.example.com/cb', 'localhost.example.com', undefined, false],
-    ['com.example.app:/callback', undefined, 'com.example.app', false]
+    ['com.example.app:/callback', undefined, 'com.example.app', false],
+    ['exampleapp://host.example/callback', undefined, 'exampleapp', false]
   ])('describes %s and accepts appended response parameters', async (uri, host, scheme, local) => {
     const { store, onRedirect } = setup(uri);
     await store.load();
@@ -126,9 +127,9 @@ describe('OAuth consent store with an app source', () => {
     expect(onRedirect).toHaveBeenCalledWith(uri + '?code=test-code');
   });
 
-  it('rejects a response that extends an existing query value', async () => {
+  it.each(['2&code=test-code', '&from=personal&code=test-code'])('protects the shown query from a suffix of %s', async (suffix) => {
     const uri = address + '/cb?from=docs';
-    const { store, onRedirect } = setup(uri, uri + '2&code=test-code');
+    const { store, onRedirect } = setup(uri, uri + suffix);
     await store.load();
     await store.allow();
     expect(get(store)).toMatchObject({ kind: 'fault', retryable: false });
@@ -161,15 +162,59 @@ it.each(['visible', 'opaque'])('opens the authorization request after a %s redir
   const redirect = type === 'visible' ? Response.redirect('https://login.example.com/') : Response.error();
   if (type === 'opaque') Object.defineProperty(redirect, 'type', { value: 'opaqueredirect' });
   const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(redirect);
-  const client = createAuthFnClient({ baseUrl: 'https://auth.example.com/auth', fetch: fetchImpl });
+  const baseUrl = 'https://auth.example.com/auth';
+  const onRequestMetric = vi.fn();
+  const client = createAuthFnClient({ baseUrl, fetch: fetchImpl, onRequestMetric });
   const onRedirect = vi.fn();
+  const query = new URLSearchParams({ client_id: 'test-client', state: '#'.repeat(2100) });
   const store = createAuthFnOAuthConsentStore(
-    createAuthFnOAuthConsentSource(client, new URLSearchParams({ client_id: 'test-client' })),
+    createAuthFnOAuthConsentSource(client, query),
     { onRedirect, onSignedOut: vi.fn() }
   );
   await store.load();
-  const authorizationUrl = 'https://auth.example.com/auth/oauth/authorize?client_id=test-client';
+  const authorizationUrl = `${baseUrl}/oauth/authorize?${query}`;
   expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(authorizationUrl, expect.objectContaining({ redirect: 'manual' }));
   expect(onRedirect).toHaveBeenCalledExactlyOnceWith(authorizationUrl);
+  expect(onRequestMetric).toHaveBeenCalledWith(expect.objectContaining({
+    url: baseUrl + '/oauth/authorize', path: '/oauth/authorize'
+  }));
   expect(get(store)).toEqual({ kind: 'leaving' });
+});
+
+it('requires a fresh consent read after the cookie session changes', async () => {
+  let csrf = 'test-first';
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => init?.method === 'GET'
+    ? Response.json(success(request))
+    : Response.json(success({ redirectTo: address + '?code=test-code' })));
+  const client = createAuthFnClient({ cookieAccessor: () => `authfn.csrf=${csrf}`, fetch: fetchImpl });
+  const onRedirect = vi.fn();
+  const onSignedOut = vi.fn();
+  const store = createAuthFnOAuthConsentStore(createAuthFnOAuthConsentSource(client, new URLSearchParams()), {
+    onRedirect, onSignedOut
+  });
+  await store.load();
+  csrf = 'test-second';
+  await store.allow();
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(onRedirect).not.toHaveBeenCalled();
+  expect(onSignedOut).toHaveBeenCalledOnce();
+  expect(get(store)).toEqual({ kind: 'signed-out' });
+  await store.load();
+  await store.allow();
+  expect(new Headers(fetchImpl.mock.calls[2][1]?.headers).get('x-authfn-csrf')).toBe(csrf);
+  expect(get(store)).toEqual({ kind: 'leaving' });
+});
+
+it('can reload from the signed-out callback after a JSON 401', async () => {
+  const fetchImpl = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ error: 'unauthorized' }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json(success(request)));
+  const client = createAuthFnClient({ fetch: fetchImpl });
+  const store = createAuthFnOAuthConsentStore(createAuthFnOAuthConsentSource(client, new URLSearchParams()), {
+    onRedirect: vi.fn(),
+    onSignedOut: () => store.load()
+  });
+  await store.load();
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(get(store)).toMatchObject({ kind: 'ready' });
 });

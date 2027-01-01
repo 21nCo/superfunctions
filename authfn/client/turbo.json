@@ -7,19 +7,22 @@
     "build": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/db/src/**"
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**"
       ]
     },
     "typecheck": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/db/src/**"
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**"
       ]
     },
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/packages/db/src/**"
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/authfn/oauth-provider/src/**"
       ]
     }
   }

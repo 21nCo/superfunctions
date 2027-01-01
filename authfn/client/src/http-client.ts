@@ -8,7 +8,7 @@ interface RequestOptions {
   path: string;
   body?: unknown;
   csrf?: boolean;
-  oauthConsent?: boolean;
+  oauthConsent?: URLSearchParams | Readonly<Record<string, string>>;
   /**
    * The body carries one-time secrets (a handoff code and verifier). The
    * body is serialized once, before anything is awaited, and its strings
@@ -21,6 +21,15 @@ interface RequestOptions {
   sensitiveBody?: boolean | 'password-change';
   /** Aborts the request; an aborted request settles as a transport error. */
   signal?: AbortSignal;
+}
+
+// A loaded consent decision belongs to the endpoint and cookie session that produced it.
+const consentSessions = new WeakMap<object, { endpoint: string; csrf?: string }>();
+export function snapshotConsentParams<T extends object>(params: T): Readonly<T> {
+  const snapshot = Object.freeze({ ...params });
+  const session = consentSessions.get(params);
+  if (session) consentSessions.set(snapshot, session);
+  return snapshot;
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -141,7 +150,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
     ): Promise<T | AuthFnErrorEnvelope> => {
       const headers = new Headers();
       const url = `${baseUrl}${request.path}`;
+      const loadConsent = request.method === 'GET' && request.oauthConsent;
+      const fetchUrl = loadConsent ? `${url}?${loadConsent}` : url;
       const startedAt = now();
+      let csrfToken: string | undefined;
 
       if (request.body !== undefined) {
         headers.set('content-type', 'application/json');
@@ -156,11 +168,14 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           headers.set('authorization', `Bearer ${bearerToken}`);
         }
 
-        if (request.csrf) {
-          const csrfToken = readCsrfToken(cookieAccessor, cookiePrefix);
-          if (csrfToken) {
-            headers.set('x-authfn-csrf', csrfToken);
+        if (request.csrf || loadConsent) {
+          csrfToken = readCsrfToken(cookieAccessor, cookiePrefix);
+          const loaded = request.oauthConsent && consentSessions.get(request.oauthConsent);
+          if (loaded && (loaded.endpoint !== url || loaded.csrf !== csrfToken)) {
+            return { ok: false, requestId: 'authfn-consent-session-changed',
+              error: { code: 'AUTHFN_UNAUTHENTICATED', message: 'Reload consent after switching sessions', retryable: false } };
           }
+          if (request.csrf && csrfToken) headers.set('x-authfn-csrf', csrfToken);
         }
 
         // An abort that came after the credential (in a microtask the await
@@ -168,7 +183,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         request.signal?.throwIfAborted();
         // A fetch that ignores the signal still settles at the abort; a
         // response that arrives after it is released, never returned.
-        response = await untilAborted(fetchImpl(url, {
+        response = await untilAborted(fetchImpl(fetchUrl, {
           method: request.method,
           headers,
           credentials,
@@ -215,6 +230,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         return buildTransportError(request.signal.reason);
       }
 
+      const details = { status: response.status, ...(request.oauthConsent
+        ? { retryAfter: response.headers.get('retry-after') ?? undefined } : {}) };
+      const retryable = response.status >= 500 || (!!request.oauthConsent && response.status === 429);
       const location = response.headers.get('location');
       // A browser answers a redirect it did not follow with an opaque
       // response: status 0 and no Location.
@@ -233,9 +251,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             message: 'Browser clients must use JSON callback mode or navigate directly for redirect-based auth flows',
             retryable: false,
             details: {
-              status: response.status,
-              ...(request.oauthConsent && request.method === 'GET'
-                ? { authorizationUrl: absoluteUrl(url) ?? url } : {}),
+              ...details,
+              ...(loadConsent ? { authorizationUrl: absoluteUrl(fetchUrl) ?? fetchUrl } : {}),
               ...(!request.oauthConsent && location ? { redirectTo: location } : {})
             }
           },
@@ -254,10 +271,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             error: {
               code: 'AUTHFN_INTERNAL_ERROR',
               message: `AuthFn returned an empty error response (${response.status})`,
-              retryable: response.status >= 500,
-              details: {
-                status: response.status
-              }
+              retryable,
+              details
             },
             requestId: response.headers.get('x-request-id') ?? 'authfn-empty'
           };
@@ -281,8 +296,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
                 code: parsed.error,
                 message: 'error_description' in parsed && typeof parsed.error_description === 'string'
                   ? parsed.error_description : 'OAuth consent request failed',
-                retryable: response.status === 429 || response.status >= 500 || parsed.error === 'temporarily_unavailable',
-                details: { status: response.status, retryAfter: response.headers.get('retry-after') ?? undefined }
+                retryable: retryable || parsed.error === 'temporarily_unavailable',
+                details
               },
               requestId: response.headers.get('x-request-id') ?? 'authfn-oauth-error'
             };
@@ -292,13 +307,21 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             error: {
               code: 'AUTHFN_INTERNAL_ERROR',
               message: `AuthFn returned an invalid JSON envelope (${response.status})`,
-              retryable: response.status >= 500,
-              details: {
-                status: response.status
-              }
+              retryable,
+              details
             },
             requestId: response.headers.get('x-request-id') ?? 'authfn-invalid-envelope'
           };
+        }
+        if (request.oauthConsent && !parsed.ok) {
+          const failure = parsed as AuthFnErrorEnvelope;
+          const { error } = failure;
+          return { ...failure, error: { ...error, retryable: error.retryable || retryable,
+            details: { ...error.details, ...details, authorizationUrl: undefined } } };
+        }
+        if (loadConsent && parsed.ok) {
+          const params = (parsed as { data?: { params?: object } }).data?.params;
+          if (params && typeof params === 'object') consentSessions.set(params, { endpoint: url, csrf: csrfToken });
         }
         return parsed as T | AuthFnErrorEnvelope;
       } catch {
@@ -309,10 +332,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             message: response.ok
               ? 'AuthFn returned a non-JSON response'
               : `AuthFn returned a non-JSON error response (${response.status})`,
-            retryable: response.status >= 500,
-            details: {
-              status: response.status
-            }
+            retryable,
+            details
           },
           requestId: response.headers.get('x-request-id') ?? 'authfn-non-json'
         };

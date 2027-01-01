@@ -14,9 +14,7 @@ type BuiltInAuthFnClient = AuthFnClient & AuthFnSocialHandoffClient & AuthFnPass
   AuthFnSessionReuseClient & AuthFnOAuthConsentClient;
 const AUTHORIZE_PATH = '/oauth/authorize';
 
-export function createAuthFnClient(
-  options: AuthFnClientOptions = {}
-): BuiltInAuthFnClient {
+export function createAuthFnClient(options: AuthFnClientOptions = {}) {
   return createAuthFnClientWithReuse(options, createSessionReuse(options.sessionReuse));
 }
 
@@ -34,10 +32,10 @@ export function createAuthFnClientWithReuse(
 
   return {
     loadOAuthConsent: (query) => http.requestJson({
-      method: 'GET', path: `${AUTHORIZE_PATH}?${query}`, oauthConsent: true
+      method: 'GET', path: AUTHORIZE_PATH, oauthConsent: query
     }),
     decideOAuthConsent: (params, decision) => http.requestJson({
-      method: 'POST', path: AUTHORIZE_PATH, oauthConsent: true, csrf: true, body: { ...params, decision }
+      method: 'POST', path: AUTHORIZE_PATH, oauthConsent: params, csrf: true, body: { ...params, decision }
     }),
     createTransportAuth: (input) =>
       createAuthFnSessionTransportAuth({
