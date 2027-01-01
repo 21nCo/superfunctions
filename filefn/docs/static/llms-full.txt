@@ -11379,6 +11379,8 @@ Framework-agnostic render-intent resolver utilities for filefn clients.
 npm install @filefn/viewer
 ```
 
+The npm package supports the direct examples on this page. The scoped cache setup, including `createViewerResolver(client, options)` and `resolveViewerSource({ resolver, ... })`, is unreleased and requires building `@filefn/viewer` and `@filefn/client` from the same source checkout.
+
 `@filefn/viewer` ships two helpers that sit on top of any `FileFnClientLike` instance:
 
 - `createViewerResolver(client, options?)` — wraps `client.resolveRenderable` and accepts an optional host-created descriptor cache.
@@ -11415,7 +11417,9 @@ interface FileFnClientLike {
 
 To opt in, create a dedicated `createDownloadDescriptorCache` for the resolver. With an active signed-in scope, remote `preview` and `download` requests go through this cache. Requests for the current version (no `versionId`) use the scoped loader every time. A pinned descriptor can be reused while it is ready, has a remote source and remains within its allowed lifetime. With no active scope, or for `thumbnail`, `full` or `preferLocal: true` requests, the resolver calls the client directly.
 
-The host supplies the session scope and credentials. Return `null` from `getScope` when signed out, and use a fresh session generation for each authenticated session so a scope change clears old entries and invalidates in-flight results. Select the FileFn authority, principal and optional tenant from trusted host state. The authenticated loader uses the request's scope-bound credentials, signal and `credentials` mode. If the cache has no `verifyBinding` callback, the loader must verify which session authorized the response and return that scope as `authenticatedScope`. If the host configures `verifyBinding` to verify the response's session binding, the loader may omit `authenticatedScope`. Copying the requested scope into an unverified response does not establish a binding.
+The host supplies the session scope and credentials. Select the FileFn authority, principal and optional tenant from trusted host state. Return `null` from `getScope` when signed out, and use a fresh session generation for each authenticated session. In `subscribeScope`, notify the cache synchronously after each change to that state and return a function that removes the listener. Each notification lets the cache clear old entries and invalidate in-flight results, including when the host switches away from a tenant and back between lookups.
+
+The authenticated loader uses the request's scope-bound credentials and `credentials` mode. It must honor the supplied abort signal and enforce its own deadline. The cache's `timeoutMs` is for the built-in transport only. If the cache has no `verifyBinding` callback, the loader must verify which session authorized the response and return that scope as `authenticatedScope`. If the host configures `verifyBinding` to verify the response's session binding, the loader may omit `authenticatedScope`. Copying the requested scope into an unverified response does not establish a binding.
 
 ```ts
 import {
@@ -11434,6 +11438,7 @@ import {
 // Supply these from your app's client, session and authenticated render transport.
 declare const client: FileFnClientLike;
 declare const getScope: () => PolledDownloadDescriptorCacheScope | null;
+declare const subscribeScope: (onScopeChange: () => void) => () => void;
 declare const getAuthHeaders: DownloadDescriptorAuthHeadersProvider;
 declare const loadAuthenticatedRender: DownloadDescriptorResolver<RenderDescriptor>;
 declare const fileId: string;
@@ -11443,6 +11448,7 @@ const resolver = createViewerResolver(client, {
   createDescriptorCache: ({ validate, shouldCache, wrapLoader }) =>
     createDownloadDescriptorCache({
       getScope,
+      subscribeScope,
       getAuthHeaders,
       validate,
       shouldCache,
