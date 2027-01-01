@@ -55,7 +55,7 @@
     "@filefn/processing": "0.4.4",
     "@superfunctions/storage-azure": "0.2.2",
     "@superfunctions/storage-gcs": "0.2.2",
-    "@superfunctions/storage-local": "0.3.1",
+    "@superfunctions/storage-local": "0.3.2",
     "@superfunctions/storage-minio": "0.2.2",
     "@superfunctions/storage-r2": "0.5.0",
     "@superfunctions/storage-s3": "0.2.2",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.57
+
+- Match the version of the UIfn installer and bare package.
+
 ## 0.0.56
 
 - Keep the core version aligned with the front door and registry CLI.

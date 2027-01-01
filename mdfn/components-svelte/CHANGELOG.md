@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- Update the exact pins for `@uifn/components-svelte`.
+
 ## 0.1.10
 
 - Update the exact `@uifn/components-svelte` dependency for stricter theme validation.

@@ -195,13 +195,13 @@ Resolve client/server state after long offline windows. TypeScript server only.
 
 ## POST /datafn/search
 
-Cross-resource search via the configured `SearchProvider`.
+Cross-resource search, answered by the database. The DB adapter must report native text search (`capabilities.operations.fulltext`).
 
 | | |
 | --- | --- |
 | **Body** | `{ query: string; resources?: string[]; limit?: number }` |
 | **Auth** | `authorize(ctx, "search", payload)` |
-| **Errors** | `DFQL_UNSUPPORTED` if no provider is configured, `INTERNAL` |
+| **Errors** | `DFQL_UNSUPPORTED` if the DB adapter has no native text search, `INTERNAL` |
 | **Response** | `{ results: Array<{ resource: string; id: string; score: number; snippet?: string }> }` |
 
 ## POST /datafn/rest/&lt;resource&gt;/&lt;id?&gt;

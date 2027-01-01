@@ -6,9 +6,7 @@ A rule pack for [`@superfunctions/lint`](../../packages/lint/README.md) that kee
 npm install --save-dev @uifn/lint @superfunctions/lint @superfunctions/project @uifn/theme-tailwind
 ```
 
-The pack checks the class strings that **your** `classes` function hands over; it brings no reader of source files yet. `file.facet('strings')` reads script literals, including strings that contain no classes. It skips markup and CSS and returns each literal in a join with `+`, `concat` or `join` separately.
-
-The example reads the `className` and `class` attributes of `.tsx` and `.jsx` files. Save it as `uifn-lint.ts` in a project whose `package.json` has `"type": "module"`, and run `node uifn-lint.ts`. It has no types of its own, so on a Node that cannot run `.ts` files, name it `uifn-lint.mjs`.
+The pack reads classes from source by default. Save this example as `uifn-lint.mjs` and run `node uifn-lint.mjs` from your project root.
 
 ```ts
 import { formatText, runLint } from '@superfunctions/lint';
@@ -18,17 +16,6 @@ import { createUtilityManifest } from '@uifn/theme-tailwind';
 
 const pack = createUifnPack({
   manifest: createUtilityManifest('uifn-light'),
-  classes: (file) => {
-    if (!/\.[jt]sx$/.test(file.path)) return [];
-    const attributes = /\bclass(?:Name)?=(?:(["'])([^]*?)\1|\{((?:[^{}]|\{[^{}]*\})*)\})/g;
-    return [...file.text.matchAll(attributes)].flatMap(({ 0: all, 2: text, 3: code, index }) => {
-      const start = index + all.indexOf(text ?? code);
-      // A class string, or code that puts a class together: hand over the source as it is.
-      if (text !== undefined || /[+`]/.test(code)) return [{ value: text ?? code, index: start }];
-      // Any other code: each string in it.
-      return [...code.matchAll(/(["'])(.*?)\1/g)].map((part) => ({ value: part[2], index: start + part.index + 1 }));
-    });
-  },
 });
 
 const project = await loadProject({ cwd: process.cwd() });
@@ -37,11 +24,21 @@ process.stdout.write(formatText(findings));
 if (findings.some(({ severity }) => severity === 'error')) process.exitCode = 1;
 ```
 
-`classes` gets a `file` (`path`, `source`, `text`, which is the source without comments, `comments` and `facet(name)`) and returns `[{ value, index, offsets? }]`: the text to check, where it starts in the source, and, when the text is not a copy of the source, where each character of it is. For a class that code puts together, return its source text: `className={'bg-' + color}` is then reported.
-
-The example is short, not complete. It does not see classes kept in a variable or an object, or an attribute with braces nested more than one deep. In an expression with `+` or a template literal, it misses a class inside a call such as `cn(…)`.
-
 Without the last line, the script exits with 0 whatever it finds. `formatJson(findings)` from `@superfunctions/lint` gives the machine-readable form. The three `info` notes on `package.json` ask you to confirm `lint`, `project` and `uifn` in `lint.adopt` or `lint.decline`; they are not about your classes. Lint runs on macOS and Linux only.
+
+## Source reading
+
+The reader supports TypeScript, JavaScript, JSX, TSX, Svelte, Vue, Astro, HTML and CSS. The UIfn pack requests HTML and CSS in addition to the lint engine's default file types.
+
+- Classes come from literal `class` and `className` attributes, including string and template literals used as attribute expressions, Svelte `class:` directives, quoted Vue `:class` strings, arrays and object keys, and CSS `@apply`.
+- Configured helper calls contribute literal arguments, array items and object keys, including the class values in supported `cva` and `tv` recipe fields. In Vue, these calls are also read in bindings, event handlers and interpolations.
+- Styles include quoted inline `style` declarations, inline `style={{…}}` object properties, and Svelte `style:` directives. The reader also finds `var(--uifn-…)` references in CSS, supported inline styles and Tailwind arbitrary values.
+
+`extract(filePath, source)` from `@uifn/lint` returns `{ classes, styles }` without running any rules. It accepts an optional third argument with `classHelpers`. Entries include a zero-based source `index`, one-based `line` and `column`, and an `offsets` map when needed to locate decoded text. The pack exposes the same entries via `file.facet('classes')` and `file.facet('styles')`. Style entries distinguish declarations, which carry `property`, `valueIndex` and `literal`, from variable references. The built-in rules check the classes facet.
+
+The reader skips comments, unrelated strings and helper calls with explicit type arguments. It does not resolve variables or evaluate arbitrary expressions that build class or custom property names.
+
+To supply your own class entries, pass `classes: (file) => entries`. Each entry has `value` and the zero-based source `index`, plus optional `offsets` mapping each character and the end of the value to the source. For dynamically assembled classes, supply the source text or a literal with `${}` placeholders.
 
 ## Rules
 
@@ -65,7 +62,8 @@ When the kind of value is clear, the message can name a token as an example and 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `manifest` | required | The utilities that classes may use |
-| `classes` | required | Finds the class strings of a file |
+| `classes` | Built-in reader | Replaces the classes facet with your own reader |
+| `classHelpers` | `cn`, `clsx`, `classnames`, `cva`, `tv`, `twMerge` | Replaces the helper names used by the built-in reader. Pass `[]` to skip helper calls |
 | `allowArbitrary` | `LAYOUT_UTILITIES`: `grid-cols`, `grid-rows`, `aspect`, `z`, `translate-*`, `content` | Utilities that may have a value in brackets. Your list replaces the default. Write an arbitrary property as `[mask-type]` |
 | `knownVariables` | `[]` | Additional `--uifn-*` variables the app uses |
 

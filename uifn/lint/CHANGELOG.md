@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3
+
+- Add `extract()` and default class and style facets for source files, including HTML and CSS. Custom class readers still work.
+
 ## 0.0.2
 
 - Update the UIfn dependency pins for stricter theme validation.

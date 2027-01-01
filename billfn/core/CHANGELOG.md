@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- A trial stays used for the account and plan family it was offered for, also
+  after expiration, cancellation or a plan change, once one verified provider
+  record shows it, names its checkout and shows the offered product. A failed
+  first payment alone leaves the trial available. A late provider record can
+  record a trial without moving the subscription's state. A customer whose trial
+  started before this version, or without an offer that BillFn stored, may get
+  at most one more trial. An adapter that sets `checkoutTrialOverride` has to
+  name the checkout and the product in its records.
+- A restore no longer completes an open checkout that only the caller named and
+  the purchase did not pay for.
+
 ## 0.10.2
 
 - For providers other than Apple, a plan that the provider has already changed

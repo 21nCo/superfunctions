@@ -142,7 +142,7 @@ In sync mode, this gives local-first behavior once resource hydration is ready.
 }
 ```
 
-The server validates these options and forwards them to the configured search provider. Top-level `temporal` and per-resource `temporalByResource` clauses are compiled into per-resource date filters (resolved against the actor's `datafnTimezoneChange` history) before search executes.
+The server validates these options and searches the database: a record is found when one of its text fields contains the whole query. Upper and lower case may count, depending on the database; on PostgreSQL they count at present. `prefix`, `fuzzy` and `fieldBoosts` are accepted, but they may have no effect here. The DB adapter must report native text search; otherwise the endpoint returns `DFQL_UNSUPPORTED`, and `search` in a query of one resource still uses the configured search provider. Top-level `temporal` and per-resource `temporalByResource` clauses are compiled into per-resource date filters (resolved against the actor's `datafnTimezoneChange` history) before search executes.
 
 ## Setting Up a Search Provider
 

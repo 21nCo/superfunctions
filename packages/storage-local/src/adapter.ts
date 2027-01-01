@@ -1,12 +1,61 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, lstat, stat, unlink, realpath, rename } from 'node:fs/promises';
+import { mkdir, lstat, readdir, stat, unlink, realpath, rename } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { dirname, join, normalize, resolve, isAbsolute, relative } from 'node:path';
+import { dirname, join, normalize, resolve, isAbsolute, relative, sep } from 'node:path';
 import type { StorageAdapter, StorageAdapterCapabilities, StorageObjectStat } from '@superfunctions/storage';
-import { createNotFoundError } from '@superfunctions/storage/internal/errors';
+import { createNotFoundError, createStorageError } from '@superfunctions/storage/internal/errors';
 
 export interface LocalStorageConfig {
   rootDir: string;
+}
+
+const canonicalStorageKey = Symbol.for('@superfunctions/storage-local/canonical-key');
+
+/** Folds letter case and Unicode form to recognize ordinary spelling changes from realpath. */
+const foldName = (name: string) => name.normalize('NFC').toLowerCase().toUpperCase().normalize('NFC');
+
+const isMissing = (err: unknown) => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+
+/** `answer`, or null when there is no such file. Any other failure says nothing about the file and is thrown. */
+const orMissing = <T>(answer: Promise<T>): Promise<T | null> =>
+  answer.catch((err: unknown) => {
+    if (isMissing(err)) return null;
+    throw err;
+  });
+
+const statEntry = (path: string) => orMissing(lstat(path, { bigint: true }));
+
+/** Directory entries looked at at once. */
+const LISTING_BATCH = 64;
+
+/**
+ * The name `dir` lists for its entry `name`, or null when it has none. Linux's
+ * realpath() keeps the caller's spelling, also on a mount that ignores part of a
+ * name: letter case, Unicode form, some characters, a period at the end, or that
+ * it is a short name. No rule here says which names are safe from that: the
+ * directory is always read, and an entry that opens but is not listed is found by
+ * its identity. Multiple directory entries can share an identity through hard links.
+ */
+async function listedName(dir: string, name: string): Promise<string | null> {
+  const path = join(dir, name);
+  const own = await statEntry(path);
+  if (own === null) return null;
+  const listed = await orMissing(readdir(dir));
+  if (listed === null) return null;
+  if (listed.includes(name)) return name;
+  const matches: string[] = [];
+  for (let index = 0; index < listed.length && matches.length < 2; index += LISTING_BATCH) {
+    const batch = listed.slice(index, index + LISTING_BATCH);
+    const entries = await Promise.all(batch.map((entry) => statEntry(join(dir, entry))));
+    matches.push(...batch.filter((_, at) => entries[at]?.ino === own.ino && entries[at]?.dev === own.dev));
+  }
+  const current = await statEntry(path);
+  if (current === null) return null;
+  if (matches.length === 1 && current.ino === own.ino && current.dev === own.dev) return matches[0];
+  throw createStorageError('Cannot tell which directory entry the key names', 'STORAGE_KEY_AMBIGUOUS');
 }
 
 export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAdapter {
@@ -17,11 +66,9 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
 
   async function getResolvedRoot(): Promise<string> {
     if (resolvedRoot === null) {
-      try {
-        resolvedRoot = await realpath(normalizedRoot);
-      } catch {
-        resolvedRoot = normalizedRoot;
-      }
+      resolvedRoot = await orMissing(realpath(normalizedRoot));
+      // Not there yet: asked again once it is, since it may lie behind a symlink.
+      if (resolvedRoot === null) return normalizedRoot;
     }
     return resolvedRoot;
   }
@@ -54,7 +101,7 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
     const separator = process.platform === 'win32' ? /[\\/]/ : /\//;
     for (const segment of key.split(separator)) {
       if (segment === '.' || segment === '..') {
-        throw new Error('Invalid key: path traversal detected (dot segment)');
+        throw createStorageError('Invalid key: path traversal detected (dot segment)', 'STORAGE_INVALID_KEY');
       }
     }
 
@@ -99,33 +146,58 @@ export function createLocalStorageAdapter(config: LocalStorageConfig): StorageAd
     }
   }
 
+  /**
+   * The one spelling of a key: without the separators normalize() drops and,
+   * where the file system ignores part of a name, with the names on disk; the
+   * part of the path that does not exist yet keeps its own. A symbolic link
+   * keeps its own name. The lookup reports whether it found the entire path.
+   */
+  async function storedKey(key: string): Promise<{ key: string; exists: boolean }> {
+    const root = await getResolvedRoot();
+    const names = normalize(key).split(sep).filter((name) => name !== '');
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      // Here realpath() answers with the names on disk.
+      for (let length = names.length; length > 0; length -= 1) {
+        const own = names.slice(0, length);
+        const real = await orMissing(realpath(join(root, ...own)));
+        if (real === null) continue;
+        const onDisk = relative(root, real).split(sep);
+        if (foldName(onDisk.join('/')) === foldName(own.join('/'))) {
+          return { key: [...onDisk, ...names.slice(length)].join('/'), exists: length === names.length };
+        }
+        // Through a symbolic link, or a spelling no fold covers: name by name.
+        break;
+      }
+    }
+    for (let index = 0; index < names.length; index += 1) {
+      const listed = await listedName(join(root, ...names.slice(0, index)), names[index]);
+      if (listed === null) return { key: names.join('/'), exists: false };
+      names[index] = listed;
+    }
+    return { key: names.join('/'), exists: true };
+  }
+
   return {
     name: 'local',
     capabilities,
 
-    async statObject({ key }): Promise<StorageObjectStat> {
-      const filePath = resolvePath(key);
+    /**
+     * `key` in the answer, or in the not-found error, is the key's one spelling
+     * (see storedKey). `Key` in that error is the key as asked, given only for a
+     * certain miss: without the root folder nothing is known about the file.
+     */
+    async statObject({ key: requestedKey }: { key: string }): Promise<StorageObjectStat> {
+      const filePath = resolvePath(requestedKey);
 
-      try {
-        await validateResolvedPath(filePath);
-        const stats = await stat(filePath);
-
-        if (!stats.isFile()) {
-          throw createNotFoundError(undefined, key);
-        }
-
-        return {
-          key,
-          size: stats.size,
-          lastModifiedAt: stats.mtime.toISOString(),
-        };
-      } catch (err: unknown) {
-        if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
-          const root = await stat(normalizedRoot).catch(() => undefined);
-          throw createNotFoundError(undefined, root?.isDirectory() ? key : undefined);
-        }
-        throw err;
+      const stats = await orMissing(validateResolvedPath(filePath).then(() => stat(filePath)));
+      const { key, exists } = await storedKey(requestedKey);
+      if (!stats?.isFile() || !exists) {
+        const root = await stat(normalizedRoot).catch(() => undefined);
+        throw Object.assign(createNotFoundError(undefined, root?.isDirectory() ? requestedKey : undefined), { key });
       }
+      const result = { key, size: stats.size, lastModifiedAt: stats.mtime.toISOString() };
+      // The spelling is relative to the key this adapter received.
+      return key === requestedKey ? result : Object.assign(result, { [canonicalStorageKey]: { requestedKey, key } });
     },
 
     async deleteObject(input: { key: string }): Promise<void> {

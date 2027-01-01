@@ -7,18 +7,25 @@ import {
   type DatafnTemporalClause,
   type DatafnTemporalConfig,
 } from "@datafn/core";
-import type { SearchProvider } from "../search-provider.js";
 import type { DatafnLogger } from "../logger.js";
 import { getBodyFromContext } from "../http/json.js";
 import { okResponse, errorResponse } from "../http/errors.js";
-import { executeCrossResourceSearch } from "../execution/search/cross-resource.js";
 import { DatafnExecutionError } from "../execution/errors.js";
 import {
+  assertNotAborted,
   executeDbNativeCrossResourceSearch,
   NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
 } from "../execution/search/native-fallback.js";
+import { hasPredicateField } from "../execution/query/filters.js";
+import { scopeSearchReads } from "../execution/search/caller-reads.js";
+import { resolveSchemaFields } from "../execution/search/search-policy.js";
 import { runBeforeSearch } from "../plugins/run-hooks.js";
-import { getDatafnMultiRegionRuntimeConfig } from "../plugins/multi-region.js";
+import { validateQueryAuthz, type AuthzOptions } from "../validation/authz.js";
+import type { createQueryHandler } from "./query.js";
+
+/** For a server with a search provider, which can still answer `search` in a query of one type. */
+const SINGLE_TYPE_SEARCH_MESSAGE =
+  "Search across types needs a DB adapter with native search support. Search one type at a time with `search` in a query";
 
 function analyzeFilterComplexity(
   node: unknown,
@@ -174,12 +181,13 @@ export function createSearchHandler(
   validatedSchema: DatafnSchema,
   extractNamespace: (ctx: any) => Promise<string>,
   extractActorId: ((ctx: any) => Promise<string | undefined>) | undefined,
+  resolveRecordAccess: ReturnType<typeof createQueryHandler>["resolveShareableAccessIds"],
   db?: Adapter,
   plugins: DatafnPlugin[] = [],
-  searchProvider?: SearchProvider,
+  hasSearchProvider = false,
   logger?: DatafnLogger,
+  authzOptions: AuthzOptions = {},
 ) {
-  const multiRegionRuntime = getDatafnMultiRegionRuntimeConfig(plugins);
   return async (req: Request, ctx?: { parsedBody?: unknown }): Promise<Response> => {
     const parseResult = await getBodyFromContext(req, ctx);
     if (!parseResult.ok) {
@@ -389,6 +397,7 @@ export function createSearchHandler(
         namespace,
         schema: validatedSchema,
       });
+      assertNotAborted(req.signal);
       const searchParams = {
         query,
         resources: Array.isArray(raw.resources) ? (raw.resources as string[]) : undefined,
@@ -404,30 +413,53 @@ export function createSearchHandler(
         signal: req.signal,
       };
 
-      const results = searchProvider
-        ? await executeCrossResourceSearch(
-            searchParams,
-            searchProvider,
-            db,
-            validatedSchema,
-            namespace,
-            logger,
-            multiRegionRuntime,
-          )
-        : await executeDbNativeCrossResourceSearch(
-            searchParams,
-            db,
-            validatedSchema,
-            namespace,
-            logger,
-          );
+      // The fields each searched type may return and match on, checked as in a query of the type.
+      const fields = new Map<string, ReadonlySet<string>>();
+      const allowUnknownResources = authzOptions.allowUnknownResources === true;
+      for (const resource of validatedSchema.resources) {
+        const { name } = resource;
+        if (searchParams.resources && !searchParams.resources.includes(name)) continue;
+        // A name the type does not have finds and returns nothing: checked as `id`, which is always readable.
+        const own = (list?: string[]) =>
+          list?.map((field) => hasPredicateField(validatedSchema, resource, field) ? field : "id");
+        const check = validateQueryAuthz(
+          {
+            resource: name,
+            select: own(searchParams.select),
+            filters: normalizedFilters?.[name],
+            search: { fields: own(searchParams.fields) },
+          },
+          validatedSchema,
+          authzOptions,
+        );
+        const allowed = resolveSchemaFields(validatedSchema, resource, allowUnknownResources);
+        if (!check.ok) {
+          if (!allowed && !searchParams.resources) continue;
+          return errorResponse({ code: check.code, message: check.message, details: { path: check.path } }, 403);
+        }
+        fields.set(name, new Set(allowed!.readable));
+      }
+      const principals = new Map<string, Promise<string[]>>();
+      const readDb = scopeSearchReads(db, validatedSchema, {
+        fields,
+        searchFields: searchParams.fields,
+        metadata: isPlainObject(raw.metadata) ? raw.metadata : undefined,
+        resolveAccess: (resource) => resolveRecordAccess(resource, namespace, actorId, principals),
+      });
+      const results = await executeDbNativeCrossResourceSearch(
+        searchParams,
+        readDb,
+        validatedSchema,
+        namespace,
+        logger,
+      );
 
       return okResponse(results);
     } catch (err) {
       if (err instanceof DatafnExecutionError) {
         return errorResponse({
           code: err.code,
-          message: err.message,
+          message: hasSearchProvider && err.code === "DFQL_UNSUPPORTED" ? SINGLE_TYPE_SEARCH_MESSAGE : err.message,
           details: err.details,
         }, err.code === "INTERNAL" ? 500 : 400);
       }
@@ -439,7 +471,7 @@ export function createSearchHandler(
           details: { path: "$" },
         }, 500);
       }
-      if (!searchProvider) {
+      if (!hasSearchProvider) {
         return errorResponse({
           code: "DFQL_UNSUPPORTED",
           message: NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE,
