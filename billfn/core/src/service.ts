@@ -8270,6 +8270,16 @@ async function processParsedWebhookEvent(
     provider: providerName,
     state,
     checkoutReferenceId: event.checkoutReferenceId
+  }).catch(async (error) => {
+    // The checkout's price left the catalog: the delivery fails, but its record can still prove the checkout's trial.
+    if (event.signatureVerified && (isBillFnNotFoundError(error) || hasErrorCode(error, 'BILLFN_CATALOG_PRICE_NOT_FOUND'))) {
+      const checkout = await findCheckoutSessionByProviderRef(
+        deps, providerName, state.providerSubscriptionId, state.providerChargeId, event.checkoutReferenceId);
+      if (checkout) await recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: checkout.billingAccountId, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+      });
+    }
+    throw error;
   });
   if (!projection) {
     const outcome = await bootstrapOrStoreUnlinkedWebhookEvent(deps, providerName, event, state);

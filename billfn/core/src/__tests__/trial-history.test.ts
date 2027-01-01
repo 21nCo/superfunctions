@@ -188,6 +188,17 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
+  it('records the trial of an open checkout whose price left the catalog when the delivery fails', async () => {
+    const env = await setup();
+    const { checkoutSession } = await env.checkout();
+    const retired = env.server(true, env.catalog.plans.filter((plan) => plan.planKey !== 'basic'));
+    await expect(env.deliver(observation('active'), later, retired, checkoutSession.providerCheckoutId))
+      .rejects.toThrow('Plan not found: basic');
+    expect(await env.subscriptions()).toEqual([]);
+    expect(await env.checkouts()).toMatchObject([{ status: 'requires_action' }]);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
   it('records a superseded live trial read without moving the subscription', async () => {
     const env = await setup();
     const first = await env.checkout();
