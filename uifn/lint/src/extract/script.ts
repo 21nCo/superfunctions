@@ -1,6 +1,6 @@
 import { lex, type Entry, type Lexed, type Range } from '@superfunctions/lint';
 
-const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|\S/gu;
+const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|\S/gu;
 const WHITESPACE = /\s*/y;
 const CLOSE: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
 
@@ -16,9 +16,11 @@ export interface Property {
   name: string;
   index: number;
   range: Range;
-  literal?: Entry;
+  literals: Entry[];
   static: boolean;
 }
+
+type ClassObjects = 'none' | 'keys' | 'values';
 
 /** Reads just literals, balanced containers and their comma-separated items. */
 export function scriptSites({ code, strings }: Lexed) {
@@ -75,48 +77,99 @@ export function scriptSites({ code, strings }: Lexed) {
     return after > first + 1 && tokens[first].text === text && tokens[first].after === after;
   }
 
-  function* keys(first: number, after: number): Generator<{ key: Token; value: Range }> {
+  function* keys(first: number, after: number, shorthand = false): Generator<{ key: Token; value: Range }> {
     if (!isContainer(first, after, '{')) return;
     for (const [start, end] of items(first + 1, after - 1)) {
       const key = tokens[start];
-      if (tokens[start + 1]?.text !== ':' || start + 2 >= end) continue;
-      if (key.literal ? key.text !== '`' : /^[\p{ID_Start}$_]/u.test(key.text)) yield { key, value: [start + 2, end] };
-    }
-  }
-
-  function classes(first: number, after: number, containers: boolean, found: Entry[]) {
-    const pending: Range[] = [[first, after]];
-    while (pending.length) {
-      const [start, end] = pending.pop()!;
-      const literal = tokens[start].literal;
-      if (literal && end === tokens[start].after) found.push(literal);
-      else if (containers && isContainer(start, end, '[')) {
-        for (const item of items(start + 1, end - 1)) pending.push(item);
-      } else if (containers) {
-        for (const { key } of keys(start, end)) found.push(key.literal ?? { value: key.text, index: key.start });
+      const identifier = /^[\p{ID_Start}$_]/u.test(key.text);
+      if (shorthand && identifier && end === start + 1) yield { key, value: [end, end] };
+      else if (tokens[start + 1]?.text === ':' && start + 2 < end && (identifier || (key.literal && key.text !== '`'))) {
+        yield { key, value: [start + 2, end] };
       }
     }
   }
 
-  function recipe(first: number, after: number, found: Entry[]) {
+  /** Return only possible result operands, skipping conditions and non-result subexpressions. */
+  function resultParts(start: number, end: number): Range[] {
+    if (isContainer(start, end, '(')) return [[start + 1, end - 1]];
+    let question = -1;
+    let nested = 0;
+    let operand = start;
+    const parts: Range[] = [];
+    for (let index = start; index < end; index = tokens[index].after) {
+      const { text } = tokens[index];
+      if (question === -1) {
+        if (text === '?') question = index;
+        else if (text === '&&') operand = index + 1;
+        else if (text === '||' || text === '??') {
+          parts.push([operand, index]);
+          operand = index + 1;
+        }
+      } else if (text === '?') nested++;
+      else if (text === ':' && nested-- === 0) return [[question + 1, index], [index + 1, end]];
+    }
+    if (question !== -1 || (parts.length === 0 && operand === start)) return [];
+    parts.push([operand, end]);
+    return parts;
+  }
+
+  function* results(first: number, after: number): Generator<Range> {
+    const pending: Range[] = [[first, after]];
+    while (pending.length) {
+      const [start, end] = pending.pop()!;
+      if (start >= end) continue;
+      const parts = resultParts(start, end);
+      if (parts.length) for (const part of parts) pending.push(part);
+      else yield [start, end];
+    }
+  }
+
+  function resultLiterals(first: number, after: number): Entry[] {
+    const found: Entry[] = [];
+    for (const [start, end] of results(first, after)) {
+      const { literal, after } = tokens[start];
+      if (literal && end === after) found.push(literal);
+    }
+    return found;
+  }
+
+  function classes(first: number, after: number, objects: ClassObjects, found: Entry[]) {
+    const pending: Range[] = [[first, after]];
+    while (pending.length) {
+      for (const [start, end] of results(...pending.pop()!)) {
+        const literal = tokens[start].literal;
+        if (literal && end === tokens[start].after) found.push(literal);
+        else if (objects !== 'none' && isContainer(start, end, '[')) {
+          for (const item of items(start + 1, end - 1)) pending.push(item);
+        } else if (objects === 'keys') {
+          for (const { key } of keys(start, end, true)) found.push(key.literal ?? { value: key.text, index: key.start });
+        } else if (objects === 'values') {
+          for (const { value } of keys(start, end)) pending.push(value);
+        }
+      }
+    }
+  }
+
+  function recipe(first: number, after: number, helper: 'cva' | 'tv', found: Entry[]) {
+    const variantObjects = helper === 'tv' ? 'values' : 'keys';
     for (const { key, value: [start, end] } of keys(first, after)) {
       switch (key.literal?.value ?? key.text) {
         case 'base':
-          classes(start, end, true, found);
+          classes(start, end, 'keys', found);
           break;
         case 'slots':
-          for (const { value: [from, to] } of keys(start, end)) classes(from, to, true, found);
+          for (const { value: [from, to] } of keys(start, end)) classes(from, to, 'keys', found);
           break;
         case 'variants':
           for (const { value: [from, to] } of keys(start, end)) {
-            for (const { value: [begin, finish] } of keys(from, to)) classes(begin, finish, true, found);
+            for (const { value: [begin, finish] } of keys(from, to)) classes(begin, finish, variantObjects, found);
           }
           break;
         case 'compoundVariants':
         case 'compoundSlots':
           if (isContainer(start, end, '[')) for (const [from, to] of items(start + 1, end - 1)) {
             for (const { key: property, value: [begin, finish] } of keys(from, to)) {
-              if (/^class(?:Name)?$/.test(property.literal?.value ?? property.text)) classes(begin, finish, true, found);
+              if (/^class(?:Name)?$/.test(property.literal?.value ?? property.text)) classes(begin, finish, variantObjects, found);
             }
           }
           break;
@@ -134,8 +187,8 @@ export function scriptSites({ code, strings }: Lexed) {
         if (literal || !helpers.has(text) || open?.text !== '(' || open.after === index + 2 ||
           previous === '.' || previous === 'function' || previous === 'new') continue;
         for (const [from, to] of items(index + 2, open.after - 1)) {
-          if ((text === 'cva' || text === 'tv') && isContainer(from, to, '{')) recipe(from, to, found);
-          else classes(from, to, true, found);
+          if ((text === 'cva' || text === 'tv') && isContainer(from, to, '{')) recipe(from, to, text, found);
+          else classes(from, to, 'keys', found);
         }
       }
       return found;
@@ -143,18 +196,20 @@ export function scriptSites({ code, strings }: Lexed) {
     classExpression(range: Range, containers = false) {
       const found: Entry[] = [];
       const span = inside(range);
-      if (span) classes(...span, containers, found);
+      if (span) classes(...span, containers ? 'keys' : 'none', found);
       return found;
     },
     styleObject(range: Range): Property[] {
       const span = inside(range);
       if (!span) return [];
-      return [...keys(...span)].map(({ key, value: [start, end] }) => {
+      return [...keys(...span, true)].map(({ key, value: [start, end] }) => {
+        const name = key.literal?.value ?? key.text;
+        const index = key.literal?.index ?? key.start;
+        if (start === end) return { name, index, range: [key.start, key.end], literals: [], static: false };
         const value = tokens[start];
         const literal = end === value.after ? value.literal : undefined;
         return {
-          name: key.literal?.value ?? key.text, index: key.literal?.index ?? key.start,
-          range: [value.start, tokens[end - 1].end], literal,
+          name, index, range: [value.start, tokens[end - 1].end], literals: resultLiterals(start, end),
           static: literal ? value.text !== '`' || !literal.value.includes('${}') :
             (end === start + 1 && /^\d/.test(value.text)) ||
             (end === start + 2 && /^[+-]$/.test(value.text) && /^\d/.test(tokens[start + 1].text)),
@@ -165,12 +220,16 @@ export function scriptSites({ code, strings }: Lexed) {
       const span = inside(range);
       if (span && span[1] === tokens[span[0]].after) return tokens[span[0]].literal;
     },
+    expressionLiterals(range: Range): Entry[] {
+      const span = inside(range);
+      return span ? resultLiterals(...span) : [];
+    },
   };
 }
 
-export function vueClassExpression(value: string, offset: number): Entry[] {
-  const lexed = lex(value, 'script');
-  return scriptSites(lexed).classExpression([0, value.length], true).map(entry => ({
+export function vueClassExpression(value: string, offset: number, helpers: ReadonlySet<string>): Entry[] {
+  const sites = scriptSites(lex(value, 'script'));
+  return sites.classExpression([0, value.length], true).concat(sites.helperClasses(helpers)).map(entry => ({
     value: entry.value,
     index: offset + entry.index,
     ...(entry.offsets && { offsets: entry.offsets.map(index => offset + index) }),

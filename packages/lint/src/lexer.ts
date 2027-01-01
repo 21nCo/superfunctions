@@ -31,7 +31,12 @@ export type Range = readonly [start: number, end: number];
 export interface SourceAttribute {
   name: string;
   index: number;
-  value?: { kind: 'quoted' | 'expression' | 'unquoted'; range: Range };
+  value?: {
+    kind: 'quoted' | 'expression' | 'unquoted';
+    range: Range;
+    /** Script ranges inside a quoted Svelte attribute, excluding the braces. */
+    expressions?: Range[];
+  };
 }
 
 export interface LexOptions {
@@ -56,6 +61,8 @@ const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ATTRIBUTE_NAME = /[^\s"'=<>{}/`]+/y;
 const UNQUOTED_VALUE = /[^\s"'=<>`]+/y;
 const SPACE = /\s*/y;
+const ASTRO_OPEN = /^\s*---[ \t]*\r?\n/;
+const ASTRO_CLOSE = /^---[ \t]*\r?$/gm;
 const MARKUP_SITE = /<!--|<(?=[a-zA-Z])|\{/g;
 const BLOCK_HEAD = /(?:[#:]\w+\s*|@\w+\s*)/y;
 const BLOCK_CLOSE = /\/\w+\s*\}/y;
@@ -185,14 +192,31 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
       index = matchEnd(SPACE, index + 1, end);
       const char = source[index];
       if (char === '"' || char === "'") {
-        const close = source.indexOf(char, index + 1);
+        const start = index + 1;
+        const expressions: Range[] = [];
+        let close = start;
+        if (sites === 'svelte' && !jsxTag) {
+          for (; close < end && source[close] !== char; close++) {
+            if (source[close] !== '{') continue;
+            const stop = expression(close);
+            if (stop === -1) return;
+            expressions.push([close + 1, stop]);
+            close = stop;
+          }
+        } else close = source.indexOf(char, start);
         if (close === -1 || close >= end) return;
-        attribute.value = { kind: 'quoted', range: [index + 1, close] };
+        attribute.value = { kind: 'quoted', range: [start, close], ...(expressions.length && { expressions }) };
         index = close + 1;
       } else if (char === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
         const close = expression(index);
         if (close === -1) return;
         attribute.value = { kind: 'expression', range: [index + 1, close] };
+        index = close + 1;
+      } else if (char === '`' && sites === 'astro' && !jsxTag) {
+        const close = scanTemplate(index, end);
+        if (close === -1) return;
+        scripts.push([index, close + 1]);
+        attribute.value = { kind: 'expression', range: [index, close + 1] };
         index = close + 1;
       } else {
         const close = matchEnd(UNQUOTED_VALUE, index, end);
@@ -424,11 +448,16 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
   }
 
   function scanMarkupSites(): void {
-    const frontmatter = sites === 'astro' && /^\s*---[ \t]*\r?\n([^]*?)^---/m.exec(source);
     let end = 0;
-    if (frontmatter && frontmatter.index === 0) {
-      end = frontmatter[0].length;
-      addScript(end - 3 - frontmatter[1].length, end - 3);
+    const frontmatter = sites === 'astro' && ASTRO_OPEN.exec(source);
+    if (frontmatter) {
+      const start = frontmatter[0].length;
+      ASTRO_CLOSE.lastIndex = start;
+      const close = ASTRO_CLOSE.exec(source);
+      if (close) {
+        addScript(start, close.index);
+        end = ASTRO_CLOSE.lastIndex;
+      }
     }
     while (end < source.length) {
       MARKUP_SITE.lastIndex = end;
@@ -462,9 +491,9 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
           continue;
         }
         end = tag.close;
-        const name = open[1].toLowerCase();
+        const name = sites === 'html' ? open[1].toLowerCase() : open[1];
         if (tag.selfClosing || !['script', 'style', 'textarea', 'title'].includes(name)) continue;
-        const closingTag = new RegExp(`</${name}(?=[\\s>])`, 'gi');
+        const closingTag = new RegExp(`</${name}(?=[\\s>])`, sites === 'html' ? 'gi' : 'g');
         closingTag.lastIndex = end;
         const close = closingTag.exec(source)?.index ?? source.length;
         if (name === 'script') addScript(end, close);

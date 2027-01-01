@@ -1,4 +1,4 @@
-import { lex, type Entry } from '@superfunctions/lint';
+import { lex, type Entry, type Range } from '@superfunctions/lint';
 
 export interface StyleDeclaration extends Entry {
   kind: 'declaration';
@@ -31,13 +31,25 @@ function readVariables(code: string, start: number, offsets?: number[]): StyleVa
   });
 }
 
+/** Replace Svelte expressions (including braces) with CSS-safe text of the same length. */
+export function maskExpressions(source: string, offset: number, expressions: readonly Range[]): string {
+  let masked = '';
+  let start = 0;
+  for (const [from, to] of expressions) {
+    masked += source.slice(start, from - offset - 1) + '_' + source.slice(from - offset, to - offset + 1).replace(/[^\r\n]/g, ' ');
+    start = to - offset + 1;
+  }
+  return masked + source.slice(start);
+}
+
 /** Read declarations in a style attribute and @apply in a stylesheet. */
-export function cssSites(source: string, offset: number, inline = false) {
-  const { text, code } = lex(source, 'css');
+export function cssSites(source: string, offset: number, inline = false, expressions: readonly Range[] = []) {
+  const { text, code } = lex(maskExpressions(source, offset, expressions), 'css');
   const classes: Entry[] = [];
   const styles: StyleSite[] = readVariables(code, offset);
   let depth = 0;
   let start = 0;
+  let nextExpression = 0;
   for (const { 0: token, index } of code.matchAll(CSS_BOUNDARY)) {
     if (token === '(' || token === '[') depth++;
     else if (token === ')' || token === ']') depth = Math.max(0, depth - 1);
@@ -55,9 +67,11 @@ export function cssSites(source: string, offset: number, inline = false) {
       const prefix = DECLARATION.exec(statement);
       if (!prefix) return;
       const index = start + prefix[0].indexOf(prefix[1]);
+      while (nextExpression < expressions.length && expressions[nextExpression][1] < offset + index) nextExpression++;
+      const dynamic = nextExpression < expressions.length && expressions[nextExpression][0] - 1 < offset + end;
       styles.push({
         kind: 'declaration', property: prefix[1], index: offset + index, valueIndex: offset + start + prefix[0].length,
-        value: source.slice(index, end).trimEnd(), literal: true,
+        value: source.slice(index, end).trimEnd(), literal: !dynamic,
       });
     } else if (allowApply) {
       const prefix = APPLY.exec(code.slice(start, end));
