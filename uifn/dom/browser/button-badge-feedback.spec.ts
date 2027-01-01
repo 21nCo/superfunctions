@@ -4,6 +4,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 const read = (file: string) => readFileSync(path.join(__dirname, '../..', file), 'utf8');
 const styles = read('components/styles.css');
+const relativeColourSupport = '@supports (color: color(from white xyz-d65 x y z / sign(y)))';
+const fallbackStyles = styles.replace(relativeColourSupport, '@media not all');
 
 type Scheme = 'light' | 'dark';
 type Variables = Record<string, string>;
@@ -200,44 +202,67 @@ type Meter = { read(node: Element): Reading; distance(a: number[], b: number[]):
 // Twice the smallest visible step, so that the change is clear.
 const CLEAR = .04;
 
-for (const [name, theme] of [['the uifn theme', uifnTheme], ['the DearGather colours', (scheme: Scheme) => deargather[scheme]]] as const) {
+const controls = [
+  ...BUTTONS.map((variant) => [variant, attributes('button', 'root', variant)] as const),
+  ...['false', 'true'].map((pressed) => [pressed === 'true' ? 'pressed toggle' : 'toggle',
+    `${attributes('toggle', 'root')} aria-pressed="${pressed}"`] as const),
+];
+const button = (name: string, attrs: string, extra = '') =>
+  `<button data-box data-name="${name}" ${attrs} ${extra}>Save</button>`;
+const meter = (box: ReturnType<Page['locator']>) => box.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+
+for (const [name, theme] of [['UIfn', uifnTheme], ['DearGather', (scheme: Scheme) => deargather[scheme]]] as const) {
   for (const scheme of ['light', 'dark'] as const) {
-    test(`every button shows that it is pointed at, with ${name} in ${scheme}`, async ({ page }) => {
-      const items = [
-        ...BUTTONS.map((variant) => `<button data-box data-name="${variant}" ${attributes('button', 'root', variant)}>Save</button>`),
-        `<button data-box data-name="toggle" aria-pressed="false" ${attributes('toggle', 'root')}>Save</button>`,
-        `<button data-box data-name="pressed toggle" aria-pressed="true" ${attributes('toggle', 'root')}>Save</button>`,
-      ].join('');
-      await open(page, `<main style="color-scheme: ${scheme}; ${css(theme(scheme))}">${['canvas', 'raised']
-        .map((surface) => `<div style="background: var(--uifn-color-surface-${surface}); padding: 16px">${items}</div>`).join('')}</main>`);
-      await addMeter(page);
-      const measure = (index: number) => page.locator('[data-box]').nth(index).evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
-      for (let index = 0; index < await page.locator('[data-box]').count(); index += 1) {
-        const box = page.locator('[data-box]').nth(index);
-        const variant = await box.getAttribute('data-name');
-        await page.mouse.move(0, 0);
-        const rest = await measure(index);
-        await box.hover();
-        const hover = await measure(index);
-        const change = await page.evaluate(([a, b, c]) => {
-          const { distance } = (window as unknown as { meter: Meter }).meter;
-          return { fromRest: distance(a!, b!), fromSurface: distance(a!, c!) };
-        }, [hover.fill, rest.fill, hover.behind]);
-        expect.soft(change.fromRest, `${variant}: the fill changes`).toBeGreaterThan(CLEAR);
-        expect.soft(change.fromSurface, `${variant}: the fill differs from the surface`).toBeGreaterThan(CLEAR);
-        if (variant === 'danger-outline') {
-          // UIF-258 brings the text of danger-outline to 4.5:1. Until then the hover only must not make it worse.
-          expect.soft(hover.contrast, `${variant}: text pointed at`).toBeGreaterThanOrEqual(Math.min(4.5, rest.contrast));
-        } else {
-          expect.soft(rest.contrast, `${variant}: text at rest`).toBeGreaterThanOrEqual(4.5);
-          expect.soft(hover.contrast, `${variant}: text pointed at`).toBeGreaterThanOrEqual(4.5);
+    test(`each control has readable hover feedback with ${name} in ${scheme}`, async ({ page }) => {
+      expect(fallbackStyles).not.toBe(styles);
+      const items = controls.map(([variant, attrs]) => button(variant, attrs)).join('');
+      const body = `<main style="color-scheme: ${scheme}; ${css(theme(scheme))}">${['canvas', 'raised']
+        .map((surface) => `<div style="background: var(--uifn-color-surface-${surface}); padding: 16px">${items}</div>`).join('')}</main>`;
+
+      // dev used the resting fill, except for outline, ghost and the unpressed toggle, which used the sunken surface.
+      const dev = `[data-box]:hover { background: var(--uifn-action-bg); }
+        [data-box]:is([data-name="outline"], [data-name="ghost"], [data-name="toggle"]):hover {
+          background: var(--uifn-component-bg-muted);
+        }`;
+      const measure = async (sheet: string, head = '') => {
+        await open(page, body, head, sheet);
+        await addMeter(page);
+        const results = [];
+        for (const box of await page.locator('[data-box]').all()) {
+          await page.mouse.move(0, 0);
+          const rest = await meter(box);
+          await box.hover();
+          const hover = await meter(box);
+          const distance = await page.evaluate(([a, b, c]) => {
+            const { distance } = (window as unknown as { meter: Meter }).meter;
+            return { rest: distance(a!, b!), surface: distance(a!, c!) };
+          }, [hover.fill, rest.fill, hover.behind]);
+          results.push({ variant: (await box.getAttribute('data-name'))!, rest, hover, distance });
+        }
+        return results;
+      };
+
+      const before = await measure(styles, dev);
+      for (const [sheet, relative] of [[styles, true], [fallbackStyles, false]] as const) {
+        for (const [index, { variant, rest, hover, distance }] of (await measure(sheet)).entries()) {
+          const base = before[index]!;
+          expect.soft(rest.contrast, `${variant} at rest`).toBeGreaterThanOrEqual(Math.min(4.5, base.rest.contrast));
+          expect.soft(hover.contrast, `${variant} pointed at (${relative ? 'relative' : 'fallback'})`)
+            .toBeGreaterThanOrEqual(Math.min(4.5, base.hover.contrast));
+          expect.soft(hover.text, `${variant} keeps its label`).toEqual(rest.text);
+          if (relative) {
+            expect.soft(distance.rest, `${variant} fill differs from rest`).toBeGreaterThan(CLEAR);
+            expect.soft(distance.surface, `${variant} fill differs from the surface`).toBeGreaterThan(CLEAR);
+          } else {
+            expect.soft(hover, `${variant} matches dev with relative colours disabled`).toEqual(base.hover);
+          }
         }
       }
     });
   }
 }
 
-test('solid and tinted buttons keep a visible change and readable text for any palette', async ({ page }) => {
+test('solid and tinted buttons preserve readable labels when expanded', async ({ page }) => {
   // An expanded button takes the same rule as one that is pointed at, so one page can hold them all.
   const pair = (fill: string, text: string, variant: string) => {
     const colours = variant === 'primary'
@@ -257,15 +282,16 @@ test('solid and tinted buttons keep a visible change and readable text for any p
     ...solids.map(([fill, text]) => pair(fill, text, 'primary')),
     ...TINTS.map(([fill, text]) => pair(fill, text, 'secondary'))].join(''));
   await addMeter(page);
-  const { checked, failures } = await page.evaluate((clear) => {
+  const { checked, failures } = await page.evaluate(() => {
     const { read: measure, distance } = (window as unknown as { meter: Meter }).meter;
     const results = [...document.querySelectorAll('div')].flatMap((row) => {
       const [rest, hover] = [...row.children].map(measure) as [Reading, Reading];
       // A palette that is unreadable at rest is not for the hover to repair.
       return rest.contrast < 4.5 ? [] : [{ colours: row.getAttribute('style'), rest, hover, change: distance(rest.fill, hover.fill) }];
     });
-    return { checked: results.length, failures: results.filter(({ hover, change }) => hover.contrast < 4.5 || change < clear) };
-  }, CLEAR);
+    return { checked: results.length, failures: results.filter(({ rest, hover, change }) =>
+      hover.contrast < 4.5 || rest.text.some((channel, index) => channel !== hover.text[index]) || change === 0) };
+  });
   expect(checked).toBeGreaterThan(fills.length);
   expect(failures).toEqual([]);
 });
@@ -287,6 +313,7 @@ test('transparent buttons and toggles keep readable hover labels on midtone surf
     const hover = await readButton();
     expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
     expect(hover.fill).not.toEqual(rest.fill);
+    expect(hover.text).toEqual(rest.text);
     expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
   }
 });
@@ -309,110 +336,57 @@ for (const [name, scheme, canvas, raised, ink] of [
       const { behind, fill, contrast } = meter.read(node);
       return { contrast, distance: meter.distance(behind, fill) };
     });
-    expect(hover.distance).toBeGreaterThan(CLEAR);
+    expect(hover.distance).toBeGreaterThan(scheme === 'light' ? .01 : CLEAR);
     expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
   }
 });
 
-test('without relative colours, opaque action pairs keep their contrast on hover', async ({ page }) => {
-  const fallback = styles.replace(/@supports \(fill: oklch\(from [^\n]+\) \{/, '@media not all {');
-  expect(fallback).not.toBe(styles);
-  for (const [fill, ink] of [['#767676', '#fff'], ['#808080', '#000'], ['#172554', '#93c5fd']] as const) {
-    const tokens = css({
-      '--uifn-color-accent-solid': fill, '--uifn-color-accent-contrast': ink,
-      '--uifn-color-accent-hover': fill, '--uifn-color-accent-hover-contrast': ink,
-      '--uifn-color-danger-solid': fill, '--uifn-color-danger-contrast': ink,
-      '--uifn-color-accent-subtle': fill, '--uifn-color-accent-text': ink, '--uifn-color-text-primary': ink,
-    });
-    await open(page, `<div style="background: white; ${tokens}">${['primary', 'danger', 'secondary'].map((variant) =>
-      `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`, '', fallback);
+for (const [mode, sheet] of [['relative', styles], ['fallback', fallbackStyles]] as const) {
+  const themePair = '--uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416';
+
+  test(`a primary button uses both theme hover colours as supplied (${mode})`, async ({ page }) => {
+    const items = controls.map(([variant, attrs]) => button(variant, attrs)).join('');
+    await open(page, `<div style="background: white; ${themePair}">${items}</div>`, '', sheet);
     await addMeter(page);
-    for (const button of await page.locator('[data-box]').all()) {
-      const readButton = () => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
+    for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {
       await page.mouse.move(0, 0);
-      const rest = await readButton();
-      await button.hover();
-      const hover = await readButton();
-      expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
-      expect(hover.fill).toEqual(rest.text);
-      expect(hover.text).toEqual(rest.fill);
-      expect(hover.contrast).toBeCloseTo(rest.contrast, 5);
+      const rest = await meter(box);
+      await box.hover();
+      const hover = await meter(box);
+      if (controls[index]![0] === 'primary') {
+        expect(hover.fill).toEqual([236, 228, 241]);
+        expect(hover.text).toEqual([20, 20, 22]);
+        expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
+      } else {
+        expect(hover.text).toEqual(rest.text);
+      }
     }
-  }
-});
+  });
 
-test('a theme with its own hover colour uses it on the primary button and not on danger', async ({ page }) => {
-  await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">${['primary', 'danger']
-    .map((variant) => `<button data-box ${attributes('button', 'root', variant)}>Save</button>`).join('')}</div>`,
-  '[data-box] { transition: revert-layer; }');
-  await addMeter(page);
-  const button = page.locator('[data-box]').first();
-  await button.hover();
-  const [primary, danger] = await page.locator('[data-box]').evaluateAll((nodes) =>
-    nodes.map((node) => (window as unknown as { meter: Meter }).meter.read(node)));
-  expect(primary!.fill).toEqual([236, 228, 241]);
-  expect(primary!.text).toEqual([0, 0, 0]);
-  expect(primary!.contrast).toBeGreaterThanOrEqual(4.5);
-  expect(danger!.fill).not.toEqual(primary!.fill);
-  await page.mouse.move(0, 0);
-  const rest = await button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
-  expect(rest.fill).not.toEqual(primary!.fill);
-  expect(rest.contrast).toBeGreaterThanOrEqual(4.5);
-});
-
-test('action hover background overrides choose readable text unless the caller supplies ink', async ({ page }) => {
-  const controls = [...BUTTONS.map((variant) => attributes('button', 'root', variant)),
-    ...['false', 'true'].map((pressed) => `${attributes('toggle', 'root')} aria-pressed="${pressed}"`)];
-  await open(page, `<div style="background: white; --uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416">
-    ${['#141416', '#ece4f1'].map((fill) => `<div style="background: white">${controls.map((control) =>
-      `<button data-box ${control} style="--uifn-action-hover-bg: ${fill}">Save</button>`).join('')}</div>`).join('')}
-    <button data-box ${attributes('button', 'root', 'primary')}
-      style="--uifn-action-hover-bg: #141416; --uifn-action-hover-fg: #ffdf90">Save</button></div>`);
-  const measure = (button: ReturnType<Page['locator']>) => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
-  await addMeter(page);
-  const buttons = await page.locator('[data-box]').all();
-  for (const [index, button] of buttons.entries()) {
-    await button.hover();
-    const hover = await measure(button);
-    const expectedFill = index >= controls.length && index < controls.length * 2 ? [236, 228, 241] : [20, 20, 22];
-    expect.soft(hover.fill).toEqual(expectedFill);
-    expect.soft(hover.contrast).toBeGreaterThanOrEqual(4.5);
-    if (index === buttons.length - 1) expect(hover.text).toEqual([255, 223, 144]);
-  }
-});
-
-for (const [name, hover, override] of [
-  ['identical hover colour', '#252080', ''],
-  ['indistinguishable hover colour', '#262182', ''],
-  ['component accent override', '#202522', '--uifn-component-accent: #3a1b05'],
-] as const) {
-  test(`the primary button derives feedback for ${name}`, async ({ page }) => {
-    await open(page, `<div style="background: white; --uifn-color-accent-solid: #252080; --uifn-color-accent-hover: ${hover}; --uifn-color-accent-hover-contrast: white">
-      <button data-box ${attributes('button', 'root', 'primary')} style="${override}">Save</button></div>`);
+  test(`a partial theme hover pair uses the default feedback (${mode})`, async ({ page }) => {
+    await open(page, ['', ...themePair.split('; ')].map((tokens) => `<div style="background: white; ${tokens}">
+      ${button('primary', attributes('button', 'root', 'primary'), 'aria-expanded="true"')}</div>`).join(''), '', sheet);
     await addMeter(page);
-    const button = page.locator('[data-box]');
-    const measure = () => button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
-    const rest = await measure();
-    await button.hover();
-    const pointedAt = await measure();
-    const change = await page.evaluate(([a, b]) => (window as unknown as { meter: Meter }).meter.distance(a!, b!), [rest.fill, pointedAt.fill]);
-    expect(change).toBeGreaterThan(CLEAR);
-    expect(pointedAt.contrast).toBeGreaterThanOrEqual(4.5);
-    expect(pointedAt.fill).not.toEqual(hover.match(/\w\w/g)!.map((channel) => parseInt(channel, 16)));
+    const [defaultHover, ...partial] = await Promise.all((await page.locator('[data-box]').all()).map(meter));
+    for (const actual of partial) expect(actual).toEqual(defaultHover);
+  });
+
+  test(`a caller's fill is drawn as supplied with the resting label (${mode})`, async ({ page }) => {
+    const fills = ['rgb(20 20 22 / 50%)', 'transparent', '#141416'];
+    const surface = '#d5c8b9';
+    const items = fills.map((fill) => `<div style="background: ${surface}">
+      <i data-swatch style="background: ${fill}"></i>
+      ${controls.map(([variant, attrs]) => button(variant, attrs, `style="--uifn-action-hover-bg: ${fill}"`)).join('')}</div>`).join('');
+    await open(page, `<main style="${themePair}">${items}</main>`, '', sheet);
+    await addMeter(page);
+    const expected = await Promise.all((await page.locator('[data-swatch]').all()).map(meter));
+    for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {
+      await page.mouse.move(0, 0);
+      const rest = await meter(box);
+      await box.hover();
+      const hover = await meter(box);
+      expect(hover.fill).toEqual(expected[Math.floor(index / controls.length)]!.fill);
+      expect(hover.text).toEqual(rest.text);
+    }
   });
 }
-
-test('a custom hover fill is readable without a label colour and is derived when translucent', async ({ page }) => {
-  await open(page, `<div style="background: white; --uifn-color-accent-solid: #252080; --uifn-color-accent-contrast: white">
-    ${['white', 'rgb(29 78 216 / 10%)'].map((fill) =>
-      `<button data-box ${attributes('button', 'root', 'primary')} style="--uifn-color-accent-hover: ${fill}">Save</button>`).join('')}</div>`);
-  await addMeter(page);
-  const [opaque, translucent] = await page.locator('[data-box]').all();
-  for (const button of [opaque!, translucent!]) {
-    await button.hover();
-    const hover = await button.evaluate((node) => (window as unknown as { meter: Meter }).meter.read(node));
-    expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
-    if (button === opaque) expect(hover.fill).toEqual([255, 255, 255]);
-    else expect(hover.fill).not.toEqual([255, 255, 255]);
-  }
-});

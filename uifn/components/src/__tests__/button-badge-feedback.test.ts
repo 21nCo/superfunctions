@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import postcss, { type AtRule, type Rule } from 'postcss';
+import postcss, { type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 // What the button, toggle and badge rules declare. uifn/dom/browser/button-badge-feedback.spec.ts measures what
@@ -35,33 +35,29 @@ describe('button and badge text', () => {
 });
 
 describe('button hover feedback', () => {
-  it.each(['outline', 'danger-outline', 'ghost', 'secondary', 'link'])('tints the %s fill with its own text colour', (variant) => {
-    const own = declared(part('button'), `[data-uifn-variant="${variant}"]`);
-    const shared = variant === 'danger-outline' ? { ...declared(part('button'), '[data-uifn-variant="outline"]'), ...own } : own;
-    expect(shared['--uifn-action-hover-bg']).toBe('var(--uifn-action-tint-hover)');
-    expect(shared['--uifn-action-hover-fg']).toBe('var(--uifn-action-tint-hover-fg)');
+  const feedback = rules.filter(({ selector }) => selector.includes(part('button')) && selector.includes(':hover'));
+
+  it('keeps the resting label while drawing the supplied fill', () => {
+    const shared = feedback.find(({ selector }) => selector.includes(part('toggle')))!;
+    expect(shared.nodes).toContainEqual(expect.objectContaining({
+      prop: 'background',
+      value: 'var(--uifn-action-hover-bg, var(--_uifn-action-default-hover))',
+    }));
+    expect(shared.nodes).not.toContainEqual(expect.objectContaining({ prop: 'color' }));
   });
 
-  it('uses the hover colour of a theme for the primary button only', () => {
-    const primary = declared(`:where(${part('button')}, ${part('toggle')})`);
-    expect(primary['--uifn-action-hover-bg']).toContain('var(--uifn-component-primary-hover,');
-    const danger = declared(`:where(${part('button')}[data-uifn-variant="danger"])`);
-    expect(danger['--uifn-action-hover-bg']).toBe('var(--uifn-action-solid-hover)');
+  it('uses the theme hover pair only for the primary button', () => {
+    const paired = feedback.filter(({ nodes }) => nodes.some((node) =>
+      node.type === 'decl' && node.prop === '--_uifn-action-theme-weight'));
+    expect(paired).toHaveLength(1);
+    expect(paired[0]!.selector).toContain('[data-uifn-variant="primary"]');
+    expect(paired[0]!.selector).not.toContain(part('toggle'));
   });
 
-  it('keeps a hover colour in browsers without relative colours', () => {
-    const derived = rules.filter(({ nodes }) => nodes.some((node) => node.type === 'decl' && node.value.includes('oklch(from')));
-    expect(derived.length).toBeGreaterThan(0);
-    for (const { parent } of derived) {
-      expect(parent?.type === 'atrule' && (parent as AtRule).name).toBe('supports');
-      expect((parent as AtRule).params).toContain('sign(');
-    }
-    const shared = declared(`:where(${part('button')}, ${part('toggle')})`);
-    expect(shared['--uifn-action-solid-hover']).toBe('var(--uifn-component-solid-hover, var(--uifn-action-fg))');
-    expect(shared['--uifn-action-tint-hover']).toBe('var(--uifn-component-tint-hover, var(--uifn-action-fg))');
-    expect(shared['--uifn-action-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-action-bg))');
-    expect(shared['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-component-bg))');
-    const secondary = declared(part('button'), '[data-uifn-variant="secondary"]');
-    expect(secondary['--uifn-action-tint-hover-fg']).toBe('var(--uifn-component-action-hover-ink, var(--uifn-action-bg))');
+  it('uses relative colours only when supported', () => {
+    const derived = rules.filter(({ nodes }) => nodes.some((node) => node.type === 'decl' && node.value.includes('color(from')));
+    expect(derived).toHaveLength(1);
+    const { parent } = derived[0]!;
+    expect(parent?.type === 'atrule' && parent.name).toBe('supports');
   });
 });

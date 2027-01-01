@@ -201,8 +201,8 @@ export function splitStyles(css) {
           copy.walk((child) => { if (child.nodes && !child.nodes.length) child.remove(); });
           parents.get(id).append(copy);
         }
-      } else if (node.name === 'layer' && node.params === 'uifn.reset') {
-        // The reset occupies its own layer, with no source-order ties.
+      } else if (node.name === 'property' || (node.name === 'layer' && node.params === 'uifn.reset')) {
+        // Registrations and reset rules are shared by all the component sheets.
         parents.get('base').append(node.clone());
       } else if (['layer', 'media', 'supports', 'starting-style'].includes(node.name) && node.nodes) {
         const groups = new Map([...parents.keys()].map((id) => [id, node.clone({ nodes: [] })]));

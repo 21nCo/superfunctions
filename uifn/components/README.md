@@ -31,7 +31,7 @@ The four imports above total about 36 kB (4.5 kB gzipped). Adding `textarea`, `s
 
 Both forms target anatomy parts and headless state attributes, support density and RTL, and include forced-colors and reduced-motion fallbacks. Consumer CSS can override them through normal cascade layers and custom properties.
 
-- `--uifn-action-hover-bg` sets the button and toggle hover fill. Set `--uifn-action-hover-fg` alongside it for translucent fills or browsers without relative colours.
+- `--uifn-action-hover-bg` sets the fill of a button or toggle while it is hovered, active, or open. The label keeps its resting colour. With no override, a primary button uses the theme’s `--uifn-color-accent-hover` and `--uifn-color-accent-hover-contrast` when both are available.
 
 On devices whose main pointer is a finger, the text in fields is at least 16px in every size, because iOS zooms the page when a focused field has smaller text. A theme with larger text sizes keeps them.
 
