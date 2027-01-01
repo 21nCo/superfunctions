@@ -2876,15 +2876,16 @@
     align-content: center;
   }
 
-  /* Give auto tables the intrinsic width of a word, even inside action wrappers.
-     A non-percentage cap takes effect during intrinsic sizing, leaving room for other columns. */
+  /* Keep compact labels at their natural width, including in a row of flex actions.
+     The cap applies during intrinsic table sizing, so long labels can still wrap. */
   :where(:is(td, th) :is(
     [data-uifn-component="button"][data-uifn-part="root"]:not([data-uifn-size^="icon-"]),
     [data-uifn-component="toggle"][data-uifn-part="root"],
     [data-uifn-component="badge"][data-uifn-part="root"]
   ):not([data-uifn-unstyled="true"])) {
+    inline-size: max-content;
     max-inline-size: 60vi;
-    overflow-wrap: break-word;
+    flex-shrink: 0;
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {
