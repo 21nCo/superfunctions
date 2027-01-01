@@ -4,6 +4,9 @@ import {
   MemoryAdminAuditSink,
   MemoryAdminIdempotencyStore,
 } from '@superfunctions/admin';
+import { createAuthFnAdminAdapter } from '../../../authfn/admin/dist/index.js';
+import { createDataFnAdminAdapter } from '../../../datafn/admin/dist/index.js';
+import { createFileFnAdminAdapter } from '../../../filefn/admin/dist/index.js';
 import { createSuperConsole } from '../../dist/server/index.js';
 
 const sessionCookie = 'browser-test-session';
@@ -82,14 +85,54 @@ function adapter(id, displayName, description) {
   });
 }
 
+const userId = 'test/user %';
+const fileId = 'test-file';
+const date = '2027-01-01T00:00:00.000Z';
+const user = { id: userId, primaryEmail: 'reader@example.test', emailVerifiedAt: null, createdAt: date, updatedAt: date };
+const file = { fileId, name: 'Test file' };
+const resource = { id: 'tasks', name: 'tasks' };
+const record = { id: 'tasks:test-record', name: 'Test record' };
+const item = (value) => ({ item: value });
+const list = (...items) => ({ items, nextCursor: null });
+const scoped = (value, expected, data) => {
+  if (value !== expected) throw new Error(`Expected parent ${expected}, got ${value}`);
+  return data;
+};
+const authAdmin = createAuthFnAdminAdapter({
+  listUsers: async () => list(user),
+  getUser: async ({ id }) => scoped(id, userId, item(user)),
+  listSessions: async ({ userId: id }) => scoped(id, userId, { items: [{
+    id: 'test-session', userId, methods: ['password'], expiresAt: date,
+    revokedAt: null, createdAt: date, updatedAt: date,
+  }] }),
+});
+const dataAdmin = createDataFnAdminAdapter({
+  listResources: async () => list(resource),
+  getResource: async () => item(resource),
+  listRecords: async ({ filter }) => scoped(filter?.resource, resource.name, list(record)),
+  getRecord: async () => item(record),
+});
+const fileAdmin = createFileFnAdminAdapter({
+  listFiles: async () => list(file),
+  getFile: async () => item(file),
+  listVersions: async ({ fileId: id, cursor }) => scoped(id, fileId, {
+    ...list({ fileId, versionId: cursor ? 'test-version-2' : 'test-version-1' }),
+    nextCursor: cursor ? null : 'test-next-page',
+  }),
+  listGrants: async ({ fileId: id }) => scoped(id, fileId, list({ fileId, permissionId: 'test-grant' })),
+  listShareLinks: async ({ fileId: id }) => scoped(id, fileId, list({ fileId, tokenHashPrefix: 'test-share' })),
+  listArtifacts: async ({ fileId: id }) => scoped(id, fileId, list({ fileId, artifactId: 'test-artifact' })),
+});
+
 /** `operator@example.test` signs in with a password; `second-factor@example.test` also needs a code. */
 export const superConsole = createSuperConsole({
   adapters: [
     adapter('accountsfn', 'AccountsFn', 'Inspect accounts, sessions and the operators who can manage them.'),
     adapter('recordsfn', 'RecordsFn', 'Browse the records this deployment stores and follow their history.'),
     adapter('messagesfn', 'MessagesFn', 'Review delivered messages, their recipients and failed attempts.'),
+    authAdmin, dataAdmin, fileAdmin,
   ],
-  enabledModules: ['accountsfn', 'recordsfn', 'messagesfn'],
+  enabledModules: ['accountsfn', 'recordsfn', 'messagesfn', 'authfn', 'datafn', 'filefn'],
   auth: {
     authenticate: async (request) =>
       request.headers.get('cookie')?.includes(`${sessionCookie}=signed-in`) ? principal : null,
