@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBillFn } from '../index.js';
 import type {
   BillFnBillingEvent, BillFnCatalog, BillFnCheckoutSession, BillFnLifecycleEventRecord, BillFnParsedWebhookEvent,
-  BillFnProviderAdapter, BillFnSubscription, BillFnVerifiedBillingState, BillingProviderName, SubscriptionStatus
+  BillFnProviderAdapter, BillFnSubscription, BillFnUnlinkedWebhookEvent, BillFnVerifiedBillingState, BillingProviderName, SubscriptionStatus
 } from '../types.js';
 import { pauseStoreCall, rejectRead, setupRefundTest } from './refund-fixture.js';
 
@@ -100,6 +100,7 @@ async function setup(managesTrials = true, providerName: BillingProviderName = '
     },
     lifecycleEvents: () => rows<BillFnLifecycleEventRecord>('lifecycleEvents'),
     checkouts: () => rows<BillFnCheckoutSession>('checkoutSessions'),
+    unlinked: () => rows<BillFnUnlinkedWebhookEvent>('unlinkedWebhookEvents'),
     subscriptions: () => rows<BillFnSubscription>('subscriptions'),
     async seedStoredSubscription(patch: Partial<BillFnSubscription>) {
       const [subscription] = await rows<BillFnSubscription>('subscriptions');
@@ -121,6 +122,13 @@ function bind(env: Awaited<ReturnType<typeof setup>>, checkout: BillFnCheckoutSe
     model: 'checkoutSessions', namespace: 'billfn',
     where: [{ field: 'checkoutSessionId', operator: 'eq', value: checkout.checkoutSessionId }], data
   });
+}
+
+function failTrialOnce(env: Awaited<ReturnType<typeof setup>>) {
+  let failures = 0;
+  env.hooks.beforeCreate = (args) => {
+    if (args.data?.type === 'subscription.trial_consumed' && failures++ === 0) throw new Error('test trial history write failure');
+  };
 }
 
 describe('verified checkout trial history', () => {
@@ -199,16 +207,29 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
+  it.each([
+    ['its own account', 1], ['another account', 0]
+  ] as const)('gives the record of a purchase whose price left the catalog to the trial history for a checkout of %s', async (owner, count) => {
+    const env = await setup();
+    const own = (await env.checkout()).checkoutSession;
+    const named = count ? own : (await env.checkout('basic', env.billfn, otherSubject)).checkoutSession;
+    const state = naming(observation('active'), named);
+    const retired = env.server(true, env.catalog.plans.filter((plan) => plan.planKey !== 'basic'));
+    await env.deliver({ ...state, raw: { ...state.raw, metadata: {
+      billfn_checkout_session_id: named.checkoutSessionId, billfn_billing_account_id: own.billingAccountId
+    } } }, later, retired, named.checkoutSessionId, 'metadata');
+    expect(await env.subscriptions()).toEqual([]);
+    expect(await env.unlinked()).toMatchObject([{ status: 'unlinked', reason: 'price_not_found' }]);
+    expect(await env.consumed()).toHaveLength(count);
+  });
+
   it('delivers an older paused event again when its trial could not be written', async () => {
     const env = await setup();
     const { checkoutSession } = await env.checkout();
     env.setVerification(async () => observation('failed'));
     expect((await env.verify(checkoutSession)).ok).toBe(true);
     await env.deliver(observation('canceled'), last);
-    let failures = 0;
-    env.hooks.beforeCreate = (args) => {
-      if (args.data?.type === 'subscription.trial_consumed' && failures++ === 0) throw new Error('test trial history write failure');
-    };
+    failTrialOnce(env);
     const deliver = () => env.deliver(naming(observation('paused'), checkoutSession), later);
     await expect(deliver()).rejects.toThrow('test trial history write failure');
     await deliver();
@@ -789,12 +810,7 @@ describe('trials that one provider record proves by the checkout it names', () =
     } else {
       await bind(env, checkoutSession, owner);
     }
-    let failures = 0;
-    if (failsOnce) {
-      env.hooks.beforeCreate = (args) => {
-        if (args.data?.type === 'subscription.trial_consumed' && failures++ === 0) throw new Error('test trial history write failure');
-      };
-    }
+    if (failsOnce) failTrialOnce(env);
     const deliver = (status: SubscriptionStatus, occurredAt: string) => env.deliver(
       naming({ ...observation(status), providerChargeId: 'test-second-charge' }, checkoutSession), occurredAt,
       env.billfn, checkoutSession.checkoutSessionId, 'metadata'

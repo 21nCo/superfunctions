@@ -8727,6 +8727,12 @@ async function bootstrapFromMetadata(
   }
   const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, null);
   if (!eventPrice) {
+    if (event.signatureVerified) {
+      // The price left the catalog, but the record can still prove the trial of the checkout it names.
+      await recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+      });
+    }
     return 'price_not_found';
   }
   return {
