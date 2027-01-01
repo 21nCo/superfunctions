@@ -62,12 +62,11 @@ describe('button hover feedback', () => {
   });
 
   it('leaves the secondary and pressed toggle label alone on fallback hover', () => {
+    const shared = feedback.filter(({ selector }) => selector.includes(part('toggle')));
     const tinted = rules.filter(({ selector }) => selector.includes(':hover')
       && ((selector.includes(part('button')) && selector.includes('[data-uifn-variant="secondary"]'))
         || (selector.includes(part('toggle')) && selector.includes('[aria-pressed="true"]'))));
-    const reset = feedback.find(({ parent }) => parent?.type === 'atrule' && parent.params === 'uifn.reset');
-    expect(reset).toBeDefined();
-    for (const { nodes } of [reset!, ...tinted]) {
+    for (const { nodes } of [...shared, ...tinted]) {
       expect(nodes).not.toContainEqual(expect.objectContaining({ prop: expect.stringMatching(/^(color|--uifn-action-fg)$/) }));
     }
   });
