@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.25
+
+- Export `VersionedUtilityManifest` and `VersionedUtilityManifestEntry` so lint tools can share a type for UIfn and app-authored Tailwind themes (UIF-339).
+
+## 0.0.24
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.23
 
 - Update exact UIfn dependency pins for this release.

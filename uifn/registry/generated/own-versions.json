@@ -1,7 +1,7 @@
 {
-  "@uifn/components": "0.0.35",
-  "@uifn/recipes": "0.0.19",
-  "@uifn/react": "0.0.56",
-  "@uifn/svelte": "0.0.56",
-  "@uifn/solid": "0.0.54"
+  "@uifn/components": "0.0.36",
+  "@uifn/recipes": "0.0.20",
+  "@uifn/react": "0.0.57",
+  "@uifn/svelte": "0.0.57",
+  "@uifn/solid": "0.0.55"
 }

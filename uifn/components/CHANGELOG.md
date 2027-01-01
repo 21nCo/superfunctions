@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.35
 
 - Long text in a button, toggle or badge outside a table cell wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. Labels in table cells keep their single-line layout.
