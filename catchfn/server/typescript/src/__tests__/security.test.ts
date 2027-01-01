@@ -41,7 +41,7 @@ function client(http: Partial<CatchFnRouterConfig> = {}, config: Partial<CatchFn
     post: (body: unknown) => answer(new Request('http://localhost/bugs', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: typeof body === 'string' ? body : JSON.stringify(body),
+      body: typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body),
     })),
   };
 }
@@ -92,6 +92,37 @@ describe('refused requests', () => {
     const description = 'x'.repeat(262144);
     expect(await post({ ...report, metadata: { description } })).toEqual({ status: 413, body: { error: 'Payload too large' } });
     await expect(new CatchFnService({ db }).createBug({ ...report, metadata: { description } })).rejects.toThrow(/maxPayloadSize/);
+    expect(await rows()).toEqual([]);
+  });
+
+  it.each([[0xff], [0xc3], [0xc0, 0xaf], [0xed, 0xa0, 0x80]])(
+    'stores nothing for a body that is not UTF-8 (%#)', async (...bytes) => {
+      // Read leniently, each of these names would become one that ends in U+FFFD.
+      const [start, end] = JSON.stringify({ ...report, app: { name: 'shop|' } }).split('|');
+      const body = Buffer.concat([Buffer.from(start), Buffer.from(bytes), Buffer.from(end)]);
+      const scopes = [{}, { app: 'shop\ufffd' }];
+      for (const scope of scopes) {
+        expect(await client({}, scope).post(body)).toEqual({ status: 400, body: { error: 'Invalid request' } });
+      }
+      expect(await rows()).toEqual([]);
+    });
+
+  it('stops reading a streamed body at the size limit', async () => {
+    let sent = 0;
+    const cancelled = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1;
+        controller.enqueue(new Uint8Array(1024).fill(0x20));
+      },
+      cancel: cancelled,
+    });
+    const { router } = createCatchFnServer({ db, http: { authorize: () => true, maxBodyBytes: 4096 } });
+    const response = await router.handle(
+      new Request('http://localhost/bugs', { method: 'POST', body, duplex: 'half' } as RequestInit));
+    expect(response.status).toBe(413);
+    await vi.waitFor(() => expect(cancelled).toHaveBeenCalled());
+    expect(sent).toBeLessThan(20);
     expect(await rows()).toEqual([]);
   });
 

@@ -1,4 +1,4 @@
-import { createRouter, PayloadTooLargeError, RouterError, type Middleware } from '@superfunctions/http';
+import { createRouter, PayloadTooLargeError, RouterError, type Middleware, type RouteContext } from '@superfunctions/http';
 import {
   CatchFnConflictError,
   CatchFnValidationError,
@@ -27,8 +27,27 @@ function wholeNumber(query: URLSearchParams, name: string, fallback: number): nu
   return Number(value);
 }
 
-function refuseMalformed(error: unknown): never {
-  throw error instanceof SyntaxError ? new CatchFnValidationError('Malformed JSON') : error;
+/**
+ * The JSON body, inside the router's size limit. The shared router reads bytes that are not UTF-8
+ * as U+FFFD, which could turn one application's name into another's: the bytes are checked here.
+ */
+async function readJson(request: Request, context: RouteContext): Promise<unknown> {
+  const copy = request.clone();
+  let json: unknown;
+  try {
+    json = await context.json();
+  } catch (error) {
+    // Lets go of a body that was refused before its end.
+    void copy.body?.cancel().catch(() => undefined);
+    throw error instanceof SyntaxError ? new CatchFnValidationError('Malformed JSON') : error;
+  }
+  const bytes = await copy.arrayBuffer();
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new CatchFnValidationError('Malformed UTF-8');
+  }
+  return json;
 }
 
 /** The answer to an error from the service or its database, whose text and status stay on the server. */
@@ -74,8 +93,8 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
       {
         method: 'POST',
         path: '/bugs',
-        handler: async (_request, context) => {
-          const report = await context.json().catch(refuseMalformed);
+        handler: async (request, context) => {
+          const report = await readJson(request, context);
           return answered(async () =>
             Response.json(answer(await service.storeBug(report as BugReportEvent)), { status: 201 }));
         },
