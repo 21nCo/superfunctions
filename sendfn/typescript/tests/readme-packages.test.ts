@@ -8,7 +8,8 @@ const scopedPackages = releases.map(({ name }) => name).filter((name) => name.st
 
 describe('README "Packages" section', () => {
   it.each(['front-door.template.md', 'README.md'])('%s lists every @sendfn package registered for release', (file) => {
-    const section = read(`../${file}`).split(/^## /m).find((part) => part.startsWith('Packages\n')) ?? '';
+    const markdown = read(`../${file}`).replace(/\r\n/g, '\n');
+    const section = markdown.split(/^## /m).find((part) => part.startsWith('Packages\n')) ?? '';
     const listed = [...section.matchAll(/^\| `(@sendfn\/[^`]+)` \|/gm)].map(([, name]) => name);
     expect(scopedPackages).toContain('@sendfn/node');
     expect(listed.sort()).toEqual([...scopedPackages].sort());
