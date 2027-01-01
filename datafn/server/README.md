@@ -557,7 +557,7 @@ Execute mutations with idempotency and optimistic concurrency.
 }
 ```
 
-The mutation is rejected with `CONFLICT` if the guard condition is not met.
+`/datafn/mutation` and `/datafn/transact` reject the mutation with `CONFLICT` if the guard condition is not met, but `/datafn/push`, which carries the mutations a client queues in offline storage, does not evaluate `if` and applies it anyway, so send a guarded write to one of the first two.
 
 **Relation operations:**
 
