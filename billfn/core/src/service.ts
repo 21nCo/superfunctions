@@ -331,6 +331,8 @@ type ApplyVerificationStateInput = {
   trialCheckoutReference?: string;
   /** The caller has already given this state to the trial history. */
   trialHandled?: boolean;
+  /** Takes the error of a trial that could not be written while the state lands anyway. */
+  onTrialError?: (error: unknown) => void;
   subscription?: BillFnSubscription;
   provider?: BillingProviderName;
   state: VerifiedBillingState;
@@ -5081,6 +5083,9 @@ async function applyVerificationState(
         provider: input.price ? input.price.provider : input.subscription.provider,
         state: input.state,
         checkoutReferenceId: input.trialCheckoutReference
+      }).catch((error) => {
+        input.onTrialError?.(error);
+        throw error;
       }));
     }
     // The plan and the charge each have their own time: the newest message that names one decides it.
@@ -5404,6 +5409,14 @@ async function applyVerificationState(
     entitlements,
     providerStateRaced
   };
+}
+
+/** Applies an event's state. When it lands without its trial written, the event then fails, so that it is tried again. */
+async function applyEventState(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput) {
+  const failures: unknown[] = [];
+  const applied = await applyVerificationState(deps, { ...input, onTrialError: (error) => failures.push(error) });
+  if (failures.length > 0) throw failures[0];
+  return applied;
 }
 
 /** Apple keeps ordering the plan and charge with the subscription state. */
@@ -8518,7 +8531,7 @@ async function applyParsedWebhookEvent(
     return null;
   }
   if (subscription && retired && requiredReference) {
-    const applied = await applyVerificationState(deps, {
+    const applied = await applyEventState(deps, {
       billingAccount, subscription, state, requiredReference, ...eventTiming, providerEventId: event.providerEventId, partialRevocation,
       trialCheckoutReference: event.trialCheckoutReference
     });
@@ -8558,7 +8571,7 @@ async function applyParsedWebhookEvent(
   const eventPrice = namesPlan
     ? await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession)
     : !ordersFacts || order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
-  const applied = await applyVerificationState(deps, {
+  const applied = await applyEventState(deps, {
     billingAccount: projection.billingAccount,
     provider: providerName,
     ...(eventPrice ?? selection),
@@ -8758,7 +8771,7 @@ async function bootstrapSubscriptionFromWebhookEvent(
 ) {
   // A concurrent delivery that creates the same reference first makes this an ordered update.
   const refundOrDispute = reportsRefundOrDispute(event);
-  const applied = await applyVerificationState(deps, {
+  const applied = await applyEventState(deps, {
     billingAccount: input.billingAccount,
     provider: providerName,
     plan: input.plan,

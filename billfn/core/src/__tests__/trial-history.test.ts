@@ -223,6 +223,39 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toHaveLength(count);
   });
 
+  it('saves a stored pause and keeps its event until its trial can be written', async () => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    const retired = env.server(true, env.catalog.plans.filter((plan) => plan.planKey !== 'basic'));
+    await env.deliver(observation('paused'), last, retired, checkoutSession.checkoutSessionId, 'metadata');
+    expect(await env.unlinked()).toMatchObject([{ status: 'unlinked' }]);
+    expect(await env.consumed()).toEqual([]);
+    failTrialOnce(env);
+    env.setRestore(observation('active'));
+    expect((await env.restore()).ok).toBe(false);
+    expect(await env.subscriptions()).toMatchObject([{ status: 'paused' }]);
+    expect(await env.unlinked()).toMatchObject([{ status: 'unlinked', error: 'test trial history write failure' }]);
+    expect((await env.restore()).ok).toBe(true);
+    expect(await env.subscriptions()).toMatchObject([{ status: 'paused' }]);
+    expect(await env.unlinked()).not.toMatchObject([{ status: 'unlinked' }]);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
+  it.each(['known', 'new'] as const)('saves a delivered pause of a %s subscription and refuses it until its trial can be written', async (row) => {
+    const env = await setup();
+    const { checkoutSession } = await env.checkout();
+    if (row === 'known') {
+      env.setVerification(async () => observation('failed'));
+      expect((await env.verify(checkoutSession)).ok).toBe(true);
+    }
+    failTrialOnce(env);
+    const deliver = () => env.deliver(naming(observation('paused'), checkoutSession), later);
+    await expect(deliver()).rejects.toThrow('test trial history write failure');
+    expect(await env.subscriptions()).toMatchObject([{ status: 'paused' }]);
+    await deliver();
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
   it('delivers an older paused event again when its trial could not be written', async () => {
     const env = await setup();
     const { checkoutSession } = await env.checkout();
