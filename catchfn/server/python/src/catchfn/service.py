@@ -87,8 +87,9 @@ def _check_report(report: BugReportEvent) -> None:
 
 
 def _fits_column(value: str) -> bool:
-    """Fits a 200 character text column. PostgreSQL stores no NUL in text."""
-    return len(value) <= 200 and "\x00" not in value
+    """Fits a 200 character text column. PostgreSQL stores no NUL in text, and UTF-8
+    has no half of a surrogate pair."""
+    return len(value) <= 200 and not re.search("[\x00\ud800-\udfff]", value)
 
 
 def _check_columns(report: BugReportEvent) -> None:

@@ -5,8 +5,12 @@ const text = z.string().nullish();
 const time = z.number().finite();
 const stringRecord = z.record(z.string(), z.string()).nullish();
 const record = z.record(z.string(), z.unknown()).nullish();
-/** Fits a 200 character text column. PostgreSQL stores no NUL in text. */
-const fitsColumn = (value = ''): boolean => value.length <= 200 && !value.includes('\0');
+/**
+ * Fits a 200 character text column. PostgreSQL stores no NUL in text, and UTF-8 turns
+ * half of a surrogate pair into U+FFFD, which would be the name of another application.
+ */
+const fitsColumn = (value = ''): boolean =>
+  value.length <= 200 && !value.includes('\0') && !/\p{Surrogate}/u.test(value);
 export const columnText = z.string().refine(fitsColumn);
 
 /** `http:`, `https:` or a relative path, without user information. */

@@ -78,6 +78,8 @@ describe('refused requests', () => {
     { sessionId: 'x'.repeat(201) }, { replayId: 'x'.repeat(201) }, { integration: { issueId: 'x'.repeat(201) } },
     { id: GROWING }, { sessionId: GROWING }, { integration: { issueId: GROWING } }, { app: { name: GROWING } },
     { id: 'a\0' }, { integration: { issueId: 'a\0' } },
+    // Half a surrogate pair, which UTF-8 stores as U+FFFD: another name than the one sent.
+    { app: { name: 'shop\ud800' } }, { app: { name: '\udc00shop' } }, { id: 'a\ud800' }, { integration: { issueId: 'a\ud800' } },
     { metadata: JSON.parse(`${'{"a":'.repeat(150)}1${'}'.repeat(150)}`) },
   ])('stores nothing for an invalid report (%#)', async (change) => {
     expect((await client().post({ ...report, ...change })).status).toBe(400);
@@ -337,7 +339,16 @@ describe('app scope', () => {
   });
 
   it('refuses a scope that the app column cannot hold', () => {
-    for (const app of ['x'.repeat(201), 'a\0']) expect(() => new CatchFnService({ db, app })).toThrow(/Invalid app scope/);
+    for (const app of ['x'.repeat(201), 'a\0', 'shop\ud800', '\udc00shop']) {
+      expect(() => new CatchFnService({ db, app })).toThrow(/Invalid app scope/);
+    }
+  });
+
+  it.each(['shop\u{1f6d2}', 'shop\ufffd'])('accepts %j as the scope and the name of an application', async (app) => {
+    const { get, post } = client({}, { app });
+    const created = await post({ ...report, app: { name: app } });
+    expect(created).toMatchObject({ status: 201, body: { app: { name: app } } });
+    expect(await get('/bugs/one')).toEqual({ status: 200, body: created.body });
   });
 
   it('answers a conflict for an id that another application holds', async () => {

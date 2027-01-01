@@ -137,7 +137,7 @@ async def test_invalid_fields_store_nothing(adapter, engine, change):
     assert rows(engine) == []
 
 
-@pytest.mark.parametrize("value", ["x" * 201, GROWING, "a\x00"])
+@pytest.mark.parametrize("value", ["x" * 201, GROWING, "a\x00", "shop\ud800"])
 @pytest.mark.parametrize("field", ["id", "app", "sessionId", "replayId", "integration"])
 async def test_values_a_column_cannot_hold_store_nothing(adapter, engine, field, value):
     change = {"app": {"name": value}, "integration": {"issueId": value}}.get(
@@ -150,7 +150,7 @@ async def test_values_a_column_cannot_hold_store_nothing(adapter, engine, field,
     assert rows(engine) == []
 
 
-@pytest.mark.parametrize("app", ["x" * 201, "a\x00"])
+@pytest.mark.parametrize("app", ["x" * 201, "a\x00", "shop\ud800", "\udc00shop"])
 def test_a_scope_the_app_column_cannot_hold_is_refused(adapter, app):
     with pytest.raises(CatchFnValidationError, match="Invalid app scope"):
         CatchFnService(adapter, app=app)
