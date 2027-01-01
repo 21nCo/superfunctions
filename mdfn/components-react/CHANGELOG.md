@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- Update the exact `@uifn/components-react` dependency for stricter theme validation.
+
 ## 0.1.8
 
 - Update the exact `@uifn/components-react` dependency for the button and badge feedback fixes.

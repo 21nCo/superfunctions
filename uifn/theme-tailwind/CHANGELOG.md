@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.23
 
 - Update exact UIfn dependency pins for this release.

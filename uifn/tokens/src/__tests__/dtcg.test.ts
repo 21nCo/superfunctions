@@ -54,6 +54,12 @@ describe('parseDtcgTokens', () => {
     ]);
   });
 
+  it('reports the source path of a numeric reduced-motion value', () => {
+    expect(() => parseDtcgTokens({
+      timing: { $type: 'duration', $value: '120ms', $extensions: { uifn: { reducedMotionValue: 5 } } },
+    })).toThrowError(expect.objectContaining({ code: 'UIFN_TOKEN_TYPE_INVALID', details: { path: 'timing' } }));
+  });
+
   it('rewrites aliases for a selected mode or an explicit map', () => {
     const json = {
       $type: 'color',

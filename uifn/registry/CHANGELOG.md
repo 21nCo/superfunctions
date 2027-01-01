@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.56
+
+- Use the updated UIfn package versions for preset and component installation.
+
 ## 0.0.55
 
 - Keep the UIfn front door, Core and Registry aligned for the wrapped text and hover colours of buttons and badges.
