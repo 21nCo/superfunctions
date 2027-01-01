@@ -203,7 +203,7 @@ describe('account subscriptions', () => {
       {
         id: monthly.id, planKey: 'pro', priceId: 'price-monthly', priceKind: 'subscription', interval: 'month',
         provider: 'dodo', status: 'active', autoRenew: true, currentPeriodStart: termStart,
-        currentPeriodEnd: undefined, cancelAt: undefined, canceledAt: undefined, createdAt: first
+        currentPeriodEnd: undefined, cancelAt: undefined, canceledAt: undefined, createdAt: first, purchasedAt: first
       }
     ]);
     expect((await billfn.subscriptionProvider.getActiveSubscription(subject))?.id).toBe(yearly.id);
@@ -344,28 +344,31 @@ describe('account subscriptions', () => {
     expect(purchase.purchasedAt).toBe(purchasedAt);
   });
 
-  it('gives a subscription no time and no mark, at checkout, at a renewal or when a payment turns it into a one-time purchase', async () => {
+  it('keeps the date of a proven subscription payment through renewal and hides it on a one-time price', async () => {
     const { db, checkout, verify, event, list, setTime, changeStatus } = setup();
     const paid = await verify(await checkout());
     changeStatus.mockResolvedValueOnce({ subscriptionStatus: 'pending', checkoutStatus: 'pending', providerSubscriptionId: 'sub-waiting', providerChargeId: 'charge-waiting' });
     const waiting = await verify(await checkout());
-    const untimed = async () => {
-      for (const entry of await list()) expect(entry).not.toHaveProperty('purchasedAt');
+    const checkPaidTime = async (datedId?: string) => {
+      for (const entry of await list()) {
+        if (entry.id === datedId) expect(entry).toHaveProperty('purchasedAt', first);
+        else expect(entry).not.toHaveProperty('purchasedAt');
+      }
       for (const row of await db.findMany<BillFnSubscription>({ model: 'subscriptions', where: [], namespace: 'billfn' })) {
         expect(row.metadata?.[PURCHASED_AT_METADATA_KEY]).toBeUndefined();
       }
     };
-    await untimed();
+    await checkPaidTime(paid.id);
     for (const subscription of [paid, waiting]) {
       setTime(second);
       await event(subscription, `event-renewed-${subscription.id}`, second, {});
-      await untimed();
+      await checkPaidTime(subscription.id === paid.id ? paid.id : undefined);
       setTime(third);
       await event(subscription, `event-switched-${subscription.id}`, third, { providerSubscriptionId: undefined }, 'price-yearly');
-      await untimed();
+      await checkPaidTime();
       setTime(fourth);
       await event(subscription, `event-paid-again-${subscription.id}`, fourth, { providerSubscriptionId: undefined }, 'price-yearly');
-      await untimed();
+      await checkPaidTime();
     }
     expect(await list()).toMatchObject([{ priceId: 'price-yearly', priceKind: 'one_time' }, { priceId: 'price-yearly', priceKind: 'one_time' }]);
   });
@@ -584,7 +587,7 @@ describe('account subscriptions', () => {
       { id: monthly.id, status: 'expired' },
       { id: yearly.id, status: 'canceled', purchasedAt: second }
     ]);
-    expect((await list())[0]).not.toHaveProperty('purchasedAt');
+    expect((await list())[0]).toHaveProperty('purchasedAt', first);
     const target = {
       subscriptionId: yearly.id, providerChargeId: yearly.providerChargeId, planKey: 'pro',
       priceId: 'price-yearly', priceKind: 'one_time', interval: 'year', purchasedAt: second

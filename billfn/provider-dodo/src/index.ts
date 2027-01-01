@@ -1099,13 +1099,11 @@ function assertDodoPaymentOwnership(
   payment: Record<string, unknown>
 ) {
   const metadata = asRecord(payment.metadata);
-  const chargeType = readString(payment, ['charge_type']);
   if (
     readString(payment, ['payment_id']) !== chargeId ||
     metadata?.[DODO_CHECKOUT_SESSION_METADATA_KEY] !== input.checkoutSession.checkoutSessionId ||
     metadata[DODO_BILLING_ACCOUNT_METADATA_KEY] !== input.billingAccount.id ||
-    metadata[DODO_PRODUCT_METADATA_KEY] !== input.price.providerProductId ||
-    (chargeType !== undefined && chargeType !== 'new')
+    metadata[DODO_PRODUCT_METADATA_KEY] !== input.price.providerProductId
   ) {
     throw createBillFnError({
       code: 'BILLFN_CONFLICT',
