@@ -232,7 +232,7 @@ describe('verified checkout trial history', () => {
     expect(await env.consumed()).toEqual([]);
     failTrialOnce(env);
     env.setRestore(observation('active'));
-    expect((await env.restore()).ok).toBe(false);
+    await expect(env.restore()).rejects.toThrow('test trial history write failure');
     expect(await env.subscriptions()).toMatchObject([{ status: 'paused' }]);
     expect(await env.unlinked()).toMatchObject([{ status: 'unlinked', error: 'test trial history write failure' }]);
     expect((await env.restore()).ok).toBe(true);
