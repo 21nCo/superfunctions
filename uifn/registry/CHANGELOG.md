@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.56
+
+- Use the updated UIfn package versions for preset and component installation.
+
+## 0.0.55
+
+- Keep the UIfn front door, Core and Registry aligned for the wrapped text and hover colours of buttons and badges.
+
 ## 0.0.54
 
 - The signed catalog no longer records the versions of `@uifn/components`, `@uifn/recipes`, `@uifn/react`, `@uifn/svelte` and `@uifn/solid`, or the fingerprint of the generator. A new version of these packages needs no new catalog signature. Everything else in the catalog stays signed.
