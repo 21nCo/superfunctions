@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProject, type LintConfig } from '@superfunctions/project';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { runLint, runLintRatchet, type Pack } from '../index.js';
+import { runLintRatchet } from '../baseline.js';
+import { runLint, type Pack } from '../index.js';
 
 const rule = 'uifn/no-raw-color';
 const source = "const classes = 'bg-red-500 p-3 text-blue-500';";
