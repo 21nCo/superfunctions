@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.7.0
+
+Keep schema codec registration independent of inherited accessor fields.
+
+Add the `like`, `ilike`, `not_like` and `not_ilike` where-operators for reads,
+counts, updates and deletes. Memory and Drizzle on PostgreSQL, SQLite/D1 and
+MySQL support them, reported by `capabilities.operations.likePatterns`. `%`
+matches any sequence and `_` one character, counted as in a JavaScript string;
+there is no escape character, so `\`, `*`, `?` and `[` match literally. `like` is
+case-sensitive on every database and `ilike` is not. Accents count, whatever the
+column's collation. On MySQL, `_` is one whole character, so an emoji takes one
+there and two elsewhere. A value that is not read as a string, such as `NULL`,
+matches none of the four, so `not_like` leaves it out. The rules `icontains` has
+for declared fields, Drizzle `customType` columns, invalid values and the
+namespace column apply here too. Kysely, Prisma, `upsert` and `deleteManyReturning` throw
+`OperationNotSupportedError`. On D1, a pattern is limited to 50 bytes.
+`contains` and `icontains` are unchanged.
+
+Drizzle now supports where groups in reads, counts, `updateMany` and `deleteMany`
+on Cloudflare D1. One statement allows 100 bound values, 100,000 bytes of SQL,
+50 bytes in a LIKE pattern and an expression depth of 100. Grouped statements
+that exceed these limits, or use SQL expressions in place of bound values,
+throw `SchemaValidationError` before preparation. Grouped `update`, `delete`
+and `upsert` still throw `OperationNotSupportedError`. `deleteManyReturning` is
+not available on D1.
+
+## 0.6.2
+
+On Kysely, `contains`, `starts_with` and `ends_with` find the right rows when the
+search text has `%`, `_` or a backslash in it. Each character now stands for
+itself on SQLite, PostgreSQL and MySQL, as it does with the Drizzle adapter.
+Before, such a search could miss rows or match other rows.
+
+Kysely uses `LIKE … ESCAPE '!'` when the search text contains `%`, `_` or a
+backslash and plain `LIKE` for other text.
+
+- On PostgreSQL, plain `LIKE` still searches `bytea` columns when the pattern
+  resolves to `bytea`. With default parameter inference, adding `ESCAPE` fails
+  with error 42883, including a search for a byte escape such as `\000`.
+- On SQLite, plain `LIKE` still calls a replaced two-argument `like` function.
+  Searches that need `ESCAPE` use SQLite's built-in three-argument `like` unless
+  the connection also replaces that form.
+
+## 0.6.1
+
+The Drizzle adapter accepts nested `and`, `or` and `not` groups on PostgreSQL,
+SQLite and MySQL, reported by `operations.whereGroups`. Reads, counts,
+`updateMany` and `deleteMany` support groups on all three databases. In SQL,
+`not` around a comparison with a value leaves out rows where the compared field
+is `NULL`. `upsert` and `deleteManyReturning` still throw
+`OperationNotSupportedError` for groups.
+
+A grouped single-row `update` throws `OperationNotSupportedError` before any SQL
+runs. A grouped single-row `delete` uses one statement on MySQL and throws the
+same error before any SQL runs on PostgreSQL and SQLite. A single-row `update`
+or `delete` whose filter is only an empty group that selects every row is
+refused before any SQL runs, with `OperationNotSupportedError` or with the plain
+"requires a non-empty where clause" error.
+
+On Cloudflare D1, `operations.whereGroups` is `false`, and any filter containing
+a group throws `OperationNotSupportedError` before a query is sent. Flat filters
+select the same rows as before.
+
+A single-row `update` on Drizzle keeps its own copy of the filter. If the caller
+changes the list while the write runs, the row read back on MySQL and the filter
+in `NotFoundError` still match the write. `upsert` keeps a copy in the same way for
+the row it reads back.
+
+Add `sweepExpired({ prefix, limit })` to the PostgreSQL and SQLite/D1 SQL KV
+store. It removes a bounded batch of expired rows for a literal key prefix.
+Apply the optional `SQL_ATOMIC_KV_SWEEP_INDEX_DDL` migration for indexed sweeps.
+
 ## 0.6.0
 
 Add `postgresTransaction(tx)` under `@superfunctions/db/adapters/drizzle` for

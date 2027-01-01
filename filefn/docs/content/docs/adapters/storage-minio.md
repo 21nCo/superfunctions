@@ -62,4 +62,4 @@ In the MinIO console: Buckets → Manage → Access Rules → CORS:
 
 ## See also
 
-- [storage-s3](./storage-s3) — the underlying adapter.
+- [storage-s3](https://filefn.com/docs/adapters/storage-s3) — the underlying adapter.

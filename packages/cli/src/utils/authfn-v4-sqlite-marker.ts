@@ -486,14 +486,77 @@ export async function planSQLiteAuthFnUpgrade(
 const executable = ({ action, missingColumns, missingIndexes, changedIndexes }: TableDiff) =>
   action === 'create' || (action === 'alter' && Boolean(missingColumns?.length || missingIndexes?.length || changedIndexes?.length));
 
-/** Every index name a pending migration creates or replaces, folded; a created table brings its schema's indexes. */
-function plannedIndexes({ plan, tables }: { plan: MigrationPlan; tables: TableSchema[] }): string[] {
-  return plan.changes.filter(executable).flatMap((diff) => {
-    if (diff.action === 'alter') return [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? []].map(({ name }) => name);
-    const schema = diff.requiredTable ?? tables.find(({ modelName }) =>
-      modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
-    return (schema?.indexes ?? []).map(({ name }) => name);
-  }).map(foldSQLite);
+type SQLitePendingMigration = { plan: MigrationPlan; tables: TableSchema[] };
+
+/** Every index created or replaced by this diff; a created table brings its schema's indexes. */
+function plannedIndexNames({ plan, tables }: SQLitePendingMigration, diff: TableDiff): string[] {
+  if (diff.action === 'alter') return [...diff.missingIndexes ?? [], ...diff.changedIndexes ?? []].map(({ name }) => name);
+  const schema = diff.requiredTable ?? tables.find(({ modelName }) =>
+    modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
+  return (schema?.indexes ?? []).map(({ name }) => name);
+}
+
+export async function assertSQLiteFreshAuthFnClaims(
+  db: unknown, migrations: SQLitePendingMigration[], freshAuth: ReadonlySet<MigrationPlan>,
+  allowCaseOnlyCreates = false,
+): Promise<void> {
+  if (!freshAuth.size) return;
+  const catalog: Array<Pick<CatalogObject, 'name' | 'type' | 'tbl_name'>> = await sqliteQuery(db)(
+    "SELECT name, type, tbl_name FROM main.sqlite_schema WHERE type IN ('table', 'index', 'view')",
+  );
+  const live = new Map(catalog.map((object) => [foldSQLite(object.name), object]));
+  const plannedTables = migrations.flatMap(({ plan, tables }) =>
+    tables.map(({ modelName }) => foldSQLite(resolvePhysicalTableName(plan.namespace, modelName))));
+  const claims = new Map<string, { plan: MigrationPlan; table: string }>();
+  for (const migration of migrations) {
+    const { plan } = migration;
+    const fresh = freshAuth.has(plan);
+    for (const diff of plan.changes.filter(executable)) {
+      const liveTable = live.get(foldSQLite(diff.tableName));
+      const caseOnlyCreate = allowCaseOnlyCreates && diff.action === 'create' &&
+        liveTable?.type === 'table' && liveTable.name !== diff.tableName &&
+        plannedTables.filter((name) => name === foldSQLite(liveTable.name)).length === 1;
+      const indexes = plannedIndexNames(migration, diff).map((name) => ({ name, type: 'index' }));
+      if (fresh && caseOnlyCreate) {
+        const schema = diff.requiredTable ?? migration.tables.find(({ modelName }) =>
+          modelName === diff.tableName || resolvePhysicalTableName(plan.namespace, modelName) === diff.tableName);
+        const actual = (await introspectSQLite(db, liveTable.name, 'main')).find(({ name }) => name === liveTable.name);
+        const columns = new Set(actual?.columns.map(({ columnName }) => foldSQLite(columnName)));
+        const missing = Object.entries(schema?.fields ?? {})
+          .map(([field, definition]) => definition.fieldName ?? field)
+          .filter((name) => !columns.has(foldSQLite(name)));
+        if (missing.length) {
+          const label = missing.length === 1 ? 'column' : 'columns';
+          throw new Error(`Table ${liveTable.name} is missing ${label} ${missing.join(', ')}. The AuthFn version is not recorded.`);
+        }
+        for (const { name, fields, unique = false } of schema?.indexes ?? []) {
+          const index = actual?.indexes.find((index) => foldSQLite(index.name) === foldSQLite(name));
+          const columns = fields.map((field) => schema?.fields[field]?.fieldName ?? field);
+          if (index && (index.sqlitePartial || index.isUnique !== unique || index.columns.length !== columns.length ||
+            index.columns.some((column, i) => column == null || foldSQLite(column) !== foldSQLite(columns[i])))) {
+            throw new Error(`Index ${index.name} on ${liveTable.name} must be ${unique ? 'unique' : 'non-unique'} on (${columns.join(', ')}) ` +
+              'with no WHERE clause. The AuthFn version is not recorded.');
+          }
+        }
+      }
+      const objects = diff.action === 'create' ? [{ name: diff.tableName, type: 'table' }, ...indexes] : indexes;
+      for (const { name, type } of objects) {
+        const key = foldSQLite(name);
+        const previous = claims.get(key);
+        if (previous && (fresh || freshAuth.has(previous.plan))) {
+          throw new Error(`Cannot plan the SQLite migration: ${type} ${name} for ${plan.namespace}.${diff.tableName} conflicts with ` +
+            `a pending claim from ${previous.plan.namespace}.${previous.table}. Use distinct table and index names in the database.`);
+        }
+        const existing = live.get(key);
+        if (fresh && existing && ((diff.action === 'create' && !caseOnlyCreate) || existing.type !== type ||
+          foldSQLite(existing.tbl_name) !== foldSQLite(diff.tableName))) {
+          throw new Error(`Cannot plan the fresh SQLite AuthFn install: ${type} ${name} for ${plan.namespace}.${diff.tableName} conflicts with ` +
+            `the existing ${existing.type} ${existing.name} on ${existing.tbl_name}. Use distinct table and index names in the database.`);
+        }
+        claims.set(key, { plan, table: diff.tableName });
+      }
+    }
+  }
 }
 
 /**
@@ -501,7 +564,7 @@ function plannedIndexes({ plan, tables }: { plan: MigrationPlan; tables: TableSc
  * creates or alters one of its tables or a table with a foreign key to one, or creates an index with a name the
  * upgrade creates (SQLite index names are unique per database). DDL left as comments changes nothing.
  */
-export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: MigrationPlan; tables: TableSchema[] }>): void {
+export function assertSQLiteVerifiedSiblings(migrations: SQLitePendingMigration[]): void {
   // SQLite's NOCASE folds ASCII letters, RTRIM ignores trailing spaces and numeric affinity compares numbers;
   // refuse whatever any of them would match.
   // Only decimal literals convert under numeric affinity; words such as Infinity, hex and binary stay text.
@@ -524,7 +587,8 @@ export function assertSQLiteVerifiedSiblings(migrations: Array<{ plan: Migration
       const overlap = sibling.changes.find((diff) => executable(diff) && tables.has(foldSQLite(diff.tableName)));
       if (overlap) refuse(sibling, `also changes ${overlap.tableName}`);
       // Tables and indexes share one name space in a SQLite database.
-      const index = plannedIndexes(migration).find((name) => verification.indexes.includes(name) || tables.has(name));
+      const indexes = sibling.changes.filter(executable).flatMap((diff) => plannedIndexNames(migration, diff)).map(foldSQLite);
+      const index = indexes.find((name) => verification.indexes.includes(name) || tables.has(name));
       if (index) refuse(sibling, `also creates index ${index}`);
       const table = sibling.changes.find(({ action, tableName }) => action === 'create' && verification.indexes.includes(foldSQLite(tableName)));
       if (table) refuse(sibling, `creates table ${table.tableName}, which has the name of a planned index`);

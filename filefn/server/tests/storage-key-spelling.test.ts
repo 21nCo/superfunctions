@@ -177,6 +177,23 @@ describe('an adapter that rewrites keys in its own way', () => {
     await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({ details: { storageKey: PLAIN } });
   });
 
+  it.each(['first stat', 'recheck'])('refuses an unfinished import of its own when the %s reveals an upload key', async (when) => {
+    const uploadKey = `external/a.txt.c${'0'.repeat(12)}`;
+    const fileId = await unfinishedImport(ENCODED);
+    const { storage } = literalStorage([uploadKey], (key) => key === ENCODED ? uploadKey : key);
+    if (when === 'recheck') {
+      const stat = storage.statObject.bind(storage);
+      vi.spyOn(storage, 'statObject').mockImplementationOnce(async (input) => ({ ...await stat(input), key: PLAIN }));
+    }
+
+    await expect(importKey(build(storage), ENCODED)).rejects.toMatchObject({
+      code: 'FILEFN_INVALID_REQUEST',
+      message: expect.stringContaining('belongs to a FileFn upload'),
+    });
+    expect(await database.findMany({ model: 'files', where: [], namespace: NAMESPACE })).toMatchObject([{ fileId }]);
+    expect(await database.findMany({ model: 'fileVersions', where: [], namespace: NAMESPACE })).toHaveLength(0);
+  });
+
   it('reports the requested key missing when the unmarked probe and recheck both miss', async () => {
     const { storage, objects } = literalStorage([PLAIN], decodeURIComponent);
     const stat = storage.statObject.bind(storage);

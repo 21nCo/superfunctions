@@ -5,7 +5,7 @@ import {
 } from '../src';
 import { createSendFn as createEdgeSendFn } from '../src/edge';
 import { WhatsAppService } from '../src/whatsapp/service';
-import { WhatsAppTransactionSchema } from '../src/types';
+import { WhatsAppTransactionSchema } from '../src/server-types';
 import { metaWhatsAppAdapter } from '../src/whatsapp/meta-cloud-adapter';
 import { StrongMockAdapter } from './mock-adapter';
 

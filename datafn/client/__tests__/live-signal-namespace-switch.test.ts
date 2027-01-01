@@ -161,6 +161,31 @@ describe("live queries and the client's namespace", () => {
     return { client, signal, reader };
   }
 
+  it("reuses only reads from the current account within stale time", async () => {
+    const { client, signal, reader } = await loaded(kinds.table!, {
+      signals: { staleTimeMs: 30_000 },
+    });
+    reader.close();
+    const release = second.hold();
+    await client.switchContext({ namespace: "second", sync: second.sync });
+
+    const reopened = read(signal);
+    await advance();
+    expect(signal.get()).toBeUndefined();
+    expect(reopened.values).toEqual([]);
+    expect(second.query).toHaveBeenCalledOnce();
+
+    release();
+    await advance();
+    expect(reopened.values).toEqual([second.rows]);
+    reopened.close();
+    const returning = read(signal);
+    await advance();
+    expect(returning.values).toEqual([second.rows]);
+    expect(second.query).toHaveBeenCalledOnce();
+    returning.close();
+  });
+
   describe.each(eachKind)("$name signal", (kind) => {
     it.each(["is slow", "waits for the rate limit"])(
       "gives undefined, then only values of the new namespace, when the first read %s",

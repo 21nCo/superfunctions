@@ -10,7 +10,10 @@ import { createUIFnOverlayDomBinding } from './overlay';
 import type { UIFnDomPlatform } from './platform';
 import { trackUIFnPointer } from './pointer';
 import { createUIFnPopupDomBinding } from './popup';
+import type { UIFnPortalEnvironment, UIFnPortalTarget } from './portal';
 import { queryUIFnSelector } from './selector';
+
+export { createUIFnDeferredPortal as createUIFnPortalForAdapter } from './portal';
 
 // The DOM wiring the headless adapters (@uifn/react, @uifn/svelte, @uifn/solid) install for a mounted primitive.
 // Each generated definition lists the installers its primitive needs, with that primitive's parts and state keys
@@ -24,6 +27,8 @@ export interface UIFnAdapterDomBridge {
   readonly definition: { readonly name: string };
   getElement(part: string, value?: unknown): HTMLElement | null;
   getElementEntries(part: string): ReadonlyArray<{ value: string; element: HTMLElement }>;
+  /** The `container` the app gave a part. */
+  getPortalTarget?(part: string): UIFnPortalTarget | null | undefined;
 }
 
 export interface UIFnAdapterDomBindingHandle {
@@ -37,6 +42,9 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
   readonly root: HTMLElement;
   /** True when the adapter, or a registered portal part, owns where the floating content is mounted. */
   readonly portalManagedExternally: boolean;
+  readonly portalReady?: () => boolean;
+  /** The environment the primitive's root was given; it holds the default portal container. */
+  readonly portalEnvironment?: UIFnPortalEnvironment;
   /** True when the adapter can register compound children after the controller became active (Svelte). */
   readonly lateChildRegistration?: boolean;
   /**
@@ -49,7 +57,14 @@ export interface UIFnAdapterDomBindingContext<TBridge extends UIFnAdapterDomBrid
 }
 
 /** Wires one kind of @uifn/dom behavior for a mounted primitive. */
-export type UIFnAdapterDomBinding = (context: UIFnAdapterDomBindingContext) => void;
+export interface UIFnAdapterDomBinding {
+  (context: UIFnAdapterDomBindingContext): void;
+  /** Set by a binding that portals its popup, for an adapter whose framework has to own that portal. */
+  readonly popup?: {
+    /** The part without which the popup stays in place, unless the app gave a container. */
+    readonly trigger?: string;
+  };
+}
 
 function firstElement(bridge: UIFnAdapterDomBridge, parts: readonly string[]): HTMLElement | null {
   for (const part of parts) {
@@ -59,10 +74,19 @@ function firstElement(bridge: UIFnAdapterDomBridge, parts: readonly string[]): H
   return null;
 }
 
+/** Where a binding portals floating content that has no portal part: the outermost floating part's container wins. */
+function portalPlacement({ bridge, portalEnvironment, portalManagedExternally }: UIFnAdapterDomBindingContext) {
+  return {
+    portalTarget: bridge.getPortalTarget?.('positioner') ?? bridge.getPortalTarget?.('content') ?? undefined,
+    portalEnvironment,
+    portalManagedExternally,
+  };
+}
+
 type OverlayTrigger = (context: UIFnAdapterDomBindingContext, content: HTMLElement) => HTMLElement | null;
 
 function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
-  return (context) => {
+  return Object.assign((context: UIFnAdapterDomBindingContext) => {
     const { bridge, controller, platform, add } = context;
     const content = bridge.getElement('content');
     if (!content || !controller) return;
@@ -74,10 +98,11 @@ function overlayBinding(trigger: OverlayTrigger): UIFnAdapterDomBinding {
       positioner: () => bridge.getElement('positioner'),
       arrow: () => bridge.getElement('arrow'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner') ?? content,
-      portalManagedExternally: context.portalManagedExternally,
+      portalReady: context.portalReady,
+      ...portalPlacement(context),
       validateAccessibleName: true,
     }));
-  };
+  }, { popup: {} });
 }
 
 /** Modal and non-modal overlays whose focus returns to the `trigger` part. */
@@ -93,9 +118,8 @@ export const uifnTourOverlayAdapterBinding: UIFnAdapterDomBinding = /* @__PURE__
   },
 );
 
-export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({
-  bridge, controller, platform, add, portalManagedExternally, contextMenuViewport,
-}) => {
+export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = (context) => {
+  const { bridge, controller, platform, add, contextMenuViewport } = context;
   const trigger = bridge.getElement('trigger');
   const content = bridge.getElement('content');
   if (!controller || !trigger || !content) return;
@@ -106,7 +130,7 @@ export const uifnMenuAdapterBinding: UIFnAdapterDomBinding = ({
     trigger,
     content,
     positioner: () => bridge.getElement('positioner'),
-    portalManagedExternally,
+    ...portalPlacement(context),
     getItemElement: (id) => bridge.getElement('item', id),
     getSubmenuContentElement: contextMenuViewport ? (id) => bridge.getElement('submenuContent', id) : undefined,
   }));
@@ -140,13 +164,15 @@ export interface UIFnAdapterPopupParts {
 }
 
 export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIFnAdapterDomBinding {
-  return ({ bridge, controller, platform, root, add, portalManagedExternally }) => {
+  return Object.assign((context: UIFnAdapterDomBindingContext) => {
+    const { bridge, controller, platform, root, add } = context;
     if (!controller) return;
     const setOpen = controller.actions.setOpen;
     const trigger = () => bridge.getElement(parts.trigger)
       ?? (parts.fallbackTrigger ? bridge.getElement(parts.fallbackTrigger) : null);
     const reference = () => firstElement(bridge, parts.reference);
     const insideParts = parts.insideParts;
+    const placement = portalPlacement(context);
     if (!bridge.getElement('content') || !trigger() || !reference() || typeof setOpen !== 'function') return;
     add(createUIFnPopupDomBinding({
       platform,
@@ -158,9 +184,9 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       content: () => bridge.getElement('content'),
       positioner: () => bridge.getElement('positioner'),
       portalNode: bridge.getElement('portal') ?? bridge.getElement('positioner'),
-      // Input-only compositions keep their popup in place, including inside native dialogs.
-      portalDisabled: bridge.getElement(parts.trigger) === null,
-      portalManagedExternally,
+      ...placement,
+      // Input-only compositions keep their popup in place, including inside native dialogs, unless the app gave a container.
+      portalDisabled: bridge.getElement(parts.trigger) === null && placement.portalTarget === undefined,
       placement: 'bottom-start',
       matchReferenceWidth: parts.matchReferenceWidth === true,
       getHighlightedElement: parts.highlight
@@ -172,7 +198,7 @@ export function createUIFnPopupAdapterBinding(parts: UIFnAdapterPopupParts): UIF
       getOpen: (state: AnyRecord) => state.open === true,
       setOpen: (next: boolean) => (setOpen as (value: boolean) => void)(next),
     }));
-  };
+  }, { popup: { trigger: parts.trigger } });
 }
 
 /** A roving-focus target whose active key is one state field and whose elements are value-scoped parts. */

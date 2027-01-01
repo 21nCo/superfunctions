@@ -23,7 +23,7 @@ filefn collapses all of these into a single API: `GET /:fileId/render?intent=…
 | `full` | Original bytes (for images, audio, video that the browser can render natively). An SVG uses its `render-full` (else `thumbnail-large`) raster artifact instead, and the original only when it has none. |
 | `download` | Original bytes with `Content-Disposition: attachment`. |
 
-An SVG never renders from its original, which is served only as an attachment: `thumbnail` and `preview` use its raster artifacts, as [Artifacts › Render-intent integration](./artifacts#render-intent-integration) describes.
+An SVG never renders from its original, which is served only as an attachment: `thumbnail` and `preview` use its raster artifacts, as [Artifacts › Render-intent integration](https://filefn.com/docs/core-concepts/artifacts#render-intent-integration) describes.
 
 ## The `RenderDescriptor` shape
 

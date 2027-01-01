@@ -16,8 +16,10 @@ import {
   type SidecarAnchor,
 } from "@mdfn/core";
 import { createMarkdownProjector, parseMarkdown, type MarkdownOptions } from "@mdfn/markdown";
-import { wrapWithSchema, type Adapter, type TableSchema } from "@superfunctions/db";
+import { AdapterErrorCode, wrapWithSchema, type Adapter, type TableSchema, type WhereClause } from "@superfunctions/db";
 import { createRouter, RouterError, type Router } from "@superfunctions/http";
+
+export { mdfn, type MdfnConfig, type MdfnServerOptions } from "./app.js";
 
 const DOCUMENTS = "mdfnDocuments";
 const VERSIONS = "mdfnVersions";
@@ -191,6 +193,8 @@ async function allowed(config: MdfnServerConfig, action: MdfnServerAction, princ
   if (!(await config.authorize(action, principal, document))) throw new MdfnServerError("MDFN_FORBIDDEN", 403);
 }
 
+const UNPAIRED_SURROGATE = /[\uD800-\uDFFF]/u;
+
 function whereId(id: string) { return [{ field: "id", operator: "eq" as const, value: id }]; }
 
 export function createMdfnService(config: MdfnServerConfig): MdfnService {
@@ -202,6 +206,11 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     if (!database.capabilities.schema.constraints) {
       throw new MdfnServerError("MDFN_RELATIONAL_CONSTRAINTS_REQUIRED", 500);
     }
+  }
+  const { operations, transactions } = database.capabilities;
+  const memory = database.id === "memory";
+  if (!operations.exactStringEquality && !transactions.supported && !memory) {
+    throw new MdfnServerError("MDFN_EXACT_GENERATION_REQUIRED", 500);
   }
   const registry = resolveExtensions(config.extensions ?? []);
   const markdownOptions: MarkdownOptions = { ...config.markdown, extensions: registry };
@@ -222,7 +231,7 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       throw new MdfnServerError("MDFN_DOCUMENT_INVALID", 422);
     }
   };
-  type Storage = Pick<Adapter, "create" | "findOne" | "findMany" | "update" | "delete" | "deleteMany">;
+  type Storage = Pick<Adapter, "create" | "findOne" | "findMany" | "update" | "updateMany" | "delete" | "deleteMany">;
   const loadFrom = async (storage: Pick<Adapter, "findOne">, id: string): Promise<MdfnDocumentRecord> => {
     const result = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
     if (!result) throw new MdfnServerError("MDFN_DOCUMENT_NOT_FOUND", 404);
@@ -491,7 +500,8 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     if (!options.trustedEditorial && input.sidecar && protectedSidecar(input.sidecar) !== protectedSidecar(current.sidecar)) {
       throw new MdfnServerError("MDFN_EDITORIAL_MUTATION_FORBIDDEN", 403);
     }
-    const mappedSidecar = mapForMarkdownChange(current.sidecar, current.markdown, markdown);
+    // SQL returns null for a document created without a sidecar.
+    const mappedSidecar = mapForMarkdownChange(current.sidecar ?? undefined, current.markdown, markdown);
     const sidecar = options.restoreSnapshot
       ? options.restoreSnapshot.sidecar
       : options.trustedEditorial
@@ -508,15 +518,41 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
     parse(markdown, sidecar);
     const title = options.restoreSnapshot ? options.restoreSnapshot.title : input.title ?? current.title;
     validateTitle(title);
-    const next: MdfnDocumentRecord = { ...current, title, markdown, sourceHash: hashString(markdown), schemaHash: registry.schemaHash, sidecar, version: current.version + 1, updatedAt: now() };
+    const patch = { title, markdown, sourceHash: hashString(markdown), schemaHash: registry.schemaHash, sidecar, version: current.version + 1, updatedAt: now() };
+    const next: MdfnDocumentRecord = { ...current, ...patch };
+    const conflict = () => new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
     return withStorage(async (storage) => {
       if (input.idempotencyKey) {
         const replay = await replayReceipt(storage, id, input.idempotencyKey, operation, payloadHash);
         if (replay) return replay;
       }
       const latest = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
-      if (!latest || latest.version !== input.expectedVersion) throw new MdfnServerError("MDFN_VERSION_CONFLICT", 409);
-      const updated = await storage.update<MdfnDocumentRecord>({ model: DOCUMENTS, where: [{ field: "id", operator: "eq", value: id }, { field: "version", operator: "eq", value: input.expectedVersion }], data: next });
+      if (latest?.id !== id || latest.version !== input.expectedVersion || latest.collaborationGeneration !== current.collaborationGeneration) throw conflict();
+      const exact = operations.exactStringEquality && !(memory && UNPAIRED_SURROGATE.test(current.collaborationGeneration));
+      const where: WhereClause[] = [
+        ...whereId(id),
+        { field: "version", operator: "eq", value: input.expectedVersion },
+        { field: "collaborationGeneration", operator: exact ? "eq_exact" : "eq", value: current.collaborationGeneration },
+      ];
+      const write = { model: DOCUMENTS, where, data: patch };
+      let updated = next;
+      if (operations.returning === false && operations.batch !== false) {
+        if (await storage.updateMany(write) !== 1) throw conflict();
+        if (transactions.supported) {
+          const saved = await storage.findOne<MdfnDocumentRecord>({ model: DOCUMENTS, where: whereId(id) });
+          if (!saved) throw conflict();
+          updated = saved;
+        }
+      } else {
+        try {
+          updated = await storage.update<MdfnDocumentRecord>(write);
+        } catch (error) {
+          if (error && typeof error === "object" && "code" in error && error.code === AdapterErrorCode.NOT_FOUND) throw conflict();
+          throw error;
+        }
+      }
+      // Where plain SQL equality uses a collation, the locked row must match exactly before commit.
+      if (updated.id !== id || updated.version !== next.version || updated.collaborationGeneration !== current.collaborationGeneration) throw conflict();
       await storage.create({ model: VERSIONS, data: revision(updated, principal.id, input.changeSource ?? "update") });
       if (input.idempotencyKey) await storage.create({ model: RECEIPTS, data: { id: createId(), documentId: id, idempotencyKey: input.idempotencyKey, operation, payloadHash, result: updated, createdAt: now() } });
       return updated;
@@ -560,7 +596,7 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
       }
       const createdAt = now();
       const collaborationGeneration = createCollaborationGeneration();
-      if (typeof collaborationGeneration !== "string" || collaborationGeneration.length === 0) {
+      if (typeof collaborationGeneration !== "string" || collaborationGeneration.length === 0 || UNPAIRED_SURROGATE.test(collaborationGeneration)) {
         throw new MdfnServerError("MDFN_COLLAB_GENERATION_INVALID", 500);
       }
       const document: MdfnDocumentRecord = { id: input.id ?? createId(), collaborationGeneration, ownerId: principal.id, tenantId: principal.tenantId, title: input.title, markdown: input.markdown, sourceHash: hashString(input.markdown), schemaHash: registry.schemaHash, sidecar: input.sidecar, version: 1, createdAt, updatedAt: createdAt };
@@ -609,11 +645,22 @@ export function createMdfnService(config: MdfnServerConfig): MdfnService {
         const current = await loadScoped(principal, id);
         await allowed(config, "delete", principal, current);
         await withStorage(async (storage) => {
-          const documentWhere = [{ field: "documentId", operator: "eq" as const, value: id }];
+          const where = whereId(current.id);
+          if (transactions.supported) {
+            // A no-op update takes the document's write lock even when MySQL reports zero changed rows.
+            const lock = { model: DOCUMENTS, where, data: { id: current.id } };
+            if (operations.batch === false) await storage.update(lock);
+            else await storage.updateMany(lock);
+            const locked = await loadScopedFrom(storage, principal, current.id);
+            if (locked.collaborationGeneration !== current.collaborationGeneration) {
+              throw new MdfnServerError("MDFN_DOCUMENT_NOT_FOUND", 404);
+            }
+          }
+          const documentWhere = [{ field: "documentId", operator: "eq" as const, value: current.id }];
           await storage.deleteMany({ model: COLLAB_UPDATES, where: documentWhere });
           await storage.deleteMany({ model: RECEIPTS, where: documentWhere });
           await storage.deleteMany({ model: VERSIONS, where: documentWhere });
-          await storage.delete({ model: DOCUMENTS, where: whereId(id) });
+          await storage.delete({ model: DOCUMENTS, where });
         });
       });
     },
@@ -810,6 +857,7 @@ export function createMdfnRouter(config: MdfnServerConfig, service = createMdfnS
   });
 }
 
+/** @deprecated Use `mdfn({ extensions, markdown }).createServer({ database, authorize, ... })`. */
 export function createMdfnServer(config: MdfnServerConfig): { readonly service: MdfnService; readonly router: Router<{ principal: MdfnPrincipal }>; readonly schema: ReturnType<typeof getSchema> } {
   const service = createMdfnService(config);
   return { service, router: createMdfnRouter(config, service), schema: getSchema() };

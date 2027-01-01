@@ -5,7 +5,7 @@ import {
   createDataFnAdminAdapter,
   createDataFnDomainAdminService,
 } from "../index.js";
-import { createAdminClient, validateAdminCapabilityManifest } from "@superfunctions/admin";
+import { createAdminClient, createAdminDispatcher, createAdminRegistry, MemoryAdminAuditSink, stableSerialize, validateAdminCapabilityManifest } from "@superfunctions/admin";
 import { createDatafnServer } from "@datafn/server";
 import type { DatafnExecutor } from "@datafn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters";
@@ -25,6 +25,25 @@ const context = {
   source: "console" as const,
   idempotencyKey: "idempotency_1",
 };
+
+function dispatcherWithFieldDefault(defaultValue: unknown) {
+  const executor = {
+    schema: {
+      resources: [{
+        name: "teams", version: 1, fields: [{ name: "name", type: "string", required: true }],
+      }, {
+        name: "tasks", version: 1, fields: [{ name: "settings", type: "json", default: defaultValue }],
+      }],
+    },
+  } as unknown as DatafnExecutor<{ namespace: string }>;
+  const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+    executor, context: () => ({ namespace: "tenant_1" }),
+  }));
+  return createAdminDispatcher({
+    registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+    audit: new MemoryAdminAuditSink(),
+  });
+}
 
 describe("@datafn/admin", () => {
   it("declares the inventoried operator surface and mutation policy", () => {
@@ -245,6 +264,153 @@ describe("@datafn/admin", () => {
 
     await expect(service.listRecords({ filter: { resource: "other" }, cursor: nextCursor! }, context))
       .rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
+  it("dispatches resource and relation metadata without absent capabilities", async () => {
+    const server = await createDatafnServer<{ namespace: string }>({
+      schema: {
+        resources: ["tasks", "teams"].map((name) => ({
+          name, version: 1, fields: [{ name: "title", type: "string", required: true }],
+        })),
+        relations: [{ from: "tasks", to: "teams", type: "many-many", relation: "owners" }],
+      },
+      db: memoryAdapter(),
+      namespaceProvider: { getNamespace: (value) => value.namespace },
+    });
+    try {
+      const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+        executor: server.executor, context: () => ({ namespace: "tenant_1" }),
+      }));
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+        audit: new MemoryAdminAuditSink(),
+      });
+      const resources = await dispatcher.dispatch({ operationId: "datafn.resources.list", input: {}, context });
+      const task = await dispatcher.dispatch<{ item: { id: string } }>({
+        operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+      });
+      const relations = await dispatcher.dispatch<{ items: { from: string; to: string }[] }>({
+        operationId: "datafn.relations.list", input: {}, context,
+      });
+
+      expect.soft(resources).toMatchObject({
+        ok: true,
+        data: { items: expect.arrayContaining([
+          expect.objectContaining({ id: "tasks" }),
+          expect.objectContaining({ id: "teams" }),
+        ]) },
+      });
+      expect.soft(task).toMatchObject({ ok: true, data: { item: { id: "tasks" } } });
+      expect.soft(relations).toMatchObject({ ok: true, data: { items: [{ from: "tasks", to: "teams" }] } });
+      if (task.ok) expect(task.data.item).not.toHaveProperty("capabilities");
+      if (relations.ok) expect(relations.data.items[0]).not.toHaveProperty("capabilities");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("dispatches nested resource, relation, and shareable capability metadata", async () => {
+    const relation = {
+      from: "tasks", to: "teams", type: "many-many" as const, relation: "owners",
+      metadata: [{
+        name: "settings", type: "json" as const,
+        default: { absent: undefined, values: [undefined, null, false, 0, "", []] },
+      }],
+    };
+    const server = await createDatafnServer<{ namespace: string }>({
+      schema: {
+        capabilities: ["audit", { shareable: { levels: ["viewer"], default: "private" } }],
+        resources: [{
+          name: "tasks", version: 1, fields: [{ name: "title", type: "string", required: true }],
+          capabilities: [{
+            shareable: {
+              levels: ["viewer"], default: "private",
+              relationInheritance: { enabled: false, requireRelateConsent: false },
+            },
+          }],
+        }, {
+          name: "teams", version: 1, fields: [{ name: "name", type: "string", required: true }],
+        }],
+        relations: [relation],
+      },
+      db: memoryAdapter(),
+      namespaceProvider: { getNamespace: (value) => value.namespace },
+    });
+    try {
+      const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+        executor: server.executor, context: () => ({ namespace: "tenant_1" }),
+      }));
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+        audit: new MemoryAdminAuditSink(),
+      });
+      const shareable = {
+        levels: ["viewer"], default: "private", visibilityDefault: "private",
+        supportsScopeGrants: true, crossNsShareable: true, principalMode: "opaque-id",
+      };
+      const capabilities = [{ shareable: {
+        ...shareable, relationInheritance: { enabled: false, requireRelateConsent: false },
+      } }];
+      const relationId = stableSerialize(server.executor.schema.relations![0]);
+      const cases = {
+        resources: { id: "tasks", capabilities },
+        capabilities: { id: "tasks", capabilities, schemaCapabilities: ["audit", { shareable }] },
+        relations: {
+          id: relationId, metadata: [{
+            name: "settings", type: "json", default: { values: [null, null, false, 0, "", []] },
+          }],
+        },
+      };
+
+      for (const [collection, expected] of Object.entries(cases)) {
+        const list = await dispatcher.dispatch<{ items: { id: string }[] }>({
+          operationId: `datafn.${collection}.list`, input: {}, context,
+        });
+        const detail = await dispatcher.dispatch<{ item: { id: string } }>({
+          operationId: `datafn.${collection}.get`, input: { id: expected.id }, context,
+        });
+        for (const item of [
+          list.ok ? list.data.items.find(({ id }) => id === expected.id) : list,
+          detail.ok ? detail.data.item : detail,
+        ]) {
+          expect.soft(item, collection).toEqual(expect.objectContaining(expected));
+        }
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps holes and undefined entries in nested metadata arrays as null", async () => {
+    const dispatcher = dispatcherWithFieldDefault([undefined, , "third"]);
+    const result = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+    });
+    expect(result).toMatchObject({
+      ok: true, data: { item: { fields: [{ name: "settings", default: [null, null, "third"] }] } },
+    });
+  });
+
+  it("leaves circular metadata for the dispatcher to reject on the affected response", async () => {
+    const defaultValue: Record<string, unknown> = {};
+    defaultValue.self = defaultValue;
+    const dispatcher = dispatcherWithFieldDefault(defaultValue);
+    const affected = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+    });
+    expect.soft(affected).toMatchObject({
+      ok: false, error: { status: 500, message: "The administration service returned an invalid response." },
+    });
+    const unaffected = await dispatcher.dispatch({
+      operationId: "datafn.resources.get", input: { id: "teams" }, context,
+    });
+    expect.soft(unaffected).toMatchObject({ ok: true, data: { item: { id: "teams" } } });
+    const page = await dispatcher.dispatch({
+      operationId: "datafn.resources.list", input: { limit: 1 }, context,
+    });
+    expect.soft(page).toMatchObject({ ok: true, data: { items: [{ id: "teams" }] } });
+    const schemas = await dispatcher.dispatch({ operationId: "datafn.schemas.list", input: {}, context });
+    expect.soft(schemas).toMatchObject({ ok: true });
   });
 
   it("binds metadata cursors to their schema collection", async () => {

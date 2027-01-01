@@ -1286,6 +1286,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-canvas",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
@@ -1879,6 +1883,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -1971,7 +1979,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -2257,6 +2273,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -2350,6 +2370,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -3364,6 +3396,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -3461,6 +3497,14 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
         "scope": "shared"
       },
       {
@@ -3644,6 +3688,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "boolean",
         "defaultValue": "undefined → false"
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [
@@ -3869,6 +3919,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap-override",
         "scope": "shared"
       },
@@ -3926,6 +3980,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -7406,6 +7472,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-space-1",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-space-2",
         "scope": "shared"
       },
@@ -7717,6 +7787,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -7810,6 +7884,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -8097,6 +8183,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined → \"ltr\""
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [
@@ -8268,6 +8360,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-danger-contrast",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
@@ -8309,6 +8405,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-selection-font-size-override",
         "scope": "shared"
       },
       {
@@ -8369,6 +8469,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -8546,6 +8658,12 @@ const STYLED_COMPONENT_SEEDS = [
         "required": false,
         "type": "string",
         "defaultValue": "undefined → \"ltr\""
+      },
+      {
+        "name": "closeOnSelect",
+        "required": false,
+        "type": "boolean",
+        "defaultValue": "undefined → true"
       }
     ],
     "callbacks": [
@@ -8703,6 +8821,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-elevation-shadow-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-selection-font-size-override",
         "scope": "shared"
       },
       {
@@ -11587,6 +11709,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -11680,6 +11806,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -12542,6 +12680,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -12635,6 +12777,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -12996,6 +13150,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-component-icon-size",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-panel-radius",
         "scope": "shared"
       },
@@ -13032,6 +13190,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-disabled-control-bg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-elevation-shadow-lg",
         "scope": "shared"
       },
@@ -13056,6 +13218,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-native-select-font-size",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-position-anchor-width",
         "scope": "shared"
       },
@@ -13065,6 +13231,10 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-selection-box",
+        "scope": "component"
+      },
+      {
+        "name": "--uifn-selection-font-size-override",
         "scope": "component"
       },
       {
@@ -13161,6 +13331,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -14695,6 +14877,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -14803,7 +14989,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "component"
       },
       {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -15068,6 +15262,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -15161,6 +15359,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -16186,6 +16396,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-surface-canvas",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-component-border-width",
         "scope": "shared"
       },
@@ -16445,6 +16659,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -16534,6 +16752,18 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-styled-controls-size",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-sm",
         "scope": "shared"
       },
       {
@@ -17009,7 +17239,15 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-typography-family-mono",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-typography-size-sm",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-xs",
         "scope": "shared"
       }
     ],
@@ -17727,11 +17965,27 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-color-info-contrast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-info-solid",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-color-success-contrast",
         "scope": "shared"
       },
       {
         "name": "--uifn-color-success-solid",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-warning-contrast",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-color-warning-solid",
         "scope": "shared"
       },
       {
@@ -18606,6 +18860,10 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
+        "name": "--uifn-selection-font-size-override",
+        "scope": "shared"
+      },
+      {
         "name": "--uifn-selection-gap",
         "scope": "shared"
       },
@@ -18711,6 +18969,14 @@ const STYLED_COMPONENT_SEEDS = [
       },
       {
         "name": "--uifn-typography-line",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-lg",
+        "scope": "shared"
+      },
+      {
+        "name": "--uifn-typography-size-md",
         "scope": "shared"
       },
       {

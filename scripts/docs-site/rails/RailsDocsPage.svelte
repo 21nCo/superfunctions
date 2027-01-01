@@ -1,5 +1,7 @@
 <script lang="ts">
   import DocsContent from "@docsfn/svelte/DocsContent.svelte";
+  import type { Component, ComponentProps } from "svelte";
+  import type { CompiledMermaidBlock } from "@docsfn/core";
   import DocsLayout from "@docsfn/svelte/DocsLayout.svelte";
   import ApiReferenceRenderer from "@docsfn/svelte/ApiReferenceRenderer.svelte";
   import Breadcrumbs from "@docsfn/svelte/Breadcrumbs.svelte";
@@ -7,7 +9,7 @@
   import InstallBar from "./InstallBar.svelte";
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
-  import { afterNavigate } from "$app/navigation";
+  import HashPlace from "../HashPlace.svelte";
   import { selectTabFromHash } from "./tab-hash";
   import { watchCodeFocus } from "./code-focus";
   import RailsTableScroll from "./RailsTableScroll.svelte";
@@ -19,6 +21,7 @@
 
   interface Props {
     site: RailsSite;
+    renderMermaid?: Component<{ block: CompiledMermaidBlock }>;
     // Shapes from loadRailsDocsPage, passed straight to the docsfn components.
     data: {
       rails: RailsPageMeta;
@@ -33,7 +36,9 @@
     };
   }
 
-  const { site, data }: Props = $props();
+  const { site, data, renderMermaid }: Props = $props();
+  // DocsFn's legacy renderer accepts Svelte 5 components at runtime.
+  const mermaidRenderer = $derived(renderMermaid as ComponentProps<typeof DocsContent>["renderMermaid"]);
   const rails = $derived(data.rails);
   const pageTitle = $derived(rails.route === "/docs" ? `${site.name} docs` : `${rails.title}: ${site.name} docs`);
   // DocsFn's canonical URL (site.canonicalUrl is the deploy's public origin), else the live origin.
@@ -49,11 +54,6 @@
       ],
     }).replaceAll("<", "\\u003c")}<\/script>`,
   );
-  // Open the tab a saved #fragment names, on load and after each client-side page change.
-  // Scrolling is left to the browser and SvelteKit (see tab-anchors.ts).
-  afterNavigate(() => {
-    selectTabFromHash(location.hash);
-  });
   // Code blocks that scroll sideways must be reachable from the keyboard (see code-focus.ts).
   $effect(() => watchCodeFocus(document.body));
 </script>
@@ -61,7 +61,8 @@
 <!-- Short Markdown labels (titles, descriptions, ledes) show their code spans as code. -->
 {#snippet inline(text: string)}{#each inlineCode(text) as part, p (p)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}{/snippet}
 
-<svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
+<!-- A saved #fragment can name a content tab, which opens first (see tab-anchors.ts). -->
+<HashPlace reveal={selectTabFromHash} />
 
 <svelte:head>
   <title>{pageTitle}</title>
@@ -109,7 +110,7 @@
       <section class="sf-frame sf-row" aria-label="Overview">
         <div class="sf-rail"><span class="sf-num">02</span></div>
         <div class="sf-body rails-home-body">
-          {#key rails.route}<DocsContent compiled={data.compiled} {components} />{/key}
+          {#key rails.route}<DocsContent compiled={data.compiled} {components} renderMermaid={mermaidRenderer} />{/key}
         </div>
         <div class="sf-rail" aria-hidden="true"></div>
       </section>
@@ -135,7 +136,7 @@
                 {#if rails.showLede && rails.description}<p class="rails-page-lede">{@render inline(rails.description)}</p>{/if}
               </header>
             {/if}
-            <DocsContent compiled={data.compiled} {components} />
+            <DocsContent compiled={data.compiled} {components} renderMermaid={mermaidRenderer} />
           </article>
         {:else if data.routeEntry.kind === "api"}
           <article id="main_content" tabindex="-1"><ApiReferenceRenderer api={data.routeEntry.api} /></article>

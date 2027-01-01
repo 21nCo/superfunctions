@@ -412,4 +412,32 @@ describe("folder archives", () => {
     expect(await readdir(target)).toEqual(["original.txt"]);
     expect(await readFile(join(target, "original.txt"), "utf8")).toBe("test original");
   });
+
+  it.each(["empty", "filled"] as const)("handles an %s folder created after the last target check", async (kind) => {
+    const replacesEmptyTarget = kind === "empty" && process.platform !== "win32";
+    await writeFile(join(source, "copied.txt"), "test copy");
+    const archive = await packFolder(source);
+    const lstat = fs.lstatSync;
+    let checks = 0;
+    const hook = vi.spyOn(fs, "lstatSync").mockImplementation(((path: string, options?: fs.StatOptions) => {
+      const result = lstat(path, options);
+      if (basename(String(path)) === "target" && ++checks === 2) {
+        fs.mkdirSync(target);
+        if (kind === "filled") fs.writeFileSync(join(target, "original.txt"), "test original");
+      }
+      return result;
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    try {
+      const unpack = unpackFolder(archive, target);
+      if (replacesEmptyTarget) await unpack;
+      else await expect(unpack).rejects.toMatchObject({ code: "TRANSFER_FAILED" });
+    } finally {
+      hook.mockRestore();
+      syncBuiltinESMExports();
+    }
+    expect(checks).toBe(2);
+    expect(await readdir(target)).toEqual(replacesEmptyTarget ? ["copied.txt"] : kind === "filled" ? ["original.txt"] : []);
+    expect((await readdir(scratch)).sort()).toEqual(["source", "target"]);
+  });
 });

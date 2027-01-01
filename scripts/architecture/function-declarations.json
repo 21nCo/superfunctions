@@ -29,7 +29,7 @@
       "exception": { "issue": "BILL-116", "missing": "no declaration, no superfunctions field in package.json, option db" }
     },
     "botfn": { "outside": "The persistence service is a deployable app, not a library an app sets up." },
-    "catchfn": { "outside": "No server and no tables: browser collectors." },
+    "catchfn": { "declaration": { "module": "@catchfn/server", "export": "catchfn" } },
     "clifn": { "outside": "No server and no tables: a toolkit for building CLIs." },
     "datafn": {
       "declaration": {
@@ -47,8 +47,7 @@
     "hostfn": { "outside": "No server and no tables: a deployment CLI." },
     "iconfn": { "outside": "No server and no tables: icons." },
     "langfn": {
-      "schema": { "module": "langfn", "export": "getSchema" },
-      "exception": { "issue": "LANG-11", "missing": "the storage classes use tables without a getSchema()" }
+      "schema": { "module": "langfn", "export": "getSchema" }
     },
     "logfn": { "outside": "No server and no tables: a logging library." },
     "mailfn": {
@@ -64,24 +63,21 @@
       }
     },
     "mdfn": {
-      "declaration": { "module": "@mdfn/server", "export": "mdfn" },
-      "exception": { "issue": "SFNS-556", "missing": "no declaration, no superfunctions field in package.json" }
+      "declaration": { "module": "@mdfn/server", "export": "mdfn" }
     },
     "memoryfn": {
       "declaration": { "module": "@memoryfn/core", "export": "memoryfn" },
       "exception": { "issue": "SFNS-557", "missing": "no declaration, loads a database driver on import" }
     },
     "plugfn": {
-      "declaration": { "module": "@plugfn/core", "export": "plugfn" },
-      "exception": { "issue": "PLUG-20", "missing": "no declaration" }
+      "declaration": { "module": "@plugfn/core", "export": "plugfn" }
     },
     "probefn": { "outside": "No product server; the CLI keeps only private local files." },
     "reviewfn": { "outside": "No server and no tables: a CLI." },
     "runfn": { "outside": "No server and no tables: a library for managing machines through adapters." },
     "searchfn": { "outside": "Its tables are search indexes shaped by the app's resources and belong to its adapters." },
     "secfn": {
-      "declaration": { "module": "@secfn/server", "export": "secfn" },
-      "exception": { "issue": "SEC-91", "missing": "no declaration, option db" }
+      "declaration": { "module": "@secfn/server", "export": "secfn" }
     },
     "sendfn": {
       "declaration": { "module": "@sendfn/node", "export": "sendfn" },

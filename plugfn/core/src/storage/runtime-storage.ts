@@ -16,7 +16,8 @@ import {
   ensurePlugFnDatabaseAdapter,
   type PlugFnDatabaseStorageAdapter,
 } from './adapters/database.js';
-import { isAdapterNotFoundError } from './adapters/errors.js';
+import { updateGuardedRow } from './adapters/guarded-update.js';
+import { retrySyncCheckpointInsert, writeSyncCheckpoint } from './adapters/sync-checkpoint.js';
 import {
   assertWebhookReceiptProvider,
   assertWebhookUpdateFields,
@@ -499,36 +500,32 @@ export class AdapterRuntimeStorage {
         if (checkpointInput) await this.upsertSyncCheckpoint(checkpointInput);
         return job;
       }
-      return this.adapter.database.transaction(async (transaction) => {
-        let job: PlugFnSyncJob;
-        try {
-          job = await transaction.update<PlugFnSyncJob>({
-            model: this.adapter.models.syncJobs,
-            where: [
-              { field: 'id', operator: 'eq', value: id },
-              { field: 'status', operator: 'eq', value: 'running' },
-              { field: 'claimToken', operator: 'eq', value: claimToken },
-            ],
-            data: { ...updates, updatedAt: new Date() },
-          });
-        } catch (error) {
-          if (isAdapterNotFoundError(error)) return null;
-          throw error;
-        }
-        if (checkpointInput) {
-          const now = new Date();
-          await transaction.upsert<PlugFnSyncCheckpoint>({
-            model: this.adapter.models.syncCheckpoints,
-            where: [
-              { field: 'connectionId', operator: 'eq', value: checkpointInput.connectionId },
-              { field: 'resource', operator: 'eq', value: checkpointInput.resource },
-            ],
-            create: { id: checkpointId(checkpointInput.connectionId, checkpointInput.resource), ...checkpointInput, updatedAt: now },
-            update: { provider: checkpointInput.provider, checkpoint: checkpointInput.checkpoint, updatedAt: now },
-            conflictTarget: ['connectionId', 'resource'],
+      const unconfirmed = new Error('Sync checkpoint job write was not confirmed');
+      const database = this.adapter.database;
+      const submittedUpdates = structuredClone(updates);
+      const submittedCheckpoint = structuredClone(checkpointInput);
+      return retrySyncCheckpointInsert(database, () => database.transaction(async (transaction) => {
+        const job = await updateGuardedRow<PlugFnSyncJob>(transaction, {
+          model: this.adapter.models.syncJobs,
+          where: [
+            { field: 'id', operator: 'eq', value: id },
+            { field: 'status', operator: 'eq', value: 'running' },
+            { field: 'claimToken', operator: 'eq', value: claimToken },
+          ],
+          data: { ...submittedUpdates, updatedAt: new Date() },
+        });
+        if (!job) throw unconfirmed;
+        if (submittedCheckpoint) {
+          await writeSyncCheckpoint(transaction, this.adapter.models.syncCheckpoints, {
+            id: checkpointId(submittedCheckpoint.connectionId, submittedCheckpoint.resource),
+            ...submittedCheckpoint,
+            updatedAt: new Date(),
           });
         }
         return job;
+      })).catch((error: unknown) => {
+        if (error === unconfirmed) return null;
+        throw error;
       });
     });
   }

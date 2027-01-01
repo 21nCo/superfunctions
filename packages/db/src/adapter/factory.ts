@@ -6,7 +6,7 @@ import type { FindRelatedPageParams, RelatedPageScope } from './related-page.js'
 import { mergeCapabilities } from './capabilities.js';
 import { carryDeleteReturningScopes } from './delete-returning-scope.js';
 import { OperationNotSupportedError } from './errors.js';
-import { assertIcontainsClause, ICONTAINS, rejectIcontainsInDeleteReturning } from './icontains.js';
+import { assertTextSearchClause, isTextSearch, rejectTextSearchInDeleteReturning } from './icontains.js';
 import {
   assertJsonArrayMembershipValue,
   JSON_ARRAY_CONTAINS_ANY,
@@ -22,6 +22,7 @@ import type {
   FindManyParams,
   LibraryOptions,
   Logger,
+  OrderBy,
   TransactionAdapter,
   UpsertParams,
   WhereNode,
@@ -69,7 +70,7 @@ export function wrapDeleteManyReturning(
     assertNoWhereGroups(where, 'deleteManyReturning');
     logQuery(context, 'deleteManyReturning', params);
     rejectJsonArrayMembershipInDeleteReturning(where);
-    rejectIcontainsInDeleteReturning(where);
+    rejectTextSearchInDeleteReturning(where);
     validateExactTextWhere(where);
     for (const { operator, value } of where ?? []) {
       // An empty list would be invalid SQL or match every row, and a gap would bind no value.
@@ -205,10 +206,8 @@ function wrapAdapter(
         assertJsonArrayMembershipValue(clause.field, clause.value);
         continue;
       }
-      if (clause.operator === ICONTAINS) {
-        assertIcontainsClause(
-          clause, { id: config.adapterId, supported: capabilities.operations.caseInsensitiveContains }, upsert,
-        );
+      if (isTextSearch(clause.operator)) {
+        assertTextSearchClause(clause, { id: config.adapterId, capabilities }, upsert);
         continue;
       }
       if (clause.operator !== 'eq_exact') continue;
@@ -218,6 +217,18 @@ function wrapAdapter(
       validateExactText(clause.value);
     }
     return (transformWhereForStorage(context.schema, model, where) ?? where) as T;
+  }
+
+  function assertNullPlacement(orderBy: OrderBy[] | undefined): void {
+    for (const { field, nulls } of orderBy ?? []) {
+      if (nulls === undefined) continue;
+      if (!capabilities.operations.orderNullPlacement) {
+        throw new OperationNotSupportedError('orderBy nulls', config.adapterId);
+      }
+      if (nulls !== 'first' && nulls !== 'last') {
+        throw new TypeError(`orderBy nulls for field "${field}" must be 'first' or 'last'`);
+      }
+    }
   }
 
   return {
@@ -246,6 +257,7 @@ function wrapAdapter(
 
     async findMany(params) {
       logQuery(context, 'findMany', params);
+      assertNullPlacement(params.orderBy);
       const results = await implementation.findMany({
         ...params,
         where: prepareWhere(params.model, params.where),

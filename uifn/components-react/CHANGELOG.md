@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.55
+
+- Update the UIfn dependency pins for stricter theme validation.
+
+## 0.0.54
+
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
+
+## 0.0.53
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
+## 0.0.52
+
+- Update the exact React adapter dependency to 0.0.54.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Badge accepts the `warning` and `info` variants.
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.49
 
 - Update exact UIfn dependency pins for the scroll-area scrollbars.

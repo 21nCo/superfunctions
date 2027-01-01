@@ -119,5 +119,5 @@ client.events.on("health.changed", (e) => /* { online } */);
 
 ## See also
 
-- [SDKs › Swift](./swift) — pure-native (no WebView) usage.
-- [Recipes › HEIC conversion](../recipes/heic-conversion).
+- [SDKs › Swift](https://filefn.com/docs/sdk/swift) — pure-native (no WebView) usage.
+- [Recipes › HEIC conversion](https://filefn.com/docs/recipes/heic-conversion).

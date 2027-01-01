@@ -12,6 +12,8 @@ const ignoredDirectories = new Set([
   '.conduct', '.next', '.nuxt', '.output', '.svelte-kit', '.vite', '.vite-vitest',
   'build', 'coverage', 'dist', 'node_modules', 'out',
 ]);
+// Packages outside @uifn that a graph node may name in allowedDependencies.
+const sharedDependencies = new Set(['@superfunctions/lint']);
 const sourceExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.mts', '.svelte', '.ts', '.tsx']);
 
 function issue(code, detail = {}) {
@@ -137,7 +139,7 @@ function graphHash(graph) {
 
 function actualDependencies(node, manifest) {
   if (Array.isArray(node.fixtureDependencies)) return [...node.fixtureDependencies];
-  return Object.keys(manifest?.dependencies ?? {}).filter((dependency) => dependency.startsWith('@uifn/')).sort();
+  return Object.keys(manifest?.dependencies ?? {}).filter((dependency) => dependency.startsWith('@uifn/') || sharedDependencies.has(dependency)).sort();
 }
 
 function findCycles(nodes, dependenciesByName) {
@@ -177,7 +179,7 @@ function validateGraphShape(graph) {
   if (JSON.stringify(graph.stableFrameworks) !== JSON.stringify(['react', 'svelte', 'solid'])) {
     failures.push(issue('UIFN_PACKAGE_GRAPH_FRAMEWORK_SET_INVALID', { actual: graph.stableFrameworks }));
   }
-  if (!Array.isArray(graph.stable) || graph.stable.length !== 16) {
+  if (!Array.isArray(graph.stable) || graph.stable.length !== 17) {
     failures.push(issue('UIFN_PACKAGE_GRAPH_STABLE_COUNT_INVALID', { actual: graph.stable?.length ?? null }));
   }
   if (!Array.isArray(graph.experimental) || graph.experimental.length !== 5) {
@@ -216,6 +218,7 @@ function validateNodeEdges(nodes, stableNames, privateNames, manifests, inspectW
       if (!allowed.has(dependency)) {
         failures.push(issue('UIFN_PACKAGE_GRAPH_FORBIDDEN_EDGE', { package: node.name, dependency, path: [node.name, dependency] }));
       }
+      if (sharedDependencies.has(dependency)) continue;
       if (stableNames.has(node.name) && (!stableNames.has(dependency) || privateNames.has(dependency))) {
         failures.push(issue('UIFN_PACKAGE_GRAPH_FORBIDDEN_EDGE', { package: node.name, dependency, path: [node.name, dependency], reason: 'stable-to-nonstable' }));
       }
@@ -318,8 +321,8 @@ export function sourceImportSpecifiers(source, pathname) {
         specifier = node.arguments[0];
       }
       if (specifier && ts.isStringLiteralLike(specifier)) {
-        const match = /^(@uifn\/[^/]+)/.exec(specifier.text);
-        if (match) dependencies.add(match[1]);
+        const match = /^@[^/]+\/[^/]+/.exec(specifier.text);
+        if (match && (match[0].startsWith('@uifn/') || sharedDependencies.has(match[0]))) dependencies.add(match[0]);
       }
       ts.forEachChild(node, visit);
     };

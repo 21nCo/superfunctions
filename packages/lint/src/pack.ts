@@ -1,4 +1,4 @@
-import type { Project, ProjectDependency } from '@superfunctions/project';
+import type { LintSeverity, Project, ProjectDependency } from '@superfunctions/project';
 import type { Facet, LintFile } from './facets.js';
 import type { Matcher } from './match.js';
 
@@ -6,6 +6,8 @@ import type { Matcher } from './match.js';
 export const ENGINE_VERSION = '0.1.0';
 export interface Pack {
   id: string;
+  /** The function whose adoption governs this pack. Defaults to the ID when it names a function in the project. */
+  fn?: string;
   /** The engine versions this pack works with, such as `^0.1`. */
   engine: string;
   rules: Rule[];
@@ -23,12 +25,20 @@ export interface Rule {
   appliesWhen?: { package: string; range: string };
 }
 
+/** Advice in words, or replacement text. `exact` means the replacement keeps the value of the match. */
+export type Suggestion = string | { replacement: string; exact: boolean };
+
 export interface CheckContext {
   project: LintProject;
-  report(problem: { match: string; index: number; message?: string; suggestion?: string }): void;
+  report(problem: {
+    match: string; index: number; message?: string; suggestion?: Suggestion;
+    /** Used when project policy has no adoption decision or matching override. */
+    defaultSeverity?: Exclude<LintSeverity, 'off'>;
+  }): void;
 }
 
-export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles'>;
+export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'> &
+  Partial<Pick<Project, 'workspaces'>>;
 
 const COMPARATOR = /^(\^|~|[<>]=?|=)?v?(\d+|[x*])(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:[-+][\w.+-]*)?$/i;
 const ZERO = [0, 0, 0];

@@ -1,9 +1,5 @@
-import {
-  SendPushParams,
-  PushNotification,
-  SendfnOptions,
-  Platform
-} from '../types';
+import type { PushNotification } from '../server-types';
+import type { SendPushParams, SendfnOptions, Platform } from '../types';
 import { PushProviderError } from 'sendfn/errors';
 import { SendfnDatabaseAdapter } from '../database/adapter';
 import { PushProvider } from './provider';

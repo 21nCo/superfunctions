@@ -1,6 +1,6 @@
 {
   "name": "@uifn/design",
-  "version": "0.1.0-experimental.0",
+  "version": "0.1.0-experimental.2",
   "description": "Versioned design documents for UIfn components, themes and alternatives",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -25,13 +25,13 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@uifn/tokens": "0.0.8"
+    "@uifn/tokens": "0.0.9"
   },
   "devDependencies": {
     "@iterbar/react": "0.6.0",
     "@iterbar/svelte": "0.6.0",
     "@types/react": "^18.2.0",
-    "@uifn/components-react": "0.0.49",
+    "@uifn/components-react": "0.0.55",
     "@uifn/components-svelte": "0.0.33",
     "ajv": "8.20.0",
     "esbuild": "0.21.5",

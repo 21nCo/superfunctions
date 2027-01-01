@@ -4,14 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { authfn, authFnPlugins } from 'authfn';
+import { dbVariants, publishedDbEntry } from '../../../core/src/__tests__/published-db.js';
 import { authFnPasswordPlugin } from '../index.js';
 import { hookDatabase, loadTwoFactorPlugin, once, releaseStops, workspaceInstalled, type DatabaseHooks, type TestDatabase } from './helpers.js';
 import {
-  BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset,
+  BEFORE_RESET_CASES, createVerifiedAccount, DURING_RESET_CASES, expectBothFinishBeforeReset, expectBothFinishDuringReset, expectFailedResetChangesNothing,
   expectOldPasswordEnds, expectOneOfTwoResets, expectResetDone, loadEmailOtpPlugin, OLD_PASSWORD_CASES, RESET_STEPS
 } from './password-reset-cases.js';
 
-describe.runIf(workspaceInstalled)('password reset of a verified email on a SQLite file in WAL mode', { timeout: 60_000 }, () => {
+describe.runIf(workspaceInstalled).each(dbVariants)('password reset of a verified email on a SQLite file in WAL mode ($source)', { timeout: 60_000 }, ({ published }) => {
   const hooks: DatabaseHooks = {};
   let directory: string;
   let database: TestDatabase;
@@ -29,7 +30,8 @@ describe.runIf(workspaceInstalled)('password reset of a verified email on a SQLi
     const file = join(directory, 'authfn.db');
     const { default: Sqlite } = await import('better-sqlite3');
     const { Kysely, SqliteDialect } = await import('kysely');
-    const { kyselyAdapter } = await import('../../../../packages/db/src/adapters/kysely/index.js');
+    const { kyselyAdapter } = published ? await import(/* @vite-ignore */ publishedDbEntry('adapters'))
+      : await import('../../../../packages/db/src/adapters/kysely/index.js');
     const own = new Sqlite(file);
     db = new Kysely({ dialect: new SqliteDialect({ database: own }) });
     secondDb = new Kysely({ dialect: new SqliteDialect({ database: new Sqlite(file, { timeout: 0 }) }) });
@@ -70,6 +72,10 @@ describe.runIf(workspaceInstalled)('password reset of a verified email on a SQLi
     await db?.destroy();
     await secondDb?.destroy();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  it.each(RESET_STEPS)('password reset of an unconfirmed email rolls back when it fails as it $step', async ({ matches }) => {
+    await expectFailedResetChangesNothing(database, matches, { emailConfirmed: false });
   });
 
   it.each([true, false])('succeeds when another connection writes while the reset is open (stored password: %s)', async (storedPassword) => {

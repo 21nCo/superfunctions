@@ -24,11 +24,11 @@ export const DEFAULT_IMPORT_POLICY = 'default';
 
 export interface ImportObjectInput {
   /**
-   * Key of the object, already stored in the policy's storage target. A new
-   * import of a key containing a FileFn version ID (`ver_` and 20 Crockford
-   * base32 characters, in any letter case), or ending like a stitched upload
-   * object (`.c` and 12 hexadecimal characters), is refused: it belongs to an
-   * upload.
+   * Key of the object, already stored in the policy's storage target. A key
+   * containing a FileFn version ID (`ver_` and 20 Crockford base32 characters,
+   * in any letter case), or ending like a stitched upload object (`.c` and 12
+   * hexadecimal characters), is refused: it belongs to an upload. Only an
+   * import of it that an earlier version finished still returns its file.
    */
   storageKey: string;
   /** Owner of the new file. */
@@ -210,8 +210,9 @@ export function isDuplicateKeyError(error: unknown): boolean {
  * finds it and returns the existing file, and of two imports racing on one
  * object only the first version insert succeeds. The `files` row is written
  * first, pointing at that version; a row left by an import interrupted before
- * its version insert is resumed by a rerun with the same file ID, and one left
- * by the loser of a race is removed by it (or by a later rerun of it).
+ * its version insert is resumed by a rerun with the same file ID (never for an
+ * upload's key, which is refused before that), and one left by the loser of a
+ * race is removed by it (or by a later rerun of it).
  *
  * Within this process, imports of one object run one at a time (object key),
  * and the file ID claim runs under the per-fileId commit key upload completion
@@ -287,10 +288,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       throw errors.importConflict(request.storageKey, 'owner');
     }
     if (isUploadKey(request.storageKey)) {
-      // The import that wrote this version may have stopped before, or be at,
-      // its last check (confirmClaim): cleanup may have deleted the object, or
-      // the version may be removed again. A file replaced before this call is
-      // an ordinary rerun. One replaced only just before it, by whose move the
+      // An earlier server wrote this version, and may have stopped before, or be
+      // at, its last check: cleanup may have deleted the object, or that server
+      // may remove the version again. A file replaced before this call is an
+      // ordinary rerun. One replaced only just before it, by whose move the
       // other import is about to fail, cannot be told apart without a transaction.
       await statImported(request, target);
       const kept = await findVersion(version.versionId);
@@ -311,7 +312,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     }
   }
 
-  /** Whether `row` is the file row an earlier import of this object by the same owner and tenant wrote. */
+  /** Whether this is the unfinished import of the same object by the same owner and tenant. */
   const isOwnClaim = (row: FileRecord | null, request: ParsedImport, versionId: string) =>
     row !== null
     && row.currentVersionId === versionId
@@ -335,11 +336,11 @@ export function createImportObject(deps: ImportObjectDeps) {
   }
 
   /**
-   * Confirm the file generation after inserting a version. For a
-   * resume-only key, the file must also still point at the import version. If it moved
-   * on, cleanup may be deleting the object (see findStorageRefUse). Remove
-   * only a version this call is known to have inserted. For a resume-only key,
-   * also roll it back if the file cannot be read, so a rerun can finish safely.
+   * Confirm the file generation after inserting a version. If the spelling or
+   * identity check limited this call to resuming its own import, the file must
+   * still point at that import version. Remove only a version this call is
+   * known to have inserted. For such a resume, also roll it back if the file
+   * cannot be read, so a rerun can finish safely.
    */
   async function confirmClaim(
     request: ParsedImport, fileId: string, versionId: string, generationId: string | null, refusal: errors.FileFnError | undefined, certain: boolean,
@@ -380,8 +381,8 @@ export function createImportObject(deps: ImportObjectDeps) {
 
   /**
    * Claims `fileId` for this import and publishes its version; runs under the
-   * object key and the file ID's commit key. With `refusal` it completes an
-   * earlier import's file row and never creates one.
+   * object key and the file ID's commit key. A spelling or identity refusal
+   * limits it to completing the caller's unfinished import.
    */
   async function claimAndPublish(
     request: ParsedImport,
@@ -576,33 +577,34 @@ export function createImportObject(deps: ImportObjectDeps) {
     // reference lookup it would not see the import. The shape of the key decides,
     // since the session row may already be gone; a stitched object's key counts
     // without a version ID, as sessions from before per-version keys have none.
-    // An import the same owner and tenant registered before may still resume,
-    // but not of a part: cleanup looks only for finished imports of those.
-    let refusal = isUploadKey(request.storageKey) ? reservedUploadKey(request.storageKey) : undefined;
-    if (refusal && (isUploadPartKey(request.storageKey) || !isOwnClaim(await findFile(fileId), request, versionId))) {
-      throw refusal;
-    }
+    // An import an earlier version registered but did not finish is refused too:
+    // a delete that found the object unused could still remove it.
+    if (isUploadKey(request.storageKey)) throw reservedUploadKey(request.storageKey);
 
     let stat = await statImported(request, target);
-    if (!refusal) {
-      // Copied: the adapter may return one object for every answer and change it.
-      const first: ObjectIdentity = { key: stat.key, lastModifiedAt: stat.lastModifiedAt, etag: stat.etag, size: stat.size };
-      // A wrapper may forward a marker for a private key it passed to the local adapter.
-      const canonical = (stat as StatWithCanonicalKey)[canonicalStorageKey];
-      const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
-        ? canonical.key
-        : await respelledKey(storage, target, request.storageKey, stat.key);
-      if (typeof respelled === 'string') refusal = respelledStorageKey(respelled);
-      if (respelled === null) {
-        // Private to the adapter, or deleted, replaced or put back since the first answer.
-        const again = await statImported(request, target);
-        if (!isSameObject(first, again)) {
-          refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt)', { field: 'storageKey' });
-        }
-        stat = again;
+    // A different spelling can hide an upload key from the request check.
+    if (isUploadKey(stat.key)) throw reservedUploadKey(stat.key);
+
+    // Copied: the adapter may return one object for every answer and change it.
+    const first: ObjectIdentity = { key: stat.key, lastModifiedAt: stat.lastModifiedAt, etag: stat.etag, size: stat.size };
+    // A wrapper may forward a marker for a private key it passed to the local adapter.
+    const canonical = (stat as StatWithCanonicalKey)[canonicalStorageKey];
+    const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
+      ? canonical.key
+      : await respelledKey(storage, target, request.storageKey, stat.key);
+    let refusal: errors.FileFnError | undefined;
+    if (typeof respelled === 'string') refusal = respelledStorageKey(respelled);
+    if (respelled === null) {
+      // Private to the adapter, or deleted, replaced or put back since the first answer.
+      const again = await statImported(request, target);
+      if (isUploadKey(again.key)) throw reservedUploadKey(again.key);
+      if (!isSameObject(first, again)) {
+        refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt)', { field: 'storageKey' });
       }
-      if (refusal && !isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
+      stat = again;
     }
+    // For other keys only, the same owner and tenant can resume a prior claim.
+    if (refusal && !isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     if (stat.size !== request.size) {
       throw errors.importSizeMismatch(request.storageKey, request.size, stat.size);
     }

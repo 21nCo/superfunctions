@@ -37,4 +37,4 @@ The adapter validates `storageKey` against directory traversal — caller-contro
 
 ## See also
 
-- [Production setup](../examples/production) — the example wires local + a tiny script for prod-style backups.
+- [Production setup](https://filefn.com/docs/examples/production) — the example wires local + a tiny script for prod-style backups.

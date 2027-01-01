@@ -17,9 +17,19 @@ test('TV-SCOPE-001-P validates the live stable/private/experimental DAG', () => 
   const result = runPackageGraphVerification({ stableOnly });
   assert.equal(result.ok, true, JSON.stringify(result.failures, null, 2));
   assert.deepEqual(result.stableFrameworks, ['react', 'svelte', 'solid']);
-  assert.equal(result.packages.stable.length, 16);
+  assert.equal(result.packages.stable.length, 17);
   assert.deepEqual(result.packages.experimental, ['@uifn/patterns', '@uifn/sf', '@uifn/shell', '@uifn/shell-svelte', '@uifn/design']);
   assert.deepEqual(result.cycles, []);
+});
+
+test('Solid component declaration dependencies match the headless adapter pins', () => {
+  const styled = JSON.parse(readFileSync('uifn/components-solid/package.json', 'utf8'));
+  const adapter = JSON.parse(readFileSync('uifn/solid/package.json', 'utf8'));
+  for (const name of ['@uifn/core', '@uifn/dom']) {
+    const pin = adapter.dependencies?.[name];
+    assert.match(pin ?? '', /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/, `${name} must use an exact stable version`);
+    assert.equal(styled.dependencies?.[name], pin, `${name} must use the adapter's exact version`);
+  }
 });
 
 const experimentalChecks = {
@@ -69,6 +79,17 @@ test('TV-SCOPE-001-N rejects a forbidden neutral-to-framework edge and a cycle',
   assert.ok(codes.includes('UIFN_PACKAGE_GRAPH_CYCLE'));
   assert.ok(result.failures.some((failure) => failure.path?.includes('@uifn/components') && failure.path?.includes('@uifn/react')));
   assert.ok(result.failures.some((failure) => failure.path?.includes('@uifn/core') && failure.path?.includes('@uifn/adapter-kit')));
+});
+
+test('the shared lint engine is an edge that only an allowed package may have', () => {
+  const forbidden = (fixture) => runPackageGraphVerification({ graph: fixture, inspectWorktree: false }).failures
+    .filter(({ code }) => code === 'UIFN_PACKAGE_GRAPH_FORBIDDEN_EDGE').map(({ path }) => path);
+  const fixture = clone(graph);
+  fixture.stable.find((node) => node.name === '@uifn/core').fixtureDependencies = ['@superfunctions/lint'];
+  assert.deepEqual(forbidden(graph), []);
+  assert.deepEqual(forbidden(fixture), [['@uifn/core', '@superfunctions/lint']]);
+  assert.deepEqual([...sourceImportSpecifiers("import type { Pack } from '@superfunctions/lint'; import '@superfunctions/lint-extra';", 'a.ts')],
+    ['@superfunctions/lint']);
 });
 
 test('missing public entrypoint ownership fails closed', () => {

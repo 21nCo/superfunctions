@@ -6,7 +6,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBillFn } from '../../../../../billfn/core/src/index.js';
-import { drizzleAdapter } from '../../../../../packages/db/src/adapters/drizzle/index.js';
 import { memoryAdapter } from '../../../../../packages/db/src/testing/index.js';
 import { createApiKeyQuotaAdmission } from '../../core/api-key-quota-admission.js';
 import { openUsageHandle, sealUsageHandle } from '../../core/api-key-usage-handle.js';
@@ -17,6 +16,7 @@ import {
 import { hashSecret } from '../../core/sessions.js';
 import { createUser } from '../../core/users.js';
 import type { AuthFnRuntimeConfig } from '../../index.js';
+import { drizzleVariants } from './drizzle-variants.js';
 import { migrationStatements } from './fixture.js';
 import type { SqliteHarness } from './suite.js';
 
@@ -25,7 +25,7 @@ const OPERATOR = { operator: true } as const;
 const NOT_FOUND = { code: 'not_found' };
 
 export function describeApiKeyUsageHandles(driver: string, createHarness: () => Promise<SqliteHarness>): void {
-  describe(`API key usage handles on ${driver}`, { timeout: 30_000 }, () => {
+  describe.each(drizzleVariants)(`API key usage handles on ${driver} ($source)`, { timeout: 30_000 }, ({ drizzleAdapter }) => {
     let harness: SqliteHarness;
     beforeEach(async () => {
       harness = await createHarness();

@@ -9,14 +9,14 @@ Everything in this section is generated from or kept in sync with the kernel sou
 
 | Page | What's there |
 | --- | --- |
-| [Routes](./routes) | Every HTTP route, request body, response body, status, error codes. |
-| [Errors](./errors) | Every error code, status, message, common causes. |
-| [Events](./events) | Every event type with its payload. |
-| [Schema](./schema) | Every DB table, every column, every index. |
-| [Envelopes](./envelopes) | The `{ ok, data }` / `{ ok, error }` shape. |
-| [Configuration](./configuration) | Every knob in `FileFnConfig`. |
-| [Changelog](./changelog) | Notable releases. |
+| [Routes](https://filefn.com/docs/reference/routes) | Every HTTP route, request body, response body, status, error codes. |
+| [Errors](https://filefn.com/docs/reference/errors) | Every error code, status, message, common causes. |
+| [Events](https://filefn.com/docs/reference/events) | Every event type with its payload. |
+| [Schema](https://filefn.com/docs/reference/schema) | Every DB table, every column, every index. |
+| [Envelopes](https://filefn.com/docs/reference/envelopes) | The `{ ok, data }` / `{ ok, error }` shape. |
+| [Configuration](https://filefn.com/docs/reference/configuration) | Every knob in `FileFnConfig`. |
+| [Changelog](https://filefn.com/docs/reference/changelog) | Notable releases. |
 
 ## See also
 
-- [API explorer](/docs/api/filefn) — interactive OpenAPI explorer.
+- [API explorer](https://filefn.com/docs/api/filefn) — interactive OpenAPI explorer.

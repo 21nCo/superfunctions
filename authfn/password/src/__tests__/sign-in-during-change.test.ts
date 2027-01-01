@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { authfn, authFnPlugins } from 'authfn';
+import { dbVariants, publishedDbEntry } from '../../../core/src/__tests__/published-db.js';
 import { authFnPasswordPlugin } from '../index.js';
 import {
   createAccount, hookDatabase, isSignInRow, loadTwoFactorPlugin, NEW_PASSWORD, once, releaseStops, stop, workspaceInstalled,
@@ -36,8 +37,8 @@ const DIALECTS = [
   }
 ];
 
-for (const { dialect, url, types, waiting } of DIALECTS) {
-  describe.runIf(url && workspaceInstalled)(`password sign-in beside a password change on ${dialect}`, { timeout: 60_000 }, () => {
+for (const { dialect, url, types, waiting, source, published } of DIALECTS.flatMap((entry) => dbVariants.map((variant) => ({ ...entry, ...variant })))) {
+  describe.runIf(url && workspaceInstalled)(`password sign-in beside a password change on ${dialect} (${source})`, { timeout: 60_000 }, () => {
     let db: any;
     let sql: any;
     const tables: string[] = [];
@@ -54,7 +55,8 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
 
     beforeAll(async () => {
       const kysely = await import('kysely');
-      const { kyselyAdapter } = await import('../../../../packages/db/src/adapters/kysely/index.js');
+      const { kyselyAdapter } = published ? await import(/* @vite-ignore */ publishedDbEntry('adapters'))
+        : await import('../../../../packages/db/src/adapters/kysely/index.js');
       sql = kysely.sql;
       if (dialect === 'postgres') {
         const { default: pg } = await import('pg');
@@ -281,6 +283,10 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
         expect((await account.complete()).status).toBe(404);
         expect(await account.otherActiveSessions()).toEqual([]);
       });
+    });
+
+    it.each(RESET_STEPS)('password reset of an unconfirmed email rolls back when it fails as it $step', async ({ matches }) => {
+      await expectFailedResetChangesNothing(database, matches, { emailConfirmed: false });
     });
 
     describe('a password reset of a verified email', () => {

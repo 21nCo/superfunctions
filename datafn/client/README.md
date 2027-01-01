@@ -169,6 +169,9 @@ interface DatafnClientConfig<S extends DatafnSchema> {
   /** Auth context for multi-user/multi-tenant data isolation */
   authContext?: AuthContext | AuthContextProvider;
 
+  /** Default for every signal's `cache.staleTimeMs` (see "Stale time") */
+  signals?: { staleTimeMs?: number };
+
   /** Optional plugins for hook execution */
   plugins?: DatafnPlugin[];
 
@@ -421,7 +424,7 @@ await client.mutate({
 
 **Advanced mutation features:**
 - **Idempotency**: `clientId` + `mutationId` for deduplication
-- **Optimistic concurrency**: `if` guards prevent conflicts
+- **Optimistic concurrency**: `if` guards are checked for writes sent to `/datafn/mutation` or `/datafn/transact` (as `client.transact` does), but `@datafn/server` does not check them for the mutations `mutate` queues in offline storage, which are sent through `/datafn/push`
 - **Context**: pass arbitrary context data to plugins and events
 
 ### table.signal(fragment)
@@ -454,6 +457,28 @@ activeTasks.refreshing;  // true while background refresh is in progress
 - Auto-refresh: re-runs when mutations affect the query footprint
 - Debounced batching: multiple rapid mutations trigger a single refresh
 - Caching: signals with the same query share a single cached instance (via `dfqlKey`)
+
+#### Stale time
+
+When a signal without subscribers gets one again, it delivers its cached result and re-reads the query. Set `cache.staleTimeMs` to skip that re-read while the last successful read is younger than the given time. The default, 0, always re-reads.
+
+```typescript
+const activeTasks = tasks.signal(
+  { filters: { completed: false } },
+  { cache: { staleTimeMs: 30_000 } },
+);
+
+// Or for every signal of the client; a signal's own option wins.
+const client = createDatafnClient({ schema, clientId: "device-1", signals: { staleTimeMs: 30_000 } });
+```
+
+- Any write made through this client causes a re-read on return, whatever the time and whichever resource it writes, since a server hook can make a query read any resource. That includes debounced, silent and failed writes, KV writes, imports, `sync.seed`, `sync.push` and `sync.cloneUp`, `publicLinks.create` and `publicLinks.revoke`, and transactions, except those with only query steps. A KV write with a delay (`debounceMs`) counts when it is sent, not from the call: until then, a returning reader may still use its cached result.
+- A returning reader may use its cached result until the stale time expires, even if sync has already stored changes from another device.
+- An account change or a timezone change that affects the query ends the freshness window.
+- A query that groups by the user's timezone re-reads on every return when the client has a `temporal.timezoneResolver`, since its answers can change without notice.
+- An unsubscribed signal is dropped after `cache.idleTtlMs` (default 5 minutes), so keep that at least as long as `staleTimeMs`. The client warns once in development when it is not. A batch signal looked up again after it was dropped can still reuse source results that are within the stale time.
+- A relation signal from `table.relation(name).signal(id, query, options)` follows the same rules as a table signal: with zero or no stale time, it re-reads on every return.
+- With a positive stale time, batch signals such as `resourceCountsSignal` re-read their source queries when those results expire or a write invalidates them. With the option unset or set to 0, they keep their existing write-driven refresh behavior. KV signals refresh on writes.
 
 ### table.subscribe(handler, filter?)
 

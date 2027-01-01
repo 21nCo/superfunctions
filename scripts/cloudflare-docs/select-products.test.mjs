@@ -1,3 +1,4 @@
+import { pnpmPackageGraph, readPnpmLock } from "../workspace-lock.mjs";
 // A dev docs deployment covers every push since the last deployed one, so a waiting run can be replaced by a newer one.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -7,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { docsProducts, existingProductIds, jsonArray } from "./config.mjs";
-import { sitePackages } from "./site-packages.mjs";
+import { sitePackages, sitesAffectedByRootFiles } from "./site-packages.mjs";
 
 const script = path.join(import.meta.dirname, "select-products.mjs");
 
@@ -206,18 +207,37 @@ test("a copied package counts the dependencies it finds where it lands", () => {
 });
 
 test("every docs site's packages can be worked out from the lockfile", () => {
-  const lockfile = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../package-lock.json"), "utf8"));
+  const lockfile = pnpmPackageGraph(readPnpmLock(path.join(import.meta.dirname, "../..")));
   for (const product of existingProductIds()) {
     const used = sitePackages(lockfile, docsProducts[product].docsDir);
-    for (const at of [docsProducts[product].docsDir, "node_modules/turbo", "node_modules/wrangler"]) assert.ok(used.has(at), `${product}: ${at}`);
+    for (const at of [docsProducts[product].docsDir, lockfile.packages[""].targets.turbo, lockfile.packages[""].targets.wrangler]) assert.ok(used.has(at), `${product}: ${at}`);
   }
 });
 
-test("the Superfunctions site can only deploy to the preview environment", async (t) => {
+test("an unchanged pnpm graph keeps docs with injected workspaces out of the deployment", () => {
+  const root = path.resolve(import.meta.dirname, "../..");
+  const read = (file) => readFileSync(path.join(root, file), "utf8");
+  const sites = new Map(existingProductIds().map((product) => [product, docsProducts[product].docsDir]));
+  assert.deepEqual(sitesAffectedByRootFiles({ before: read, after: read, sites }), []);
+});
+
+test("the Superfunctions site deploys to live by its own tag", async (t) => {
   const { select } = await fixture(t);
+  const dedicatedTag = { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-superfunctions-live-1" };
+  const liveDispatch = { ...dedicatedTag, EVENT_NAME: "workflow_dispatch", INPUT_ENVIRONMENT: "live" };
+  const selection = { environment: "live", products: '["superfunctions"]' };
+
   assert.ok(JSON.parse((await select([], { EVENT_NAME: "schedule" })).products).includes("superfunctions"));
   assert.ok(!JSON.parse((await select([], { REF_TYPE: "tag", REF_NAME: "superfunctions-docs-live-1" })).products).includes("superfunctions"));
-  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site" });
+  assert.deepEqual(await select([], dedicatedTag), selection);
+  assert.deepEqual(await select([], { ...liveDispatch, INPUT_PRODUCT: "superfunctions" }), selection);
+  for (const product of ["all", "datafn"]) {
+    await assert.rejects(select([], { ...liveDispatch, INPUT_PRODUCT: product }), /exit 1/);
+  }
+  await assert.rejects(select([], {
+    ...liveDispatch, REF_NAME: "superfunctions-docs-datafn-live-1", INPUT_PRODUCT: "superfunctions",
+  }), /exit 1/);
+  assert.deepEqual(docsProducts.superfunctions.hosts, { dev: "superfunctions.21n.site", live: "superfunctions.com" });
 });
 
 test("a dev push that changes only what the Superfunctions site shows deploys that site", async (t) => {

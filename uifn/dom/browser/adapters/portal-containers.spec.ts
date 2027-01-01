@@ -1,0 +1,95 @@
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { ADAPTER_FRAMEWORKS, mountAdapterScenario, unmountAdapterScenario } from './scenario';
+
+const SCENARIOS = ['portal-element', 'portal-selector', 'portal-function', 'portal-environment-default'];
+const POPUPS = [
+  { name: 'menu', role: 'menu' },
+  { name: 'popover', role: 'dialog' },
+  { name: 'tooltip', role: 'tooltip' },
+  { name: 'select', role: 'listbox' },
+  { name: 'combobox', role: 'listbox' },
+  { name: 'dialog', role: 'dialog' },
+] as const;
+
+const STYLESHEET_PATH = path.resolve(__dirname, '../../../components/src/styles.css');
+/** Longer than the wait before the development check for the UIfn stylesheet. */
+const STYLESHEET_CHECK_MS = 700;
+const MISSING = ['UIFN_PORTAL_STYLESHEET_MISSING'];
+const STYLESHEET_SCENARIOS = [
+  { scenario: 'portal-stylesheet-missing', expected: MISSING, when: 'for a shadow root without the UIfn stylesheet' },
+  { scenario: 'portal-stylesheet-missing-default', expected: MISSING, when: 'for such a shadow root as the environment default' },
+  { scenario: 'portal-stylesheet-other-link', expected: MISSING, when: 'once another stylesheet in the shadow root has loaded' },
+  { scenario: 'portal-stylesheet-other-origin', expected: MISSING, when: 'when a stylesheet of another origin in the shadow root has loaded' },
+  { scenario: 'portal-stylesheet-missing-override', expected: MISSING, when: 'for such a shadow root where the app sets the theme variables' },
+  { scenario: 'portal-stylesheet-missing-headless', expected: [], when: 'for headless parts' },
+  { scenario: 'portal-stylesheet-missing-production', expected: [], when: 'in production' },
+  { scenario: 'portal-stylesheet-element', expected: [], when: 'for a normal element' },
+  { scenario: 'portal-stylesheet-style', expected: [], when: 'with the stylesheet in a style element' },
+  { scenario: 'portal-stylesheet-inherit', expected: [], when: 'with the stylesheet and an app rule that lets its background variable inherit' },
+  { scenario: 'portal-stylesheet-adopted', expected: [], when: 'with an adopted stylesheet' },
+  { scenario: 'portal-stylesheet-link', expected: [], when: 'while a link loads the stylesheet, or after' },
+  { scenario: 'portal-stylesheet-import', expected: [], when: 'while a style element imports the stylesheet, or after' },
+];
+
+for (const framework of ADAPTER_FRAMEWORKS) {
+  for (const scenario of SCENARIOS) {
+    test(`${framework} ${scenario}: popups mount in the app's container and use its CSS variables`, async ({ page }) => {
+      await mountAdapterScenario(page, framework, scenario);
+      for (const { name, role } of POPUPS) {
+        await test.step(name, async () => {
+          const trigger = page.getByText(`Open ${name}`, { exact: true });
+          if (name === 'tooltip') await trigger.hover();
+          else await trigger.click();
+
+          const portaled = page.locator(`[data-portaled="${name}"]`);
+          const content = portaled.and(page.getByRole(role)).or(portaled.getByRole(role));
+          await expect(content).toBeVisible();
+          expect(await portaled.evaluate((node) => node.parentElement?.id)).toBe('app-portal-root');
+          await expect(content).toHaveCSS('color', 'rgb(12, 34, 56)');
+
+          // The modal dialog isolates the rest of the page, so its own content must stay usable.
+          if (name === 'dialog') await page.getByRole('button', { name: 'Close dialog' }).click();
+          else if (name === 'combobox') {
+            await content.getByRole('option', { name: 'Alpha' }).click();
+            await expect(page.getByRole('combobox', { name: 'Combobox', exact: true })).toHaveValue('Alpha');
+          } else await page.keyboard.press('Escape');
+          await expect(content).toBeHidden();
+          if (name === 'tooltip') await page.mouse.move(0, 0);
+        });
+      }
+      await unmountAdapterScenario(page);
+      await expect(page.locator('[data-portaled]')).toHaveCount(0);
+    });
+  }
+
+  for (const { scenario, expected, when } of STYLESHEET_SCENARIOS) {
+    test(`${framework} ${scenario}: ${expected.length ? 'warns once' : 'does not warn'} ${when}`, async ({ page }) => {
+      const loadsLate = /-(?:link|import)$/.test(scenario);
+      let answerLate: () => void = () => undefined;
+      const late = new Promise<void>((resolve) => { answerLate = resolve; });
+      await page.route(/\?late$/, async (route) => {
+        await late;
+        if (route.request().url().includes('/other.css')) await route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' });
+        else await route.fulfill({ contentType: 'text/css', path: STYLESHEET_PATH });
+      });
+      await page.route('http://other-origin.test/other.css', (route) => route.fulfill({ contentType: 'text/css', body: 'p { margin: 0 }' }));
+      const warnings = () => page.evaluate(() => window.__UIFN_PORTAL_WARNINGS__);
+      await mountAdapterScenario(page, framework, scenario);
+      for (let open = 0; open < 2; open += 1) {
+        await page.getByText('Open popover', { exact: true }).click();
+        await expect(page.getByRole('dialog', { name: 'Popover' })).toBeVisible();
+        await page.waitForTimeout(STYLESHEET_CHECK_MS);
+        if (open === 0 && loadsLate) {
+          expect(await warnings()).toEqual([]);
+          answerLate();
+        }
+        await page.keyboard.press('Escape');
+      }
+      // A check that finds a stylesheet still loading runs again later.
+      if (loadsLate) await page.waitForTimeout(3 * STYLESHEET_CHECK_MS);
+      expect(await warnings()).toEqual(expected);
+      await unmountAdapterScenario(page);
+    });
+  }
+}
