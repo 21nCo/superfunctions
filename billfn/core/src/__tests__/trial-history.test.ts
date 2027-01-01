@@ -675,6 +675,20 @@ describe('trials that one provider record does not prove', () => {
     expect((await env.checkout()).trialApplied).toBe(true);
   });
 
+  it.each([true, false])('does not take a price ID that equals the offered product for that product, raw product given: %s', async (raw) => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    const [basic, team] = env.catalog.plans;
+    const changed = env.server(true, [
+      basic, { ...team, prices: team.prices.map((price) => ({ ...price, priceId: 'test-product-basic' })) }
+    ]);
+    await env.deliver({
+      ...observation('active'), providerProductId: 'test-product-basic', raw: raw ? { product_id: 'test-product-basic' } : {}
+    }, later, changed, checkoutSession.providerCheckoutId);
+    expect(await env.subscriptions()).toHaveLength(1);
+    expect(await env.consumed()).toHaveLength(raw ? 1 : 0);
+  });
+
   it('does not count the stored plan when a trial without an offer names a retired product', async () => {
     const env = await setup(false, 'stripe');
     expect((await env.restore()).ok).toBe(true);

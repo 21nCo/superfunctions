@@ -70,6 +70,13 @@ async function findTrialOffer(deps: TrialDeps, storage: TrialStorage, checkout: 
   return typeof family === 'string' ? { family, providerProductId } : undefined;
 }
 
+/** An adapter may put a catalog price ID in `providerProductId`; one that names a price of another product proves no product. */
+function showsOfferedProduct(deps: TrialDeps, storage: TrialStorage, { provider, state }: TrialObservation, offered: string) {
+  if (storage.providerReportedProducts(provider, { ...state, providerProductId: undefined }).includes(offered)) return true;
+  return state.providerProductId === offered && !deps.catalog.plans.some(({ prices }) => prices.some((price) =>
+    price.provider === provider && price.priceId === offered && price.providerProductId !== offered));
+}
+
 async function isTrialRecorded(deps: TrialDeps, storage: TrialStorage, account: string, family: string) {
   const used = await storage.findBillingEvent(deps.db, deps.namespace, trialConsumedId(account, family));
   return used?.type === TRIAL_CONSUMED && used.billingAccountId === account && used.payload.family === family;
@@ -133,8 +140,7 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
   const offer = checkout && await findTrialOffer(deps, storage, checkout, trialShown);
   if (checkout && offer) {
     if (await isTrialRecorded(deps, storage, billingAccountId, offer.family)) return;
-    if (typeof offer.providerProductId === 'string' &&
-        storage.providerReportedProducts(provider, state).includes(offer.providerProductId)) {
+    if (typeof offer.providerProductId === 'string' && showsOfferedProduct(deps, storage, observation, offer.providerProductId)) {
       // The ID makes a repeated or concurrent write keep the first record.
       await storage.recordBillingEvent(deps, {
         id: trialConsumedId(billingAccountId, offer.family),
