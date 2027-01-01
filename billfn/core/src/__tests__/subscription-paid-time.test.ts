@@ -30,7 +30,14 @@ const paid = (providerChargeId: string): State => ({ ...active, providerChargeId
 /** A package from before the value: it reports the charge and does not say whether it was paid. */
 const silent = (providerChargeId: string): State => ({ ...active, providerChargeId });
 
-function setup() {
+const legacyProofType = 'billfn.purchase_time.attested';
+
+function legacyProofId({ id, createdAt }: BillFnSubscription, purchasedAt: string | null) {
+  const digest = createHash('sha256').update(JSON.stringify([id, createdAt, legacyProofType, purchasedAt])).digest('base64url');
+  return `evt_subscription_fact_${digest}`;
+}
+
+function setup(beforeVerificationReturns?: (state: State) => Promise<void>) {
   const db = memoryAdapter({ debug: false });
   const month = {
     priceId: 'price-monthly', provider: 'dodo', providerProductId: 'product-monthly',
@@ -58,11 +65,15 @@ function setup() {
       restorePurchases: false, webhookIngestion: true, refundCharge: true, importSubscription: true
     },
     createCheckout: async ({ checkoutSessionId }) => ({ status: 'requires_action', providerCheckoutId: `checkout-${checkoutSessionId}` }),
-    verifyCheckout: async ({ checkoutSession, price }) => ({
-      subscriptionStatus: 'active', checkoutStatus: 'succeeded',
-      ...(price.kind === 'subscription' ? { providerSubscriptionId: `sub-${checkoutSession.checkoutSessionId}` } : {}),
-      ...verified, raw: { ...checkoutSession.metadata }
-    }),
+    verifyCheckout: async ({ checkoutSession, price }) => {
+      const state: BillFnVerifiedBillingState = {
+        subscriptionStatus: 'active', checkoutStatus: 'succeeded',
+        ...(price.kind === 'subscription' ? { providerSubscriptionId: `sub-${checkoutSession.checkoutSessionId}` } : {}),
+        ...verified, raw: { ...checkoutSession.metadata }
+      };
+      await beforeVerificationReturns?.(state);
+      return state;
+    },
     cancelSubscription: async () => null,
     importSubscription: async ({ providerReference }) => ({
       ...active, paymentConfirmed: false, providerSubscriptionId: providerReference, providerProductId: month.providerProductId
@@ -123,26 +134,24 @@ function setup() {
   }
   /** BILL-109's persisted timestamp and event, before purchase marks carried proof of a particular charge. */
   async function storeLegacyDate(subscription: BillFnSubscription, purchasedAt: string | null) {
-    const type = 'billfn.purchase_time.attested';
     const { id: subscriptionId, createdAt, billingAccountId } = subscription;
-    const digest = createHash('sha256').update(JSON.stringify([subscriptionId, createdAt, type, purchasedAt])).digest('base64url');
-    const id = `evt_subscription_fact_${digest}`;
+    const id = legacyProofId(subscription, purchasedAt);
     await db.deleteMany({ model: 'billingEvents', where: [{ field: 'id', operator: 'eq', value: id }], namespace: 'billfn' });
     await db.create({ model: 'billingEvents', data: {
-      id, type, billingAccountId, createdAt, payload: { subscriptionId }
+      id, type: legacyProofType, billingAccountId, createdAt, payload: { subscriptionId }
     }, namespace: 'billfn' });
     await olderCoreStores(subscriptionId, { metadata: {
       ...subscription.metadata, [PURCHASED_AT_METADATA_KEY]: { subscriptionId, purchasedAt }
     } });
   }
   /** BILL-109 core moves the row to another charge: it records the charge it drops and leaves the date as it is. */
-  async function legacyCoreReplacesCharge(id: string, at: string, data: Partial<BillFnSubscription>) {
+  async function legacyCoreReplacesCharge(id: string, at: string, data?: Partial<BillFnSubscription>) {
     const { provider, billingAccountId, providerChargeId } = await row(id);
     await db.create({ model: 'replacedProviderReferences', data: {
       id: `replaced-${providerChargeId}`, provider, providerReference: providerChargeId, subscriptionId: id, billingAccountId,
       replacedAt: at, createdAt: at, updatedAt: at
     }, namespace: 'billfn' });
-    await olderCoreStores(id, { ...data, updatedAt: at });
+    if (data) await olderCoreStores(id, { ...data, updatedAt: at });
   }
   const list = () => billfn.services.subscriptions.list({ subject });
   const paidTime = async (id: string) => (await list()).find((entry) => entry.id === id)?.purchasedAt;
@@ -156,6 +165,69 @@ function setup() {
   }
   return { db, billfn, instance, checkout, verify, start, event, oneTimePayment, row, olderCoreStores, storeLegacyDate, legacyCoreReplacesCharge, list, paidTime, refundTime };
 }
+
+describe('paid time and charge regressions', () => {
+  it('keeps a one-time paid date when the provider later names its first charge', async () => {
+    const { checkout, verify, oneTimePayment, row, paidTime, refundTime } = setup();
+    const session = await checkout('year');
+    const purchase = await verify(session, { ...unpaid, paymentConfirmed: true, autoRenew: false }, nov1);
+    expect((await row(purchase.id)).providerChargeId).toBeFalsy();
+
+    await oneTimePayment(purchase, nov2, 'charge-year', 'product-yearly');
+    expect((await row(purchase.id)).providerChargeId).toBe('charge-year');
+    expect(await paidTime(purchase.id)).toBe(nov1);
+    expect(await refundTime('charge-year')).toBe(nov1);
+  });
+
+  it('attests a pending one-time purchase in the format older workers read', async () => {
+    const { db, checkout, verify, row } = setup();
+    const purchase = await verify(await checkout('year'), {
+      subscriptionStatus: 'pending', checkoutStatus: 'pending', providerChargeId: 'charge-year'
+    }, nov1);
+    expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toMatchObject({
+      subscriptionId: purchase.id, purchasedAt: null
+    });
+    const proof = await db.findOne({
+      model: 'billingEvents', where: [{ field: 'id', operator: 'eq', value: legacyProofId(purchase, null) }], namespace: 'billfn'
+    });
+    expect(proof).toMatchObject({ type: legacyProofType, billingAccountId: purchase.billingAccountId });
+  });
+
+  it('keeps the one-time date when a failed replacement write leaves the original charge', async () => {
+    const { checkout, verify, storeLegacyDate, legacyCoreReplacesCharge, row, paidTime, refundTime } = setup();
+    const purchase = await verify(await checkout('year'), { ...paid('charge-year'), autoRenew: false }, nov1);
+    await storeLegacyDate(purchase, nov1);
+    await legacyCoreReplacesCharge(purchase.id, nov2);
+
+    expect((await row(purchase.id)).providerChargeId).toBe('charge-year');
+    expect(await paidTime(purchase.id)).toBe(nov1);
+    expect(await refundTime('charge-year')).toBe(nov1);
+  });
+
+  it('leaves the paid time absent when an overtaken checkout read proves a charge the row does not hold', async () => {
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { checkout, verify, event, row, paidTime } = setup(async (state) => {
+      if (state.providerChargeId === 'charge-retry') {
+        paused.resolve();
+        await resume.promise;
+      }
+    });
+    const session = await checkout();
+    const subscription = await verify(session, { ...unpaid, providerChargeId: 'charge-open' }, nov1);
+    const read = verify(session, { ...paid('charge-retry'), replacedUnpaidChargeId: 'charge-open' }, nov2);
+    try {
+      await Promise.race([paused.promise, read]);
+      await event(subscription, nov3, active, { type: 'subscription.active' });
+    } finally {
+      resume.resolve();
+      await read;
+    }
+
+    expect((await row(subscription.id)).providerChargeId).toBe('charge-open');
+    expect(await paidTime(subscription.id)).toBeUndefined();
+  });
+});
 
 describe('paid time of a subscription that renews', () => {
   describe('stays unknown when the first payment was not seen', () => {
