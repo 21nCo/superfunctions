@@ -951,7 +951,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;
       let billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
       let retryPaymentEvidence: true | undefined;
-      if (recordKind === 'payment' && billingState?.providerSubscriptionId && type === 'payment.succeeded') {
+      if (recordKind === 'payment' && billingState?.providerSubscriptionId && type === 'payment.succeeded' &&
+          !await input.isProcessed?.(eventId)) {
         try {
           billingState = await readWebhookPaymentEvidence(data, billingState);
         } catch (error) {

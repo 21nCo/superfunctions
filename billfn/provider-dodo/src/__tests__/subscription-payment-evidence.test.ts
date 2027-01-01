@@ -317,6 +317,45 @@ describe('subscription payment evidence', () => {
     expect(await stored('webhookReceipts')).toHaveLength(1);
   });
 
+  it('acknowledges a processed delivery again without reading from the provider', async () => {
+    let reads = 0;
+    let hanging = false;
+    const provider = createDodoProvider({
+      apiKey: 'test-dodo-api-key',
+      webhookSecret: 'whsec_' + secret.toString('base64'),
+      fetch: (input) => {
+        reads += 1;
+        if (hanging) return new Promise<Response>(() => {});
+        const { pathname } = new URL(String(input));
+        if (pathname === '/payments') return Promise.resolve(Response.json({ items: [] }));
+        return Promise.resolve(Response.json(pathname === subscriptionPath ? subscription : startingPayment));
+      }
+    });
+    const billfn = createBillFn({
+      db: memoryAdapter({ debug: false }), providers: { dodo: provider }, catalog: { plans: [checkoutInput().plan] }
+    });
+    const input = { provider: 'dodo' as const, ...notice(customerlessPayment) };
+    await expect(billfn.handleWebhook(input)).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    hanging = true;
+    await expect(billfn.handleWebhook(input)).resolves.toMatchObject({ ok: true, data: { accepted: true, processed: 0 } });
+    expect(reads).toBe(0);
+  });
+
+  it('asks whether a delivery was processed only after its signature is verified', async () => {
+    const asked: string[] = [];
+    const isProcessed = async (providerEventId: string) => asked.push(providerEventId) > 0;
+    const signed = notice(customerlessPayment);
+    await expect(adapter().parseWebhook!({ ...signed, rawBody: `${signed.rawBody} `, isProcessed }))
+      .rejects.toMatchObject({ code: 'BILLFN_WEBHOOK_SIGNATURE_INVALID' });
+    expect(asked).toEqual([]);
+    const [event] = await adapter().parseWebhook!({ ...signed, isProcessed });
+    expect(asked).toEqual(['event-payment-evidence']);
+    expect(event).toMatchObject({ providerEventId: 'event-payment-evidence', signatureVerified: true });
+    expect(event.billingState?.paymentConfirmed).toBeUndefined();
+  });
+
   it.each([false, true])('checks for a previous positive charge before dating a recurring payment (previous charge: %s)', async (previous) => {
     const payment = { ...incomingPayment, payment_id: 'test-recurring-payment', charge_type: 'renewal', checkout_session_id: null };
     const history = previous ? [payment, startingPayment] : [payment];

@@ -879,6 +879,11 @@ export interface BillFnImportSubscriptionInput {
 export interface BillFnParseWebhookInput {
   headers: Headers;
   rawBody: string;
+  /**
+   * Whether BillFn already processed this delivery. Ask only after the signature is verified: a processed delivery
+   * needs no further reads from the provider, because BillFn acknowledges it without using its state.
+   */
+  isProcessed?(providerEventId: string): Promise<boolean>;
 }
 
 /** Checks a webhook signature without parsing the event or calling the provider. */

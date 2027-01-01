@@ -2517,9 +2517,15 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
     },
     async handleWebhook(input: BillFnWebhookRequest): Promise<BillFnWebhookResponse> {
       const provider = requireProvider(deps, input.provider, 'parseWebhook');
+      const isProcessed = async (providerEventId: string) => Boolean((await deps.db.findOne<BillFnWebhookReceipt>({
+        model: TABLES.webhookReceipts,
+        where: [{ field: 'id', operator: 'eq', value: buildWebhookReceiptId(input.provider, providerEventId) }],
+        namespace: deps.namespace
+      }))?.processedAt);
       const events = await provider.parseWebhook({
         headers: input.headers,
-        rawBody: input.rawBody
+        rawBody: input.rawBody,
+        isProcessed
       });
       let processed = 0;
 
@@ -2536,12 +2542,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
 
         const receiptId = buildWebhookReceiptId(input.provider, event.providerEventId);
         if (event.retryPaymentEvidence) {
-          const existingReceipt = await deps.db.findOne<BillFnWebhookReceipt>({
-            model: TABLES.webhookReceipts,
-            where: [{ field: 'id', operator: 'eq', value: receiptId }],
-            namespace: deps.namespace
-          });
-          if (existingReceipt?.processedAt) continue;
+          if (await isProcessed(event.providerEventId)) continue;
           throw createBillFnError({
             code: 'BILLFN_PROVIDER_ERROR',
             message: 'Payment evidence could not be read. Retry the webhook delivery.',
