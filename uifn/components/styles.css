@@ -23,6 +23,15 @@
   :where([data-uifn-component][data-uifn-part]:is(button, input, textarea, select)) {
     font: inherit;
   }
+
+  /* The hover in uifn.components returns to this when no caller fill is set. A resting image stays. */
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]), [data-uifn-unstyled="true"])) {
+    background: var(--uifn-action-bg);
+    background-color: var(--_uifn-action-default-hover);
+  }
 }
 
 @layer uifn.components {
@@ -1099,7 +1108,7 @@
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
-  @supports (color: color(from white xyz-d65 x y z / sign(y))) {
+  @supports (color: color(from white xyz-d65 x calc(2 * alpha - sign(y)) z / calc(2 * alpha - sign(y)))) {
     :where([data-uifn-component="button"][data-uifn-part="root"], [data-uifn-component="toggle"][data-uifn-part="root"]) {
       --_uifn-action-surface: color-mix(in srgb, var(--uifn-color-surface-canvas, var(--uifn-component-bg)), var(--uifn-component-bg));
       /* Composite translucent resting fills before calculating their hover luminance. */
@@ -1149,7 +1158,7 @@
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-    background: var(--uifn-action-hover-bg, var(--_uifn-action-default-hover));
+    background: var(--uifn-action-hover-bg, revert-layer);
     box-shadow: var(--uifn-action-hover-shadow, var(--uifn-elevation-shadow-sm, none));
   }
 
@@ -1216,7 +1225,7 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
     --uifn-action-fg: var(--uifn-component-accent);
-    --_uifn-action-derived-hover: transparent;
+    --_uifn-action-derived-hover: var(--uifn-action-bg);
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);

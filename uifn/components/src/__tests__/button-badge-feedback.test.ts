@@ -38,11 +38,10 @@ describe('button hover feedback', () => {
   const feedback = rules.filter(({ selector }) => selector.includes(part('button')) && selector.includes(':hover'));
 
   it('keeps the resting label while drawing the supplied fill', () => {
-    const shared = feedback.find(({ selector }) => selector.includes(part('toggle')))!;
-    expect(shared.nodes).toContainEqual(expect.objectContaining({
-      prop: 'background',
-      value: 'var(--uifn-action-hover-bg, var(--_uifn-action-default-hover))',
-    }));
+    const [fallback, shared] = feedback.filter(({ selector }) => selector.includes(part('toggle'))) as [Rule, Rule];
+    expect(shared.nodes).toContainEqual(expect.objectContaining({ prop: 'background', value: 'var(--uifn-action-hover-bg, revert-layer)' }));
+    expect(fallback.parent).toMatchObject({ type: 'atrule', params: 'uifn.reset' });
+    expect(fallback.nodes).toContainEqual(expect.objectContaining({ prop: 'background-color', value: 'var(--_uifn-action-default-hover)' }));
     expect(shared.nodes).not.toContainEqual(expect.objectContaining({ prop: 'color' }));
   });
 

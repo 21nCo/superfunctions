@@ -4,8 +4,10 @@ import { expect, test, type Page } from '@playwright/test';
 
 const read = (file: string) => readFileSync(path.join(__dirname, '../..', file), 'utf8');
 const styles = read('components/styles.css');
-const relativeColourSupport = '@supports (color: color(from white xyz-d65 x y z / sign(y)))';
+const relativeColourSupport = '@supports (color: color(from white xyz-d65 x calc(2 * alpha - sign(y)) z / calc(2 * alpha - sign(y))))';
 const fallbackStyles = styles.replace(relativeColourSupport, '@media not all');
+// Safari 17 knows relative colours, but not a calculation with their alpha.
+const noAlphaMathStyles = styles.replaceAll('2 * alpha', '2 * unknown');
 
 type Scheme = 'light' | 'dark';
 type Variables = Record<string, string>;
@@ -215,6 +217,7 @@ for (const [name, theme] of [['UIfn', uifnTheme], ['DearGather', (scheme: Scheme
   for (const scheme of ['light', 'dark'] as const) {
     test(`each control has readable hover feedback with ${name} in ${scheme}`, async ({ page }) => {
       expect(fallbackStyles).not.toBe(styles);
+      expect(noAlphaMathStyles).not.toBe(styles);
       const items = controls.map(([variant, attrs]) => button(variant, attrs)).join('');
       const body = `<main style="color-scheme: ${scheme}; ${css(theme(scheme))}">${['canvas', 'raised']
         .map((surface) => `<div style="background: var(--uifn-color-surface-${surface}); padding: 16px">${items}</div>`).join('')}</main>`;
@@ -245,7 +248,7 @@ for (const [name, theme] of [['UIfn', uifnTheme], ['DearGather', (scheme: Scheme
       };
 
       const before = await measure(styles, dev);
-      for (const [sheet, relative] of [[styles, true], [fallbackStyles, false]] as const) {
+      for (const [sheet, relative] of [[styles, true], [fallbackStyles, false], [noAlphaMathStyles, false]] as const) {
         for (const [index, { variant, rest, hover, distance, underlineChanges }] of (await measure(sheet)).entries()) {
           const base = before[index]!;
           expect.soft(rest.contrast, `${variant} at rest`).toBeGreaterThanOrEqual(Math.min(4.5, base.rest.contrast));
@@ -364,6 +367,36 @@ for (const [mode, sheet] of [['relative', styles], ['fallback', fallbackStyles]]
       const hover = await meter(box);
       expect(hover.fill).toEqual(expected[Math.floor(index / controls.length)]!.fill);
       expect(hover.text).toEqual(rest.text);
+    }
+  });
+}
+
+test('a link keeps the resting fill of its caller', async ({ page }) => {
+  await open(page, button('link', attributes('button', 'root', 'link'), 'style="--uifn-action-bg: rgb(213 200 185)"'));
+  const link = page.locator('[data-box]');
+  await expect(link).toHaveCSS('background-color', 'rgb(213, 200, 185)');
+  await link.hover();
+  await expect(link).toHaveCSS('background-color', 'rgb(213, 200, 185)');
+});
+
+for (const [mode, sheet] of [['relative', styles], ['fallback', fallbackStyles]] as const) {
+  test(`a resting gradient stays and a caller's hover fill is a full background (${mode})`, async ({ page }) => {
+    const gradient = (colour: string) => `linear-gradient(${colour}, rgb(0, 0, 0))`;
+    const resting = `--uifn-action-bg: ${gradient('rgb(94, 39, 80)')}`;
+    const supplied = `--uifn-action-hover-bg: ${gradient('rgb(20, 20, 22)')} rgb(1, 2, 3)`;
+    await open(page, controls.flatMap(([variant, attrs]) => [
+      button(variant, attrs, `style="${resting}"`),
+      button(variant, attrs, `style="${resting}; ${supplied}"`),
+      button(variant, attrs, `style="${resting}" data-uifn-unstyled="true"`),
+    ]).join(''), '', sheet);
+    for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {
+      await box.hover();
+      if (index % 3 === 2) {
+        await expect(box).toHaveCSS('background-image', 'none');
+        continue;
+      }
+      await expect(box).toHaveCSS('background-image', gradient(index % 3 ? 'rgb(20, 20, 22)' : 'rgb(94, 39, 80)'));
+      if (index % 3) await expect(box).toHaveCSS('background-color', 'rgb(1, 2, 3)');
     }
   });
 }
