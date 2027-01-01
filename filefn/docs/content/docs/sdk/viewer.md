@@ -11,8 +11,8 @@ npm install @filefn/viewer
 
 `@filefn/viewer` ships two helpers that sit on top of any `FileFnClientLike` instance:
 
-- `createViewerResolver(client)` — bare resolver wrapping `client.resolveRenderable`.
-- `resolveViewerSource({ client, fileId, intent, versionId?, preferLocal? })` — turns a `RenderDescriptor` into a `ViewerSource` with `revoke?()` for blob cleanup.
+- `createViewerResolver(client, options?)` — wraps `client.resolveRenderable` and accepts an optional host-created descriptor cache.
+- `resolveViewerSource({ client, fileId, intent, versionId?, preferLocal? })` — turns a `RenderDescriptor` into a `ViewerSource` with `revoke?()` for blob cleanup. Pass `resolver` in place of `client` to use a resolver created by `createViewerResolver`.
 
 ## `createViewerResolver`
 
@@ -30,7 +30,7 @@ const descriptor = await resolver.resolve({
 });
 ```
 
-`resolver.resolve` is identical to `client.resolveRenderable`. The wrapper exists so non-`@filefn/client` consumers (e.g. a custom HTTP client in your app) can implement `FileFnClientLike` and plug into the same UI helpers.
+Without a cache, `resolver.resolve` forwards requests to `client.resolveRenderable`. A custom HTTP client can implement `FileFnClientLike` and use the same helpers.
 
 ```ts
 interface FileFnClientLike {
@@ -42,6 +42,52 @@ interface FileFnClientLike {
   }): Promise<RenderDescriptor>;
 }
 ```
+
+To opt in, create a dedicated `createDownloadDescriptorCache` for the resolver. With an active signed-in scope, remote `preview` and `download` requests go through this cache. Requests for the current version (no `versionId`) use the scoped loader every time. A pinned descriptor can be reused while it is ready, has a remote source and remains within its allowed lifetime. With no active scope, or for `thumbnail`, `full` or `preferLocal: true` requests, the resolver calls the client directly.
+
+The host supplies the session scope and credentials. Return `null` from `getScope` when signed out, and use a fresh session generation for each authenticated session so a scope change clears old entries and invalidates in-flight results. Select the FileFn authority, principal and optional tenant from trusted host state. The authenticated loader uses the request's scope-bound credentials, signal and `credentials` mode, and verifies the response's binding to the session that actually authorized it. Return that verified scope as `authenticatedScope`, or configure the cache's `verifyBinding` callback to verify it. Copying the requested scope into an unverified response does not establish a binding.
+
+```ts
+import {
+  createDownloadDescriptorCache,
+  type DownloadDescriptorAuthHeadersProvider,
+  type DownloadDescriptorResolver,
+  type PolledDownloadDescriptorCacheScope,
+} from "@filefn/client";
+import {
+  createViewerResolver,
+  resolveViewerSource,
+  type FileFnClientLike,
+  type RenderDescriptor,
+} from "@filefn/viewer";
+
+// Supply these from your app's client, session and authenticated render transport.
+declare const client: FileFnClientLike;
+declare const getScope: () => PolledDownloadDescriptorCacheScope | null;
+declare const getAuthHeaders: DownloadDescriptorAuthHeadersProvider;
+declare const loadAuthenticatedRender: DownloadDescriptorResolver<RenderDescriptor>;
+declare const fileId: string;
+declare const versionId: string;
+
+const resolver = createViewerResolver(client, {
+  createDescriptorCache: ({ validate, shouldCache, wrapLoader }) =>
+    createDownloadDescriptorCache({
+      getScope,
+      getAuthHeaders,
+      validate,
+      shouldCache,
+      resolve: wrapLoader(loadAuthenticatedRender),
+    }),
+});
+
+const source = await resolveViewerSource({ resolver, fileId, versionId, intent: "preview" });
+
+// When the host tears down this viewer:
+source.revoke?.();
+resolver.dispose();
+```
+
+Pass the supplied `validate` and `shouldCache` policy to the cache and use `wrapLoader` to check the descriptor against the requested file, pinned version and intent before storage. Return plain data fields, including the descriptor and verified scope. For reuse, supply an authoritative `expiresAt` or `ttlMs` in the loader result, or configure a host lifetime bound tied to the signer. Call `dispose()` when tearing down the viewer or replacing its resolver to clear the dedicated cache and invalidate pending results.
 
 ## `resolveViewerSource`
 
