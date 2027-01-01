@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.56
+
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
+
+## 0.0.55
+
+- `buildCompatibilityPanel` no longer returns `generatorSha256`: the signed registry catalog does not record that fingerprint.
+- Update the exact `@uifn/registry` pin.
+
 ## 0.0.54
 
 - Update the exact registry dependency to 0.0.53.

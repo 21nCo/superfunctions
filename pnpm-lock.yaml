@@ -817,8 +817,8 @@ importers:
   authfn/adapters/lookup-cloudflare-do:
     dependencies:
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       authfn:
         specifier: 0.13.2
         version: link:../../core
@@ -842,8 +842,8 @@ importers:
         specifier: ^3.800.0
         version: 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       authfn:
         specifier: 0.13.2
         version: link:../../core
@@ -864,8 +864,8 @@ importers:
         specifier: 0.1.9
         version: link:../../packages/admin
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
@@ -960,8 +960,8 @@ importers:
         specifier: 0.2.1
         version: link:../../packages/auth
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/delivery':
         specifier: 0.1.1
         version: link:../../packages/delivery
@@ -1085,8 +1085,8 @@ importers:
         specifier: 0.0.6
         version: 0.0.6(@searchfn/client@searchfn+client)(supports-color@10.2.2)
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/oauth-flow':
         specifier: 0.1.2
         version: link:../../packages/oauth-flow
@@ -1198,8 +1198,8 @@ importers:
         specifier: '*'
         version: link:../../../two-factor
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http-express':
         specifier: '*'
         version: link:../../../../packages/http-express
@@ -1281,8 +1281,8 @@ importers:
         specifier: '*'
         version: link:../../../password
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http-express':
         specifier: '*'
         version: link:../../../../packages/http-express
@@ -1364,8 +1364,8 @@ importers:
         specifier: '*'
         version: link:../../../password
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http-express':
         specifier: '*'
         version: link:../../../../packages/http-express
@@ -1444,8 +1444,8 @@ importers:
         specifier: '*'
         version: link:../../../password
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http-express':
         specifier: '*'
         version: link:../../../../packages/http-express
@@ -1549,8 +1549,8 @@ importers:
         specifier: '*'
         version: link:../../../social-oauth
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http-express':
         specifier: '*'
         version: link:../../../../packages/http-express
@@ -1614,8 +1614,8 @@ importers:
   authfn/native-handoff:
     dependencies:
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
@@ -1643,8 +1643,8 @@ importers:
         version: link:../core
     devDependencies:
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
@@ -1720,8 +1720,8 @@ importers:
   authfn/schema-plugin:
     dependencies:
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       authfn:
         specifier: 0.13.2
         version: link:../core
@@ -1739,8 +1739,8 @@ importers:
   authfn/social-oauth:
     dependencies:
       '@superfunctions/db':
-        specifier: 0.3.4
-        version: 0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
+        specifier: 0.4.4
+        version: 0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
@@ -2366,6 +2366,25 @@ importers:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.43)(@vitest/ui@1.6.1)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(supports-color@10.2.2)(terser@5.50.0)
 
+  catchfn/admin:
+    dependencies:
+      '@catchfn/server':
+        specifier: 0.0.3
+        version: link:../server/typescript
+      '@superfunctions/admin':
+        specifier: 0.1.9
+        version: link:../../packages/admin
+    devDependencies:
+      '@superfunctions/db':
+        specifier: 0.6.2
+        version: link:../../packages/db
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
   catchfn/docs:
     dependencies:
       '@21n/fonts':
@@ -2426,6 +2445,28 @@ importers:
       vitest:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
+  catchfn/server/typescript:
+    dependencies:
+      '@superfunctions/db':
+        specifier: 0.6.2
+        version: link:../../../packages/db
+      '@superfunctions/http':
+        specifier: 0.3.1
+        version: link:../../../packages/http
+      zod:
+        specifier: ^3.22.0
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.8)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@22.20.8)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
 
   catchfn/typescript:
     devDependencies:
@@ -2801,7 +2842,7 @@ importers:
         specifier: 0.3.0
         version: link:../core
       '@superfunctions/db':
-        specifier: 0.6.2
+        specifier: 0.7.0
         version: link:../../packages/db
       '@superfunctions/http':
         specifier: 0.3.1
@@ -3756,7 +3797,7 @@ importers:
         version: link:../../../server
       '@superfunctions/db':
         specifier: 0.6.2
-        version: link:../../../../packages/db
+        version: 0.6.2(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
     devDependencies:
       '@types/node':
         specifier: ^20.11.0
@@ -3898,7 +3939,7 @@ importers:
   filefn/server:
     dependencies:
       '@superfunctions/db':
-        specifier: 0.6.2
+        specifier: 0.7.0
         version: link:../../packages/db
       '@superfunctions/files':
         specifier: 0.1.1
@@ -4981,7 +5022,7 @@ importers:
         specifier: 0.1.0
         version: link:../testing
       '@superfunctions/db':
-        specifier: 0.6.2
+        specifier: 0.7.0
         version: link:../../packages/db
       '@superfunctions/http':
         specifier: 0.3.1
@@ -5253,7 +5294,7 @@ importers:
         specifier: 0.1.3
         version: link:../react
       '@uifn/components-react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../../uifn/components-react
     devDependencies:
       '@mdfn/markdown':
@@ -5296,7 +5337,7 @@ importers:
         specifier: 0.1.3
         version: link:../solid
       '@uifn/components-solid':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../../uifn/components-solid
     devDependencies:
       '@mdfn/markdown':
@@ -5333,7 +5374,7 @@ importers:
         specifier: 0.1.3
         version: link:../svelte
       '@uifn/components-svelte':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../../uifn/components-svelte
     devDependencies:
       '@mdfn/markdown':
@@ -5526,13 +5567,13 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-react':
-        specifier: 0.1.7
+        specifier: 0.1.8
         version: link:../../components-react
       '@mdfn/facade':
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       react:
         specifier: 18.3.1
@@ -5563,13 +5604,13 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-solid':
-        specifier: 0.1.7
+        specifier: 0.1.8
         version: link:../../components-solid
       '@mdfn/facade':
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       solid-js:
         specifier: ^1.9.13
@@ -5591,7 +5632,7 @@ importers:
         specifier: 0.1.3
         version: link:../../components
       '@mdfn/components-svelte':
-        specifier: 0.1.8
+        specifier: 0.1.9
         version: link:../../components-svelte
       '@mdfn/facade':
         specifier: 0.1.3
@@ -5600,7 +5641,7 @@ importers:
         specifier: 0.1.3
         version: link:../../svelte
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       svelte:
         specifier: ^5.46.4
@@ -5826,7 +5867,7 @@ importers:
         version: link:../markdown
       '@superfunctions/db':
         specifier: 0.6.2
-        version: link:../../packages/db
+        version: 0.6.2(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)
       '@superfunctions/http':
         specifier: 0.2.0
         version: 0.2.0
@@ -8800,10 +8841,10 @@ importers:
         specifier: 2.70.4
         version: 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../uifn/components
       '@uifn/components-svelte':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../uifn/components-svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -8897,7 +8938,7 @@ importers:
   uifn/adapter-kit:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
     devDependencies:
       '@types/node':
@@ -8916,11 +8957,11 @@ importers:
   uifn/bare:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
     devDependencies:
       '@uifn/registry':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../registry
 
   uifn/catalog: {}
@@ -9088,10 +9129,10 @@ importers:
   uifn/components-react:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/react':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../react
       '@uifn/recipes':
         specifier: 0.0.19
@@ -9122,19 +9163,19 @@ importers:
   uifn/components-solid:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/solid':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../solid
     devDependencies:
       '@testing-library/jest-dom':
@@ -9165,13 +9206,13 @@ importers:
   uifn/components-svelte:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/svelte':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../svelte
     devDependencies:
       '@sveltejs/package':
@@ -9184,7 +9225,7 @@ importers:
         specifier: ^5.3.1
         version: 5.4.2(svelte@5.56.10(@typescript-eslint/types@8.47.0))(vite@8.2.6(@types/node@20.19.43)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3))(vitest@4.1.12)
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
       jsdom:
         specifier: ^27.0.1
@@ -9233,16 +9274,16 @@ importers:
   uifn/create:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/react':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../react
       '@uifn/registry':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../registry
       react:
         specifier: ^19.0.0
@@ -9283,7 +9324,7 @@ importers:
         specifier: ^18.2.0
         version: 18.3.31
       '@uifn/components-react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/components-svelte':
         specifier: 0.0.33
@@ -9383,7 +9424,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       tabbable:
         specifier: ^6.5.0
@@ -9442,16 +9483,16 @@ importers:
         version: link:shared
     devDependencies:
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/react':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../react
       '@uifn/solid':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../solid
       '@uifn/svelte':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../svelte
       axe-core:
         specifier: 4.13.0
@@ -9676,10 +9717,38 @@ importers:
         specifier: ^5.4.21
         version: 5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)
 
+  uifn/lint:
+    dependencies:
+      '@superfunctions/lint':
+        specifier: 0.1.0
+        version: link:../../packages/lint
+      '@uifn/recipes':
+        specifier: 0.0.19
+        version: link:../recipes
+      '@uifn/tokens':
+        specifier: 0.0.8
+        version: link:../tokens
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      '@uifn/theme-tailwind':
+        specifier: 0.0.23
+        version: link:../theme-tailwind
+      tsup:
+        specifier: ^8.0.0
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.35)(supports-color@10.2.2)(tsx@4.21.0)(typescript@5.9.3)(yaml@2.8.3)
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.8)(@vitest/browser@3.2.7)(@vitest/ui@3.2.7)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@22.20.8)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+
   uifn/patterns:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
     devDependencies:
       '@types/node':
@@ -9698,13 +9767,13 @@ importers:
   uifn/react:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@testing-library/dom':
@@ -9794,7 +9863,7 @@ importers:
   uifn/sf:
     dependencies:
       '@uifn/patterns':
-        specifier: 0.2.0-experimental.23
+        specifier: 0.2.0-experimental.24
         version: link:../patterns
     devDependencies:
       '@authfn/client':
@@ -9822,7 +9891,7 @@ importers:
   uifn/shell:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/theme':
         specifier: 0.0.16
@@ -9844,16 +9913,16 @@ importers:
   uifn/shell-svelte:
     dependencies:
       '@uifn/components-svelte':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../components-svelte
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
       '@uifn/shell':
-        specifier: 0.1.0-experimental.16
+        specifier: 0.1.0-experimental.18
         version: link:../shell
       '@uifn/svelte':
-        specifier: 0.0.54
+        specifier: 0.0.56
         version: link:../svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -9890,13 +9959,13 @@ importers:
   uifn/solid:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@testing-library/jest-dom':
@@ -9930,7 +9999,7 @@ importers:
   uifn/storybook:
     dependencies:
       '@uifn/registry':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../registry
       '@uifn/theme':
         specifier: 0.0.16
@@ -9958,16 +10027,16 @@ importers:
         specifier: 18.3.28
         version: 18.3.28
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/components-solid':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../components-solid
       '@uifn/components-svelte':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../components-svelte
       react:
         specifier: 18.3.1
@@ -10006,13 +10075,13 @@ importers:
   uifn/svelte:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.53
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.52
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@sveltejs/package':
@@ -10233,7 +10302,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@superfunctions/db':
-        specifier: 0.6.2
+        specifier: 0.7.0
         version: link:../../packages/db
       '@types/better-sqlite3':
         specifier: ^7.6.13
@@ -15432,6 +15501,21 @@ packages:
 
   '@superfunctions/db@0.4.4':
     resolution: {integrity: sha512-z6TwNgvErgUpuRxVTeGQRxuL/9wJhACynbOle9XS5LuBsTxbOy61OnFCR6qLK8ZFSE3t8Q+8KGmMGsvm+7aX9g==}
+    peerDependencies:
+      '@prisma/client': '>=6.0.0'
+      drizzle-orm: '>=0.35.0'
+      kysely: '>=0.28.0'
+      vitest: ^3.2.4 || ^4.0.0
+    peerDependenciesMeta:
+      '@prisma/client':
+        optional: true
+      kysely:
+        optional: true
+      vitest:
+        optional: true
+
+  '@superfunctions/db@0.6.2':
+    resolution: {integrity: sha512-U/ZDRnajRu/DUMK/xDTTo3piBpd37xYfr607CjwCFVejGeMhURTsDTICN7iF/NJfT5IqcFNq5Vb/CWWKuVoErg==}
     peerDependencies:
       '@prisma/client': '>=6.0.0'
       drizzle-orm: '>=0.35.0'
@@ -28813,18 +28897,6 @@ snapshots:
     transitivePeerDependencies:
       - aws-crt
 
-  '@superfunctions/db@0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
-    dependencies:
-      '@aws-sdk/client-dynamodb': 3.1045.0
-      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
-      '@superfunctions/observability': link:packages/observability
-      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
-    optionalDependencies:
-      kysely: 0.28.17
-      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
-    transitivePeerDependencies:
-      - aws-crt
-
   '@superfunctions/db@0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1045.0
@@ -28833,19 +28905,7 @@ snapshots:
       drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
     optionalDependencies:
       kysely: 0.28.17
-      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.1)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
-    transitivePeerDependencies:
-      - aws-crt
-
-  '@superfunctions/db@0.3.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
-    dependencies:
-      '@aws-sdk/client-dynamodb': 3.1045.0
-      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
-      '@superfunctions/observability': link:packages/observability
-      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
-    optionalDependencies:
-      kysely: 0.28.17
-      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.5)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.1)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.32.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
     transitivePeerDependencies:
       - aws-crt
 
@@ -28858,18 +28918,6 @@ snapshots:
     optionalDependencies:
       kysely: 0.28.17
       vitest: 3.2.4(@types/debug@4.1.13)(@types/node@24.10.1)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
-    transitivePeerDependencies:
-      - aws-crt
-
-  '@superfunctions/db@0.3.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)':
-    dependencies:
-      '@aws-sdk/client-dynamodb': 3.1045.0
-      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
-      '@superfunctions/observability': link:packages/observability
-      drizzle-orm: 0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)
-    optionalDependencies:
-      kysely: 0.28.17
-      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.17)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
     transitivePeerDependencies:
       - aws-crt
 
@@ -28933,6 +28981,30 @@ snapshots:
     transitivePeerDependencies:
       - aws-crt
 
+  '@superfunctions/db@0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
+    dependencies:
+      '@aws-sdk/client-dynamodb': 3.1045.0
+      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
+      '@superfunctions/observability': link:packages/observability
+      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
+    optionalDependencies:
+      kysely: 0.28.17
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.17)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+    transitivePeerDependencies:
+      - aws-crt
+
+  '@superfunctions/db@0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
+    dependencies:
+      '@aws-sdk/client-dynamodb': 3.1045.0
+      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
+      '@superfunctions/observability': link:packages/observability
+      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.19))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
+    optionalDependencies:
+      kysely: 0.28.17
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.19)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+    transitivePeerDependencies:
+      - aws-crt
+
   '@superfunctions/db@0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.1))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1045.0
@@ -28945,12 +29017,48 @@ snapshots:
     transitivePeerDependencies:
       - aws-crt
 
+  '@superfunctions/db@0.4.4(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
+    dependencies:
+      '@aws-sdk/client-dynamodb': 3.1045.0
+      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
+      '@superfunctions/observability': link:packages/observability
+      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.20.5))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
+    optionalDependencies:
+      kysely: 0.28.17
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.20.5)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+    transitivePeerDependencies:
+      - aws-crt
+
   '@superfunctions/db@0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1045.0
       '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
       '@superfunctions/observability': link:packages/observability
       drizzle-orm: 0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)
+    optionalDependencies:
+      kysely: 0.28.17
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+    transitivePeerDependencies:
+      - aws-crt
+
+  '@superfunctions/db@0.4.4(drizzle-orm@0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9))(kysely@0.28.17)(vitest@3.2.4)':
+    dependencies:
+      '@aws-sdk/client-dynamodb': 3.1045.0
+      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
+      '@superfunctions/observability': link:packages/observability
+      drizzle-orm: 0.45.2(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@22.19.17))(pg@8.23.1)(postgres@3.4.9)
+    optionalDependencies:
+      kysely: 0.28.17
+      vitest: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.17)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
+    transitivePeerDependencies:
+      - aws-crt
+
+  '@superfunctions/db@0.6.2(drizzle-orm@0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4))(kysely@0.28.17)(vitest@3.2.4)':
+    dependencies:
+      '@aws-sdk/client-dynamodb': 3.1045.0
+      '@aws-sdk/lib-dynamodb': 3.1045.0(@aws-sdk/client-dynamodb@3.1045.0)
+      '@superfunctions/observability': link:packages/observability
+      drizzle-orm: 0.35.3(@cloudflare/workers-types@4.20251120.0)(@electric-sql/pglite@0.3.16)(@libsql/client-wasm@0.15.15)(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/better-sqlite3@7.6.13)(@types/pg@8.20.0)(@types/react@19.2.14)(better-sqlite3@12.5.0)(kysely@0.28.17)(mysql2@3.27.0(@types/node@20.19.43))(pg@8.23.1)(postgres@3.4.9)(react@19.2.4)
     optionalDependencies:
       kysely: 0.28.17
       vitest: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0)
@@ -30898,6 +31006,7 @@ snapshots:
     optionalDependencies:
       msw: 2.12.2(@types/node@20.19.43)(typescript@5.9.3)
       vite: 5.4.21(@types/node@22.20.1)(lightningcss@1.32.0)(terser@5.50.0)
+    optional: true
 
   '@vitest/mocker@3.2.7(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))':
     dependencies:
@@ -39484,6 +39593,7 @@ snapshots:
       - sugarss
       - supports-color
       - terser
+    optional: true
 
   vite-node@3.2.4(@types/node@22.20.1)(lightningcss@1.33.0)(supports-color@10.2.2)(terser@5.50.0):
     dependencies:
@@ -39758,6 +39868,7 @@ snapshots:
       fsevents: 2.3.3
       lightningcss: 1.32.0
       terser: 5.50.0
+    optional: true
 
   vite@5.4.21(@types/node@22.20.1)(lightningcss@1.33.0)(terser@5.50.0):
     dependencies:
@@ -40486,6 +40597,7 @@ snapshots:
       - sugarss
       - supports-color
       - terser
+    optional: true
 
   vitest@3.2.4(@types/debug@4.1.13)(@types/node@22.20.1)(@vitest/ui@3.2.4)(jsdom@27.4.0(@noble/hashes@1.8.0)(supports-color@10.2.2))(lightningcss@1.33.0)(msw@2.12.2(@types/node@20.19.43)(typescript@5.9.3))(supports-color@10.2.2)(terser@5.50.0):
     dependencies:

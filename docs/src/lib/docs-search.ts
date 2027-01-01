@@ -1,5 +1,6 @@
 import { getDefaultDocsSearchEngineAdapter, type DocsSearchEngineAdapter } from "@docsfn/core/search-adapter";
 import { callSignature, endOfCall } from "./search-call.ts";
+import { findPlace, typoFinder, wordFinder, type SearchTerm, type SectionedDocument } from "./search-sections.ts";
 
 const questionWords = new Set([
   "about", "can", "could", "did", "do", "does", "how", "i", "me", "my", "our", "should", "tell", "us", "use", "we", "what", "when", "where", "which", "who", "why", "would", "you", "your",
@@ -47,6 +48,29 @@ function intersectMatches(exact: Map<string, number>[], candidates = exact) {
   });
 }
 
+/** Where on the page the query matches, as ranked by the search above it. */
+function placeInDocument({ title, summary, sections = [] }: SectionedDocument, words: string[], identifiers: Set<string>, signatures: Set<string>) {
+  // The description stands above the first heading, with the page's opening text.
+  const place = sections.map((section) => section.slug ? section : {
+    ...section, title: "", lines: [...section.lines.slice(0, section.code), summary, ...section.lines.slice(section.code)], code: section.code + 1,
+  });
+  const texts = place.flatMap((section) => [section.title, ...section.lines]);
+  const terms = words.map((word): SearchTerm => {
+    const isName = identifiers.has(word);
+    const exact = wordFinder(word, { isName });
+    // The index also finds the start of a longer word and, when nothing else fits, a small typo.
+    const finders = isName ? [exact] : [exact, wordFinder(word, { isPrefix: true }), ...(word.length < 4 ? [] : [typoFinder(word)])];
+    const find = finders.find((finder) => [title, ...texts].some((text) => finder(text) >= 0)) ?? exact;
+    return { find, inTitle: find(title) >= 0 };
+  });
+  for (const signature of signatures) {
+    const name = wordFinder(signature.slice(0, signature.indexOf("(")), { isName: true });
+    const call = signature.toLowerCase();
+    terms.push({ find: (text) => text.replace(/\s+/g, "").toLowerCase().includes(call) ? name(text) : -1, inTitle: false });
+  }
+  return findPlace(place, terms);
+}
+
 export const docsSearchAdapter: DocsSearchEngineAdapter = {
   ...getDefaultDocsSearchEngineAdapter(),
   async createRuntime({ artifact, documents }) {
@@ -72,7 +96,7 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
     }
 
     return {
-      async query({ query, scope }) {
+      async query({ query, scope, limit }) {
         const { prose, identifiers, signatures } = splitQuery(query, idsByIdentifier);
         const topic = prose.replace(/^\s*how (?:does|do) (.+?) work[?\s]*$/i, "$1");
         const tokens = pipeline.run("body", topic).map(({ value }) => value);
@@ -147,11 +171,14 @@ export const docsSearchAdapter: DocsSearchEngineAdapter = {
             + (Number(lexical !== undefined) + relevance / (1 + relevance)) / 2] as const;
         });
 
+        // Only the results that can be shown need their place on the page.
+        const shown = scores.map(([, score]) => score).sort((left, right) => right - left)[limit - 1] ?? 0;
         return scores.flatMap(([docId, score]) => {
           const document = documents.get(docId);
           if (!document?.title || !document.path) return [];
           const { id, path, title, summary, kind, scope } = document;
-          return [{ id, path, title, summary, kind, scope, score }];
+          const place = score >= shown ? placeInDocument(document, terms, identifiers, signatures) : {};
+          return [{ id, path, title, summary, kind, scope, score, ...place }];
         });
       },
     };

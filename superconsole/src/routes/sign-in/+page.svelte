@@ -1,10 +1,11 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { ButtonLabel, ButtonRoot, ButtonSpinner } from '@uifn/components-svelte/button';
   import { CardContent, CardDescription, CardHeader, CardRoot, CardTitle } from '@uifn/components-svelte/card';
   import { InputRoot } from '@uifn/components-svelte/input';
   import PageHeader from '$lib/components/PageHeader.svelte';
-  import { fetchConsole, setOperatorCsrf } from '$lib/components/admin-api';
+  import { fetchConsole, scopedConsoleHref, setOperatorCsrf } from '$lib/components/admin-api';
 
   let email = $state('');
   let password = $state('');
@@ -13,6 +14,12 @@
   let availableMethods = $state<string[]>([]);
   let submitting = $state(false);
   let message = $state<string | undefined>();
+
+  async function openOverview(session: { csrfCookieName?: string; csrfHeaderName?: string } | undefined) {
+    setOperatorCsrf(session?.csrfCookieName, session?.csrfHeaderName);
+    // The layout still holds the signed-out registry. An unscoped address would be cancelled and lose the option.
+    await goto(scopedConsoleHref('/', page.url.searchParams), { invalidateAll: true });
+  }
 
   async function signIn() {
     submitting = true;
@@ -36,8 +43,7 @@
         }
         throw new Error(body?.error?.message ?? 'Authentication failed.');
       }
-      setOperatorCsrf(body?.data?.session?.csrfCookieName, body?.data?.session?.csrfHeaderName);
-      await goto('/');
+      await openOverview(body?.data?.session);
     } catch (cause) {
       message = cause instanceof Error ? cause.message : 'Authentication failed.';
     } finally {
@@ -60,10 +66,9 @@
         error?: { message?: string };
       } | undefined;
       if (!response.ok) throw new Error(body?.error?.message ?? 'The verification code was not accepted.');
-      setOperatorCsrf(body?.data?.session?.csrfCookieName, body?.data?.session?.csrfHeaderName);
+      await openOverview(body?.data?.session);
       challengeId = undefined;
       code = '';
-      await goto('/');
     } catch (cause) {
       message = cause instanceof Error ? cause.message : 'The verification code was not accepted.';
     } finally {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.54
+
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
+
+## 0.0.53
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
 ## 0.0.52
 
 - Update the exact Core, DOM, and adapter-kit dependencies.

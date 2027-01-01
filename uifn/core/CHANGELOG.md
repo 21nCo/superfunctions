@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.55
+
+- Keep the UIfn front door, Core and Registry aligned for the wrapped text and hover colours of buttons and badges.
+
+## 0.0.54
+
+- Release alongside `@uifn/registry` 0.0.54 so the `uifn` front door matches both; no code changes.
+
 ## 0.0.53
 
 - Align Core with the UIfn front door and Registry for the Solid packaging fix.

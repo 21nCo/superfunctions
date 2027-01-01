@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.54
+
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
+
+## 0.0.53
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
 ## 0.0.52
 
 - Declare the Core and DOM dependencies used by the published Solid types so callback inference works in strict installs.

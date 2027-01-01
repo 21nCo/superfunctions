@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.18
+
+- Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
+
+## 0.1.0-experimental.17
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
 ## 0.1.0-experimental.16
 
 - Update UIfn dependencies for the selection item ID and typeahead fixes.

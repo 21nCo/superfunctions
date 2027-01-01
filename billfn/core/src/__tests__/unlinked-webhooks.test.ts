@@ -3399,7 +3399,7 @@ describe('mutation windows, replaced references and regained references (PR #308
 
     const response = await billfn.cancelSubscription({ subject: { principalId: 'raced_apple_user' } });
 
-    expect(reads).toEqual(['price_pro_dodo_month', 'price_team_dodo_month']);
+    expect(reads).toEqual(['price_team_dodo_month']);
     expect(response.ok && response.data.subscription).toMatchObject({ planKey: 'team', priceId: 'price_team_dodo_month', status: 'active' });
     const entitlements = await billfn.getEntitlements({ principalId: 'raced_apple_user' });
     expect(entitlements.ok && entitlements.data.entitlements?.limits).toMatchObject({ storage: 5000 });

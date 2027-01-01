@@ -1,6 +1,6 @@
 <script lang="ts">
-  import '@uifn/components/styles.css';
   import '../app.css';
+  import '@uifn/components/styles.css';
   import OperatorShell from '$lib/components/OperatorShell.svelte';
   import type { LayoutData } from './$types';
   import type { Snippet } from 'svelte';

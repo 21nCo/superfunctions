@@ -6,9 +6,18 @@ Status: `beta`. The catalog contains the 69 canonical components for React, Svel
 
 ## One delivery pipeline
 
-Package exports and copied-source modules are generated together from the canonical uifn anatomy. A source template is byte-identical to its package source before installation. The generated catalog records the canonical version, generator version, definition hash, generator hash, template hashes, output hashes, MIT license, dependency requirements, and clean-room provenance.
+Package exports and copied-source modules are generated together from the canonical uifn anatomy. A source template is byte-identical to its package source before installation. The generated catalog records the canonical version, generator version, definition hash, template hashes, output hashes, MIT license, dependency requirements, and clean-room provenance.
 
 The bundled catalog is verified with a detached Ed25519 signature (envelope schema v2) before it is used. It does not require a registry network request, and the signing private key never leaves AWS KMS: it is not in the package, the repository or any maintainer machine.
+
+### What the signature does not cover
+
+The signature covers every byte of the catalog. Two kinds of values are kept out of it, so that a version bump of our own packages needs no new signature:
+
+- The versions of `@uifn/components`, `@uifn/recipes`, `@uifn/react`, `@uifn/svelte` and `@uifn/solid`. The catalog signs the names and relationships of these dependencies, and `generated/own-versions.json` holds their versions. The installer verifies the signature, builds the component list from the verified bytes and only then fills in these versions. It refuses the catalog when the file misses one of the five names, has another name, or holds anything but an exact semver version, and when the catalog itself has one of these versions or lacks the version of any other dependency. The unsigned file therefore cannot add or rename a package, or give a URL, tag or range.
+- The fingerprint of the generator (`generatorSha256`), which is provenance only. It is recorded in `generated/delivery-manifest.json`. The installer refuses a catalog that contains it. Lock files written by earlier versions may still have it.
+
+`scripts/sign-uifn-registry-kms.test.mjs` compares `own-versions.json` with the five package manifests on every pull request.
 
 ## Trust root and verification
 
@@ -106,8 +115,11 @@ canvas signing.
 
 Keeping the opt-in enabled from the existing catalog also applies to the
 framework peer ranges taken from the packages. If the catalog needs to be
-recreated after its JSON is lost or unreadable, pass both flags again:
-`node scripts/generate-uifn-registry.mjs --write --canvas-metadata --package-peer-ranges`.
+recreated after its JSON is lost or unreadable, pass both flags again, and
+`--unsigned-own-versions` to keep our own versions and the generator fingerprint
+out of it:
+`node scripts/generate-uifn-registry.mjs --write --canvas-metadata --package-peer-ranges --unsigned-own-versions`.
+Leave out `--canvas-metadata` while the catalog has no `canvasMetadataSha256`.
 
 Build the metadata with `npm run build --workspace @uifn/catalog`. Distribute
 `uifn/catalog/dist/canvas-metadata.json` with the matching registry payload and
@@ -181,11 +193,12 @@ Generation intentionally uses the repository's canonical phase-16 delivery
 generator and React fixture source; it needs the full source checkout but no
 root-installed toolchain or built sibling packages. After changing canonical
 source or adapter dependency versions, run `npm run generate` and commit the
-generated catalog, templates, delivery manifest, and preset fixture source.
+generated catalog, `own-versions.json`, templates, delivery manifest, and preset
+fixture source. A version bump of our own packages changes only `own-versions.json`.
 If catalog bytes changed, re-sign them through the release-signing workflow
 above before running the gates. Never edit generated output
 or replace signature validation to bypass drift. The packed runtime bundles
-its catalog, detached signature, and fixture source and does not read sibling
+its catalog, own versions, detached signature, and fixture source and does not read sibling
 packages or repository generator scripts in a consumer install.
 
 The repository-wide delivery gate also creates independent package/source consumers for React, Svelte, and Solid and verifies type checking, production build, SSR, hydration, browser semantics, accessibility, and semantic-trace equivalence.

@@ -342,11 +342,13 @@ jobs:
       # runs no Vitest and writes no report, so a pull request's reports cover the tasks it ran; a full run (a push, the
       # nightly run, a manual run) replays nothing, so its reports cover every task.
       # ProbeFn's browser-backed tests launch Chromium through the Playwright copy installed under probefn/.
+      # A `..../` filter also selects dependents, and ProbeFn is one of every package the root package.json depends on (Turbo
+      # counts each workspace as a dependent of the root), so any such filter installs it.
       - name: Install Chromium for ProbeFn tests
         if: >-
           matrix.part.tests && needs.plan.outputs.has_js_test == 'true' &&
           (success() || (env.CI_TURBO_CONTINUE != '' && !cancelled() && steps.nightly-setup.outcome == 'success')) &&
-          (contains(matrix.part.test_filters, '--filter=..../probefn') || contains(matrix.part.test_filters, '--filter=./probefn') ||
+          (contains(matrix.part.test_filters, '--filter=..../') || contains(matrix.part.test_filters, '--filter=./probefn') ||
           !contains(matrix.part.test_filters, '--filter=..../') && !contains(matrix.part.test_filters, '--filter=./') && !contains(matrix.part.test_filters, '--filter=!./probefn'))
         run: ./probefn/node_modules/.bin/playwright install --with-deps chromium
 

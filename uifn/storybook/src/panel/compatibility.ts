@@ -11,7 +11,6 @@ export interface CompatibilityPanel {
   frameworks: string[];
   lockKey: string;
   definitionSha256: string;
-  generatorSha256: string;
   sourcePolicy: string;
   certification: 'semantic-parity-complete-external-compatibility-pending';
 }
@@ -23,6 +22,10 @@ export interface CompatibilityPanelOptions {
 
 export function buildCompatibilityPanel(options: CompatibilityPanelOptions): CompatibilityPanel {
   const registry = buildRegistry(options.repoRoot ?? findRepoRoot());
+  if (!registry.ok) {
+    const error = registry.errors[0];
+    throw new Error(`${error.code}: ${error.message}`);
+  }
   const manifest = registry.bySlug[options.slug];
   if (!manifest) throw new Error(`UIFN_STORYBOOK_METADATA_MISSING: ${options.slug}`);
   const dependencies = [...new Set(Object.values(manifest.frameworks).flatMap((framework) => framework.dependencies.map((dependency) => dependency.name)))].sort();
@@ -36,7 +39,6 @@ export function buildCompatibilityPanel(options: CompatibilityPanelOptions): Com
     frameworks: Object.entries(manifest.frameworks).filter(([, value]) => value.supported).map(([framework]) => framework),
     lockKey: manifest.lockKey,
     definitionSha256: manifest.definitionSha256,
-    generatorSha256: manifest.generatorSha256,
     sourcePolicy: manifest.sourcePolicy,
     certification: 'semantic-parity-complete-external-compatibility-pending',
   };
