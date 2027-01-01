@@ -15,9 +15,7 @@ import {
 } from './access-term.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
-import {
-  hasUsedTrial, pendingTrialOrigin, PENDING_TRIAL_ORIGIN, preserveStoredTrial, recordVerifiedTrial
-} from './trial-history.js';
+import { hasUsedTrial, recordVerifiedTrial } from './trial-history.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
 import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
@@ -326,7 +324,7 @@ type ApplyVerificationStateInput = {
   plan: ReturnType<typeof requirePlan>;
   price: BillFnPriceDefinition;
   checkoutSession?: BillFnCheckoutSession;
-  trialCheckoutEvidence?: 'named' | 'read';
+  /** The checkout the event's own record names, for the trial history only. */
   trialCheckoutReference?: string;
   subscription?: BillFnSubscription;
   state: VerifiedBillingState;
@@ -420,7 +418,7 @@ type ParsedProviderEvent = {
   providerChargeId?: string;
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
-  /** The checkout reference as the event gave it. It links nothing: only the trial rule reads it, with its own checks. */
+  /** The checkout reference as the event gave it, even when it was not trusted to link the event. Only the trial history reads it. */
   trialCheckoutReference?: string;
   billingState?: VerifiedBillingState;
   refund?: BillFnParsedRefundSettlement;
@@ -1687,7 +1685,6 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
         plan,
         price,
         checkoutSession,
-        trialCheckoutEvidence: 'read',
         state: verification,
         liveStateObservedAt: verificationObservedAt
       });
@@ -2153,12 +2150,12 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           (projection.price.kind === 'one_time'
             ? state.providerChargeId && !state.providerSubscriptionId
             : input.provider !== 'apple' && input.provider !== 'dodo' && (state.providerSubscriptionId || state.providerChargeId)) &&
-          await trialStorage.checkoutMatchesVerifiedState(deps, input.provider, state, candidate);
+          await checkoutReferenceMatchesSession(deps, input.provider, { type: '', raw: {}, billingState: state }, state, candidate);
         const boundElsewhere = candidate?.providerSubscriptionId && state.providerSubscriptionId &&
           candidate.providerSubscriptionId !== state.providerSubscriptionId;
         if (candidate && (candidate.billingAccountId !== billingAccount.id || candidate.provider !== input.provider || boundElsewhere ||
           (!namedCheckout && !holdsProviderReference && !verifiedOpenCheckout))) {
-          // A caller's hint must not create the checkout binding that a later observation would trust.
+          // A caller's hint must not complete or bind a checkout that the restored purchase did not pay for.
           projection = await resolveProjectionContextForProviderState(deps, { provider: input.provider, state });
           if (projection?.checkoutSession?.checkoutSessionId === candidate.checkoutSessionId) {
             projection = projection.subscription ? { ...projection, checkoutSession: null } : null;
@@ -5056,17 +5053,14 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
-    let deferredTrial = pendingTrialOrigin(baseSubscription);
-    if (baseSubscription && !isImportPending(baseSubscription)) {
-      const previous = baseSubscription;
-      if (order === 'apply' && (deferredTrial || input.state.subscriptionStatus !== previous.status ||
-          (input.plan && input.plan.planKey !== previous.planKey))) {
-        await unlessStateMustLand(input, async () => {
-          await preserveStoredTrial(deps, trialStorage, previous, (origin) => { deferredTrial = origin; });
-          deferredTrial = undefined;
-        });
-      }
-      await unlessStateMustLand(input, () => observeTrial(deps, input, previous, order === 'apply'));
+    if (attempt === 0) {
+      // Recorded whether the state is applied, skipped or superseded: the record depends on no stored row.
+      await unlessStateMustLand(input, () => recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: input.billingAccount.id,
+        provider: input.price ? input.price.provider : input.subscription.provider,
+        state: input.state,
+        checkoutReferenceId: input.trialCheckoutReference
+      }));
     }
     // A concurrent verification can make a payment notice older than the stored state during a retry.
     if (baseSubscription && order !== 'apply') {
@@ -5202,7 +5196,7 @@ async function applyVerificationState(
     } else if (term?.paidAt && baseSubscription && reversesTermRevocation(baseSubscription, input)) {
       revocation = { signed: false };
     }
-    const metadata: BillFnSubscription['metadata'] = {
+    const metadata = {
       ...mergedMetadata,
       // Provider and checkout metadata cannot override the verified kind, including after a catalog edit.
       [PRICE_KIND_METADATA_KEY]: priceKind,
@@ -5219,10 +5213,6 @@ async function applyVerificationState(
       // A row an import creates stays pending until `settleImportBinding` accepts it.
       ...(input.importReference && !baseSubscription ? { [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } : {})
     };
-    // Keep verified evidence in the ordered write when a required transition outlives an event-store failure.
-    // A later observation drains it to the billing-event store. Incoming provider data cannot set it.
-    delete metadata[PENDING_TRIAL_ORIGIN];
-    if (deferredTrial) metadata[PENDING_TRIAL_ORIGIN] = deferredTrial;
 
     const firstStart = term?.paidAt && !baseSubscription?.currentPeriodStart ? term.paidAt : undefined;
     const firstEnd = term && firstStart ? toIsoString(new Date(accessTermEnd(Date.parse(firstStart), term))) : undefined;
@@ -5325,12 +5315,6 @@ async function applyVerificationState(
     recordLifecycle = (recordLifecycle && settled.ownState) || settled.acceptedHere;
   }
 
-  if (!baseSubscription || isImportPending(baseSubscription)) {
-    // The checkout this call wrote on its new row proves nothing about the trial.
-    const created = { ...subscription, providerCheckoutId: undefined };
-    await unlessStateMustLand(input, () => observeTrial(deps, input, created, true));
-  }
-
   let checkoutSession = input.checkoutSession;
   if (input.checkoutSession) {
     checkoutSession = await writeCheckoutSessionState(
@@ -5380,20 +5364,6 @@ async function applyVerificationState(
     entitlements,
     providerStateRaced
   };
-}
-
-async function observeTrial(
-  deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput, subscription: BillFnSubscription, bindsCheckout: boolean
-) {
-  if (input.price?.kind === 'one_time') return;
-  return recordVerifiedTrial(deps, trialStorage, {
-    subscription,
-    state: input.state,
-    checkoutSession: input.checkoutSession,
-    checkoutReferenceId: input.trialCheckoutReference,
-    evidence: input.trialCheckoutEvidence,
-    bindsCheckout
-  });
 }
 
 /** The charge that paid this reserved checkout. Only Dodo checkouts are reserved. */
@@ -8424,20 +8394,16 @@ async function applyParsedWebhookEvent(
   }
   if (subscription && retired && requiredReference) {
     const applied = await applyVerificationState(deps, {
-      billingAccount, subscription, state, requiredReference, ...eventTiming, providerEventId: event.providerEventId, partialRevocation
+      billingAccount, subscription, state, requiredReference, ...eventTiming, providerEventId: event.providerEventId, partialRevocation,
+      trialCheckoutReference: event.trialCheckoutReference
     });
     // A skipped Apple revocation may follow a saved state whose snapshot write failed.
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
-  const trialCheckoutEvidence = event.checkoutReferenceSource === 'provider' &&
-    event.checkoutReferenceId === projection.checkoutSession?.providerCheckoutId ? 'named' : undefined;
   if (subscription && event.signatureVerified && (order === 'skip' || (retired && !accessReduced))) {
     await recordVerifiedTrial(deps, trialStorage, {
-      subscription, state,
-      checkoutSession: projection.checkoutSession ?? undefined,
-      checkoutReferenceId: event.trialCheckoutReference,
-      evidence: trialCheckoutEvidence
+      billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
     });
   }
   if (subscription && order === 'skip') {
@@ -8467,7 +8433,6 @@ async function applyParsedWebhookEvent(
     billingAccount: projection.billingAccount,
     ...(eventPrice ?? selection),
     checkoutSession: projection.checkoutSession ?? undefined,
-    trialCheckoutEvidence,
     trialCheckoutReference: event.trialCheckoutReference,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
@@ -9266,7 +9231,7 @@ async function applyUnlinkedWebhookEvent(
   }
   const event = {
     ...await withTrustedCheckoutReference(deps, row.provider, storedEvent, state),
-    trialCheckoutReference: storedEvent.trialCheckoutReference ?? storedEvent.checkoutReferenceId
+    trialCheckoutReference: storedEvent.checkoutReferenceId
   };
   const projection = await resolveProjectionContextForProviderState(deps, {
     provider: row.provider,
@@ -9690,12 +9655,9 @@ const trialStorage = {
   findBillingEvent,
   recordBillingEvent,
   findCheckoutSessionByProviderRef,
-  replacedReferencesOf,
-  checkoutMatchesVerifiedState: (
-    deps: Pick<ServiceDeps, 'catalog'>, provider: BillingProviderName, state: VerifiedBillingState, checkout: BillFnCheckoutSession
-  ) => checkoutReferenceMatchesSession(deps as ServiceDeps, provider, { type: '', raw: {}, billingState: state }, state, checkout),
   providerReportedProducts,
-  isImportPending
+  isImportPending,
+  replacedReferencesOf
 };
 
 function buildUnlinkedWebhookEventId(provider: BillingProviderName, providerEventId: string) {
@@ -9887,7 +9849,6 @@ function serializeParsedWebhookEvent(event: {
   providerChargeId?: string;
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
-  trialCheckoutReference?: string;
   billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
@@ -9904,9 +9865,6 @@ function serializeParsedWebhookEvent(event: {
     providerChargeId: event.providerChargeId,
     checkoutReferenceId: event.checkoutReferenceId,
     ...(event.checkoutReferenceSource ? { checkoutReferenceSource: event.checkoutReferenceSource } : {}),
-    // A reference that was not trusted to link the event still tells the trial rule which checkout it refers to.
-    ...(event.trialCheckoutReference && event.trialCheckoutReference !== event.checkoutReferenceId
-      ? { trialCheckoutReference: event.trialCheckoutReference } : {}),
     billingState: event.billingState,
     ...(event.refund ? { refund: event.refund } : {}),
     raw: event.raw
@@ -9930,7 +9888,6 @@ function deserializeParsedWebhookEvent(value: unknown) {
     providerChargeId: readString(record, 'providerChargeId') ?? undefined,
     checkoutReferenceId: readString(record, 'checkoutReferenceId') ?? undefined,
     checkoutReferenceSource: readCheckoutReferenceSource(record.checkoutReferenceSource),
-    trialCheckoutReference: readString(record, 'trialCheckoutReference') ?? undefined,
     billingState: asRecord(record.billingState) as unknown as NonNullable<
       Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>
     > | undefined,
