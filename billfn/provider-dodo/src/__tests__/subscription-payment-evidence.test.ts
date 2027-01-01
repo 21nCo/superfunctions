@@ -233,15 +233,36 @@ describe('subscription payment evidence', () => {
     expect(event.billingState?.paymentConfirmed).toBeUndefined();
   });
 
-  it('keeps a temporary evidence failure out of receipts and state, and processes the same notice on retry', async () => {
-    let unavailable = true;
-    const provider = adapter(startingPayment, [], (path) => path === paymentPath && unavailable
-      ? new Response(null, { status: 503 })
-      : undefined);
+  it.each([
+    ['an unreadable payment', false],
+    ['an unreadable replacement history', false],
+    ['an unreadable replacement history', true]
+  ] as const)('handles %s with a processed receipt: %s', async (read, processed) => {
+    let unavailable = false;
+    const provider = adapter(startingPayment, [], (path, params) => {
+      const failedRead = read === 'an unreadable payment'
+        ? path === paymentPath
+        : path === '/payments' && params.get('status') === 'failed';
+      return failedRead && unavailable ? new Response(null, { status: 503 }) : undefined;
+    });
     const db = memoryAdapter({ debug: false });
     const billfn = createBillFn({ db, providers: { dodo: provider }, catalog: { plans: [checkoutInput().plan] } });
     const input = { provider: 'dodo' as const, ...notice(customerlessPayment) };
     const stored = (model: string) => db.findMany({ model, where: [], namespace: 'billfn' });
+    if (processed) {
+      await expect(billfn.handleWebhook(input)).resolves.toMatchObject({ ok: true, data: { processed: 1 } });
+      const models = ['webhookReceipts', 'reconciliationJobs', 'subscriptions', 'billingEvents'];
+      const before = await Promise.all(models.map(stored));
+      expect(before[0]).toMatchObject([{ processedAt: expect.any(String) }]);
+      unavailable = true;
+      await expect(billfn.handleWebhook(input)).resolves.toMatchObject({
+        ok: true, data: { accepted: true, processed: 0 }
+      });
+      expect(await Promise.all(models.map(stored))).toEqual(before);
+      return;
+    }
+
+    unavailable = true;
     await expect(billfn.handleWebhook(input)).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR', retryable: true });
     expect(await stored('webhookReceipts')).toHaveLength(0);
     expect(await stored('subscriptions')).toHaveLength(0);

@@ -42,7 +42,8 @@ function setup() {
       prices: [
         month,
         { ...month, priceId: 'price-larger', providerProductId: 'product-larger' },
-        { ...month, priceId: 'price-yearly', providerProductId: 'product-yearly', kind: 'one_time' as const, interval: 'year' as const }
+        { ...month, priceId: 'price-yearly', providerProductId: 'product-yearly', kind: 'one_time' as const, interval: 'year' as const },
+        { ...month, priceId: 'price-lifetime', providerProductId: 'product-lifetime', kind: 'one_time' as const, interval: 'lifetime' as const }
       ]
     }]
   };
@@ -497,6 +498,22 @@ describe('paid time of a subscription that renews', () => {
     expect(await refundTime('charge-second-year')).toBeUndefined();
     // The time itself was written once and is still there.
     expect((await row(purchase.id)).metadata?.[PURCHASED_AT_METADATA_KEY]).toEqual(stored);
+  });
+
+  it.each([
+    ['the original charge', 'charge-year', nov1],
+    ['a replacement charge', 'charge-lifetime', undefined]
+  ])('passes the legacy paid time for a newly reported one-time price only on %s', async (_label, charge, expected) => {
+    const { checkout, verify, event, row, storeLegacyDate, refundTime } = setup();
+    const purchase = await verify(await checkout('year'), {
+      ...paid('charge-year'), providerSubscriptionId: 'sub-year', autoRenew: false
+    }, nov1);
+    await storeLegacyDate(purchase, nov1);
+
+    await event(purchase, nov2, { ...paid(charge), autoRenew: false }, { priceId: 'price-lifetime' });
+
+    expect(await row(purchase.id)).toMatchObject({ priceId: 'price-lifetime', providerChargeId: charge });
+    expect(await refundTime(charge)).toBe(expected);
   });
 
   it('does not show a BILL-109 date for a second one-time charge that BILL-109 core stored itself', async () => {
