@@ -71,6 +71,15 @@ through the placement directory.
 
 ## Quick Start
 
+With Node.js 22.12 or later and curl available, install the dependencies in an
+empty folder:
+
+```bash
+npm install @datafn/server @datafn/core @superfunctions/db @superfunctions/http @superfunctions/http-hono hono @hono/node-server tsx
+```
+
+Save this example as `server.mts`:
+
 ```typescript
 import { defineSchema } from "@datafn/core";
 import { createDatafnServer } from "@datafn/server";
@@ -128,7 +137,13 @@ process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 ```
 
-Ask it for the open tasks:
+Start the server from the folder where you saved the file:
+
+```bash
+node --import tsx server.mts
+```
+
+Once the server is running, open a second terminal and ask it for the open tasks:
 
 ```bash
 curl http://localhost:3000/datafn/query \
@@ -136,6 +151,9 @@ curl http://localhost:3000/datafn/query \
   -d '{ "resource": "tasks", "version": 1, "select": ["id", "title", "completed"], "filters": { "completed": false } }'
 # {"ok":true,"result":{"data":[],"nextCursor":null},"rulesPerRead":true}
 ```
+
+`result.data` is empty because there are no tasks yet. DataFn 0.12.0 adds the
+`rulesPerRead` field to successful query responses.
 
 A resource without a `permissions` policy is closed: DataFn answers 403, even when
 `authorize` returns `true`. Setting `allowUnknownResources: true` on the server
@@ -268,6 +286,8 @@ Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`
 
 ### Near-limit event
 
+This example uses `@datafn/server` 0.12.0 or later.
+
 When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
 as a client reaches 80% of a limit, rounded up, before the first
 `datafn.rate_limited`. To try it, replace everything from `const server` through
@@ -341,15 +361,28 @@ this event nor `datafn.rate_limited`.
 
 By default each process keeps its own count in memory, and a restart sets it back
 to zero. To share one count between servers and keep it over a restart, set
-`stores.atomicKv`. For a Postgres store, install `pg`, set `DATABASE_URL` to
-your Postgres connection string and paste this block before `const server`:
+`stores.atomicKv`. The Postgres example uses `@superfunctions/db` 0.7.0 or later.
+Install the Postgres driver in the Quick Start folder:
+
+```bash
+npm install pg
+```
+
+Set `DATABASE_URL` in the terminal that starts the server. Use the connection
+string for a running Postgres database where the connecting user can create
+the counter table. Paste this block before `const server`:
 
 ```typescript
 import pg from "pg";
 import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from "@superfunctions/db";
 
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error("Set DATABASE_URL to your Postgres connection string before starting the server.");
+}
+
 const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: databaseUrl,
   connectionTimeoutMillis: 2_000,
 });
 pool.on("error", (error) => console.error("Counter database connection:", error));
