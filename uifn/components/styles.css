@@ -2884,7 +2884,7 @@
     [data-uifn-component="badge"][data-uifn-part="root"]
   ):not([data-uifn-unstyled="true"])) {
     inline-size: max-content;
-    max-inline-size: 60vi;
+    max-inline-size: 50vi;
     flex-shrink: 0;
   }
 
