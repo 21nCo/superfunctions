@@ -82,6 +82,21 @@ export const superConsole = createSuperConsole({
       : undefined,
   },
   shellPolicy: { authorize: () => true },
+  search: {
+    permission: 'search.read',
+    search: async () => ({
+      results: [{
+        id: 'record-1',
+        title: 'long-record-name@example.test',
+        description: 'A record with a long name.',
+        moduleId: 'recordsfn',
+        resource: 'records',
+        href: '/modules/recordsfn',
+        status: 'suspended',
+      }],
+      total: 1,
+    }),
+  },
   openApiSecuritySchemes: {
     operatorSession: { type: 'apiKey', in: 'cookie', name: sessionCookie },
     operatorApiKey: { type: 'http', scheme: 'bearer' },

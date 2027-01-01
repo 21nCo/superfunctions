@@ -15,7 +15,8 @@ export default defineConfig({
   use: { baseURL: origin },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'npm exec -- turbo run build --filter=superconsole && node build',
+    // Turbo does not cache `build/`, so it builds only the dependencies here.
+    command: 'npm exec -- turbo run build --filter=superconsole^... && npm run build && node build',
     url: `${origin}/sign-in`,
     timeout: 900_000,
     reuseExistingServer: false,

@@ -91,3 +91,19 @@ for (const width of [1280, 390]) {
     }
   });
 }
+
+test('keeps long card names and the search button whole on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await submitPassword(page, 'operator@example.test');
+  await expect(page).toHaveURL('/');
+  const overflow = (locator: Locator) =>
+    locator.evaluateAll((elements) => elements.map((element) => element.scrollWidth - element.clientWidth));
+  for (const [path, card] of [['/mcp', '.tool-card'], ['/search?q=record', '.search-result']]) {
+    await page.goto(path, { waitUntil: 'networkidle' });
+    const titles = page.locator(`${card} [data-uifn-part='title']`);
+    await expect(titles.first()).toBeVisible();
+    expect.soft(Math.max(...await overflow(titles)), `${path}: name inside its column`).toBeLessThanOrEqual(0);
+  }
+  const button = page.locator('.global-search').getByRole('button', { name: 'Search', exact: true });
+  expect.soft(await overflow(button), 'label inside the search button').toEqual([0]);
+});
