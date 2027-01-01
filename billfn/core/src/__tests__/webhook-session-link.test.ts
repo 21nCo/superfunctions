@@ -825,6 +825,66 @@ describe('checkout product record', () => {
     expect(verifyCheckoutBinding).toHaveBeenCalledTimes(1);
   });
 
+  async function nativeRenewalProof(storedChargeId?: string) {
+    const env = await openProductCheckout(catalog);
+    await env.patchSession({ providerCheckoutId: 'cks_native', providerChargeId: storedChargeId ?? null });
+    const session = (await env.session())!;
+    const adapter = env.billfnConfig.providers.dodo!;
+    const verifyCheckoutBinding = vi.fn(async () => ({ providerChargeId: 'pay_original' }));
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: { dodo: { ...adapter, verifyCheckoutBinding } } };
+    const state = { ...paidEvent(session.checkoutSessionId, SOLD).billingState, raw: { checkout_session_id: 'cks_native' } };
+    return { ...env, session, resolve: () => resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state }) };
+  }
+
+  it.each(['providerChargeId', 'providerCheckoutId'] as const)(
+    'rejects a payment learned from a native checkout when another checkout stores it as %s',
+    async (field) => {
+      const { db, session, resolve } = await nativeRenewalProof();
+      await db.create({ model: 'checkoutSessions', namespace: 'billfn', data: {
+        ...session, checkoutSessionId: 'checkout_other', billingAccountId: 'ba_other',
+        providerCheckoutId: 'cks_other', [field]: 'pay_original'
+      } });
+      await expect(resolve()).resolves.toBeNull();
+    }
+  );
+
+  it('rejects a payment learned from a native checkout when another subscription holds it', async () => {
+    const { db, session, resolve } = await nativeRenewalProof();
+    await db.create({ model: 'subscriptions', namespace: 'billfn', data: {
+      id: 'bsub_other', billingAccountId: 'ba_other', planKey: session.planKey, priceId: session.priceId,
+      provider: 'dodo', providerSubscriptionId: 'sub_other', providerChargeId: 'pay_original',
+      status: 'active', autoRenew: true, createdAt: session.createdAt, updatedAt: session.updatedAt
+    } satisfies BillFnSubscription });
+    await expect(resolve()).resolves.toBeNull();
+  });
+
+  it('accepts an uncontested payment learned from a native checkout for a later renewal', async () => {
+    const { resolve, session } = await nativeRenewalProof();
+    await expect(resolve()).resolves.toMatchObject({ kind: 'checkout', billingAccount: { id: session.billingAccountId } });
+  });
+
+  it.each([
+    { source: 'stored on the checkout', storedChargeId: 'pay_original' },
+    { source: 'learned from the provider', storedChargeId: undefined }
+  ])('rejects a retired payment $source', async ({ storedChargeId }) => {
+    const { db, session, resolve } = await nativeRenewalProof(storedChargeId);
+    await db.create({ model: 'replacedProviderReferences', namespace: 'billfn', data: {
+      id: 'rpr_original', provider: 'dodo', providerReference: 'pay_original', subscriptionId: 'bsub_old',
+      billingAccountId: session.billingAccountId, replacedAt: session.updatedAt,
+      createdAt: session.updatedAt, updatedAt: session.updatedAt
+    } });
+    await expect(resolve()).resolves.toBeNull();
+  });
+
+  it('propagates a failed read for other checkouts that hold the verified payment', async () => {
+    const { hooks, resolve } = await nativeRenewalProof();
+    const failure = new Error('checkout lookup failed');
+    hooks.afterFindMany = ({ model, where }) => {
+      if (model === 'checkoutSessions' && where?.some(({ value }) => value === 'pay_original')) throw failure;
+    };
+    await expect(resolve()).rejects.toBe(failure);
+  });
+
   it('stores the sold product in its own optional column', () => {
     const table = getSchema().schemas.find(({ modelName }) => modelName === 'checkoutSessions');
     expect(table?.fields.providerProductId).toEqual({ type: 'string', required: false });

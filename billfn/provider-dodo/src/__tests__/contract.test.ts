@@ -1485,6 +1485,24 @@ describe('parseWebhook with recorded Dodo payloads', () => {
     }
   });
 
+  it('reports the original payment from the native checkout when verifying a renewal', async () => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      'GET /payments/pay_renewal': { ...recorded.getSubscriptionPayment.response, payment_id: 'pay_renewal', checkout_session_id: null },
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: recorded.getSubscription.response
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: monthPrice.providerProductId,
+      kind: 'subscription',
+      providerSubscriptionId: SUBSCRIPTION_ID,
+      providerChargeId: 'pay_renewal',
+      includeProofPayment: true
+    })).resolves.toEqual({ providerChargeId: PAYMENT_ID });
+  });
+
   it.each([404, 503])('distinguishes a missing checkout from a retryable provider failure (%i)', async (status) => {
     const api = dodoApi({ [`GET /checkouts/${SESSION_ID}`]: () => new Response(null, { status }) });
     const result = provider(api.fetchMock).verifyCheckoutBinding({
