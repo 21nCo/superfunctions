@@ -99,6 +99,10 @@ interface DataFnSchemaDocuments {
   capabilities: DataFnCapabilityView[];
 }
 
+function withoutUndefined(value: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+}
+
 function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSchemaDocuments {
   return {
     schemas: [{
@@ -109,11 +113,11 @@ function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSc
       relationCount: executor.schema.relations?.length ?? 0,
     }],
     resources: executor.schema.resources.map((resource) => ({
-      ...resource,
+      ...withoutUndefined(resource),
       id: resource.name,
     })) as DataFnResourceView[],
     relations: (executor.schema.relations ?? []).map((relation) => ({
-      ...relation,
+      ...withoutUndefined(relation),
       id: relationId(relation),
     })) as DataFnRelationView[],
     indices: executor.schema.resources.map((resource) => ({

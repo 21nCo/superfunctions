@@ -5,7 +5,7 @@ import {
   createDataFnAdminAdapter,
   createDataFnDomainAdminService,
 } from "../index.js";
-import { createAdminClient, validateAdminCapabilityManifest } from "@superfunctions/admin";
+import { createAdminClient, createAdminDispatcher, createAdminRegistry, MemoryAdminAuditSink, validateAdminCapabilityManifest } from "@superfunctions/admin";
 import { createDatafnServer } from "@datafn/server";
 import type { DatafnExecutor } from "@datafn/server";
 import { memoryAdapter } from "@superfunctions/db/adapters";
@@ -245,6 +245,49 @@ describe("@datafn/admin", () => {
 
     await expect(service.listRecords({ filter: { resource: "other" }, cursor: nextCursor! }, context))
       .rejects.toMatchObject({ code: "invalid_argument" });
+  });
+
+  it("dispatches resource and relation metadata without absent capabilities", async () => {
+    const server = await createDatafnServer<{ namespace: string }>({
+      schema: {
+        resources: ["tasks", "teams"].map((name) => ({
+          name, version: 1, fields: [{ name: "title", type: "string", required: true }],
+        })),
+        relations: [{ from: "tasks", to: "teams", type: "many-many", relation: "owners" }],
+      },
+      db: memoryAdapter(),
+      namespaceProvider: { getNamespace: (value) => value.namespace },
+    });
+    try {
+      const adapter = createDataFnAdminAdapter(createDataFnDomainAdminService({
+        executor: server.executor, context: () => ({ namespace: "tenant_1" }),
+      }));
+      const dispatcher = createAdminDispatcher({
+        registry: createAdminRegistry({ adapters: [adapter], enabledModules: ["datafn"] }),
+        audit: new MemoryAdminAuditSink(),
+      });
+      const resources = await dispatcher.dispatch({ operationId: "datafn.resources.list", input: {}, context });
+      const task = await dispatcher.dispatch<{ item: { id: string } }>({
+        operationId: "datafn.resources.get", input: { id: "tasks" }, context,
+      });
+      const relations = await dispatcher.dispatch<{ items: { from: string; to: string }[] }>({
+        operationId: "datafn.relations.list", input: {}, context,
+      });
+
+      expect.soft(resources).toMatchObject({
+        ok: true,
+        data: { items: expect.arrayContaining([
+          expect.objectContaining({ id: "tasks" }),
+          expect.objectContaining({ id: "teams" }),
+        ]) },
+      });
+      expect.soft(task).toMatchObject({ ok: true, data: { item: { id: "tasks" } } });
+      expect.soft(relations).toMatchObject({ ok: true, data: { items: [{ from: "tasks", to: "teams" }] } });
+      if (task.ok) expect(task.data.item).not.toHaveProperty("capabilities");
+      if (relations.ok) expect(relations.data.items[0]).not.toHaveProperty("capabilities");
+    } finally {
+      await server.close();
+    }
   });
 
   it("binds metadata cursors to their schema collection", async () => {
