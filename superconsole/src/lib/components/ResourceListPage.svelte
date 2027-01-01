@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { ButtonIcon, ButtonLabel, ButtonRoot } from '@uifn/components-svelte/button';
   import { InputRoot } from '@uifn/components-svelte/input';
   import {
@@ -38,7 +38,7 @@
     for (const filter of view?.filters ?? []) {
       const value = filterValues[filter.field];
       if (value) url.searchParams.set(filter.field, value);
-      else url.searchParams.delete(filter.field);
+      else if (!view?.resource.presentation?.parent?.bindings.some(({ queryField }) => queryField === filter.field)) url.searchParams.delete(filter.field);
     }
     url.searchParams.delete('cursor');
     void goto(`${url.pathname}${url.search}`);
@@ -47,7 +47,7 @@
 
 {#if !view}
   <PageHeader eyebrow="Resource registry" title="Resource unavailable" backHref="/" />
-  <StatePanel kind="not-found" error={loadError} actionHref="/" actionLabel="Return to overview" />
+  <StatePanel kind="not-found" error={loadError} message={loadError?.code === 'RESOURCE_CONTEXT_REQUIRED' ? loadError.message : undefined} actionHref="/" actionLabel="Return to overview" />
 {:else}
   <PageHeader
     eyebrow={view.resource.sourceModuleId && view.resource.sourceModuleId !== view.module.id ? `${view.module.name} / ${view.resource.sourceModuleId}` : view.module.name}
@@ -63,7 +63,7 @@
   {#if loadError?.status === 403}
     <StatePanel kind="forbidden" error={loadError} />
   {:else if loadError}
-    <StatePanel kind="error" error={loadError} actionHref={view.resource.href} actionLabel="Retry" />
+    <StatePanel kind="error" error={loadError} onAction={() => void invalidateAll()} actionLabel="Retry" />
   {:else}
     <form class="resource-toolbar" onsubmit={(event) => { event.preventDefault(); applyControls(); }}>
       {#if view.searchEnabled}

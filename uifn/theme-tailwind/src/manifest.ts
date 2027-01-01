@@ -54,6 +54,38 @@ export interface UtilityManifest {
   colorRolePrefixes: Record<ColorRole, ColorUtilityPrefix[]>;
 }
 
+export interface VersionedUtilityManifestEntry extends Readonly<Pick<UtilityManifestEntry, 'name' | 'tokenPath' | 'value'>> {
+  /** The CSS theme variable, when the source declares one. */
+  readonly cssVariable?: string;
+  readonly prefixes: readonly string[];
+  readonly decorativeOnly?: boolean;
+  readonly lineHeight?: string;
+  readonly letterSpacing?: string;
+  readonly fontWeight?: string;
+  readonly implicitLineHeight?: boolean;
+  readonly inline?: boolean;
+}
+
+/** The read-only manifest shared by UIfn and app-authored Tailwind themes. */
+export interface VersionedUtilityManifest {
+  readonly manifestVersion: 1;
+  readonly themeName: string;
+  readonly utilities: Readonly<Record<Exclude<keyof UtilityManifest['utilities'], 'color'>, readonly VersionedUtilityManifestEntry[]>> & {
+    readonly color: Readonly<Partial<Record<string, readonly VersionedUtilityManifestEntry[]>>>;
+    readonly tracking?: readonly VersionedUtilityManifestEntry[];
+  };
+  readonly presetUtilityCategories: readonly (keyof VersionedUtilityManifest['utilities'])[];
+  readonly recipeClasses: readonly string[];
+  readonly colorRolePrefixes: Readonly<Partial<Record<string, readonly string[]>>>;
+  readonly spacingUnit?: string;
+  readonly spacingOverrides?: readonly string[];
+  readonly colorScaleOverrides?: readonly string[];
+  readonly colorOverrides?: readonly string[];
+  readonly paletteResets?: readonly string[];
+  readonly replacesFontSizes?: boolean;
+  readonly tailwindVersion?: 3 | 4;
+}
+
 const SPACING_PREFIXES = [
   'gap-', 'gap-x-', 'gap-y-', 'h-', 'max-h-', 'max-w-', 'min-h-', 'min-w-', 'size-', 'space-x-', 'space-y-', 'w-',
   ...['m', 'p'].flatMap((kind) => ['', 'b', 'e', 'l', 'r', 's', 't', 'x', 'y'].map((side) => `${kind}${side}-`)),

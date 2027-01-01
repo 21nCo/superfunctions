@@ -15,6 +15,7 @@ import {
 } from './access-term.js';
 import { createBillFnError } from './errors.js';
 import { BILLFN_REGION_METADATA_KEY } from './ingress.js';
+import { hasUsedTrial, recordVerifiedTrial } from './trial-history.js';
 import { assertNonNegativeFiniteAmount, assertUsageUnits, createUsageStorage, pendingWrite, usageFits, usageMeterId } from './usage.js';
 import type { ReadLimitRefill, ReadUsageLimit, StoredUsageMeter } from './usage.js';
 import { assertLegacyQuotaResource, assertLimitRefills, catalogRefills, countInPeriod, limitRefill, samePeriod } from './usage-period.js';
@@ -328,6 +329,10 @@ type ApplyVerificationStateInput = {
   plan: ReturnType<typeof requirePlan>;
   price: BillFnPriceDefinition;
   checkoutSession?: BillFnCheckoutSession;
+  /** The checkout the event's own record names, for the trial history only. */
+  trialCheckoutReference?: string;
+  /** Takes the error of a trial that could not be written while the state, or an older event's plan and charge, lands anyway. */
+  onTrialError?: (error: unknown) => void;
   subscription?: BillFnSubscription;
   provider?: BillingProviderName;
   state: VerifiedBillingState;
@@ -424,6 +429,8 @@ type ParsedProviderEvent = {
   providerChargeId?: string;
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
+  /** The checkout reference as the event gave it, even when it was not trusted to link the event. Only the trial history reads it. */
+  trialCheckoutReference?: string;
   billingState?: VerifiedBillingState;
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
@@ -1550,7 +1557,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       // Without a reservation, keep checking eligibility before allocating a checkout ID.
       const checkEligibility = async () => {
         await requirePriceEligible(deps, billingAccount.id, plan, price);
-        return hasCatalogTrial && !(await hasUsedTrial(deps, billingAccount.id, family));
+        return hasCatalogTrial && !(await hasUsedTrial(deps, trialStorage, billingAccount.id, family));
       };
       // Apple checkouts take no part in the reservation.
       const reservedTtl = price.provider === 'apple' ? undefined : checkoutTtl;
@@ -1592,7 +1599,7 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
           id: `trial_offer_${checkoutSessionId}`,
           billingAccountId: billingAccount.id,
           type: 'checkout.trial_offered',
-          payload: { family },
+          payload: { family, providerProductId: price.providerProductId },
           createdAt: timestamp
         });
       }
@@ -2139,11 +2146,35 @@ function createBillFnServiceWithInternals(config: BillFnConfig) {
       }
 
       for (const state of states) {
-        const projection = await resolveProjectionContextForProviderState(deps, {
+        let projection = await resolveProjectionContextForProviderState(deps, {
           provider: input.provider,
           state,
           checkoutReferenceId: input.purchaseReference
         });
+        if (projection && projection.billingAccount.id !== billingAccount.id) continue;
+        const candidate = projection?.checkoutSession;
+        const namedCheckout = Boolean(candidate?.providerCheckoutId && state.raw?.checkout_session_id === candidate.providerCheckoutId);
+        const holdsProviderReference = candidate && (
+          (state.providerSubscriptionId && candidate.providerSubscriptionId === state.providerSubscriptionId) ||
+          (state.providerChargeId && candidate.providerChargeId === state.providerChargeId)
+        );
+        const verifiedOpenCheckout = candidate && projection?.price &&
+          projection.planKey === candidate.planKey && projection.priceId === candidate.priceId &&
+          !candidate.providerSubscriptionId && !candidate.providerChargeId &&
+          (projection.price.kind === 'one_time'
+            ? state.providerChargeId && !state.providerSubscriptionId
+            : input.provider !== 'apple' && input.provider !== 'dodo' && (state.providerSubscriptionId || state.providerChargeId)) &&
+          await checkoutReferenceMatchesSession(deps, input.provider, { type: '', raw: {}, billingState: state }, state, candidate);
+        const boundElsewhere = !(namedCheckout && candidate?.status !== 'succeeded') && candidate?.providerSubscriptionId && state.providerSubscriptionId &&
+          candidate.providerSubscriptionId !== state.providerSubscriptionId;
+        if (candidate && (candidate.billingAccountId !== billingAccount.id || candidate.provider !== input.provider || boundElsewhere ||
+          (!namedCheckout && !holdsProviderReference && !verifiedOpenCheckout))) {
+          // A caller's hint must not complete or bind a checkout that the restored purchase did not pay for.
+          projection = await resolveProjectionContextForProviderState(deps, { provider: input.provider, state });
+          if (projection?.checkoutSession?.checkoutSessionId === candidate.checkoutSessionId) {
+            projection = projection.subscription ? { ...projection, checkoutSession: null } : null;
+          }
+        }
         const reservedCheckout = checkoutTtl !== undefined
           ? await findPaidReservedCheckout(deps, billingAccount.id, { plan, price }, state)
           : undefined;
@@ -4258,52 +4289,6 @@ async function writeReservedCheckoutResult(
   return saved;
 }
 
-async function hasUsedTrial(deps: ServiceDeps, billingAccountId: string, family: string): Promise<boolean> {
-  const accountFilter = { field: 'billingAccountId', operator: 'eq' as const, value: billingAccountId };
-  const subscriptions = (await deps.db.findMany<BillFnSubscription>({
-    model: TABLES.subscriptions,
-    where: [accountFilter],
-    namespace: deps.namespace
-  })).filter((subscription) => !isImportPending(subscription));
-  if (subscriptions.length === 0) return false;
-
-  if (subscriptions.some((subscription) =>
-    (subscription.status === 'trialing' || subscription.trialEnd) &&
-    (resolvePlan(deps.catalog, subscription.planKey)?.family ?? subscription.planKey) === family
-  )) {
-    return true;
-  }
-
-  const completedCheckouts = await deps.db.findMany<BillFnCheckoutSession>({
-    model: TABLES.checkoutSessions,
-    where: [accountFilter, { field: 'status', operator: 'eq', value: 'succeeded' }],
-    namespace: deps.namespace
-  });
-  const settledIds = new Set(completedCheckouts
-    .filter((checkout) => subscriptions.some((subscription) => checkoutMatchesSubscription(checkout, subscription)))
-    .map((checkout) => checkout.checkoutSessionId));
-  for (const subscription of subscriptions) {
-    const id = subscription.metadata?.[SETTLED_CHECKOUT_METADATA_KEY];
-    if (typeof id === 'string') settledIds.add(id);
-  }
-  for (const id of settledIds) {
-    const offer = await findBillingEvent(deps.db, deps.namespace, `trial_offer_${id}`);
-    if (offer?.type === 'checkout.trial_offered' && offer.billingAccountId === billingAccountId && offer.payload.family === family) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function checkoutMatchesSubscription(checkout: BillFnCheckoutSession, subscription: BillFnSubscription): boolean {
-  if (checkout.provider !== subscription.provider) return false;
-  if (checkout.providerSubscriptionId) return checkout.providerSubscriptionId === subscription.providerSubscriptionId;
-  return Boolean(
-    (checkout.providerCheckoutId && checkout.providerCheckoutId === subscription.providerCheckoutId) ||
-    (checkout.providerChargeId && checkout.providerChargeId === subscription.providerChargeId)
-  );
-}
-
 /**
  * Writes provider state to a checkout session. `checkout.completed` commits with the write that moves the session
  * to `succeeded` from a stored status other than `succeeded`, applied only over the status it read, so of racing
@@ -4639,7 +4624,7 @@ async function ownsProviderReference(deps: ServiceDeps, provider: BillingProvide
 }
 
 async function findCheckoutSessionByProviderRef(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   providerSubscriptionId?: string,
   providerChargeId?: string,
@@ -5104,6 +5089,18 @@ async function applyVerificationState(
       });
     }
     const order = baseSubscription && input.occurredAt ? orderProviderEvent(baseSubscription, input.occurredAt) : 'apply';
+    if (attempt === 0) {
+      // Recorded whether the state is applied, skipped or superseded: the record depends on no stored row.
+      await unlessStateMustLand(input, () => recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: input.billingAccount.id,
+        provider: input.price ? input.price.provider : input.subscription.provider,
+        state: input.state,
+        checkoutReferenceId: input.trialCheckoutReference
+      }).catch((error) => {
+        input.onTrialError?.(error);
+        if (order !== 'skip' || !input.onTrialError) throw error;
+      }));
+    }
     // The plan and the charge each have their own time: the newest message that names one decides it.
     const named = ordersFacts && baseSubscription ? await namedFacts(deps, input, baseSubscription) : null;
     // An event applied after a live read started, or at that moment, is newer than what the read returned:
@@ -5438,6 +5435,14 @@ async function applyVerificationState(
     entitlements,
     providerStateRaced
   };
+}
+
+/** Applies the state of an event or a read. When it lands without its trial written, the event or read then fails, so that it is tried again. */
+async function applyEventState(deps: ServiceDeps, input: ApplyVerificationStateInput | RetiredPriceStateInput) {
+  const failures: unknown[] = [];
+  const applied = await applyVerificationState(deps, { ...input, onTrialError: (error) => failures.push(error) });
+  if (failures.length > 0) throw failures[0];
+  return applied;
 }
 
 /** Apple keeps ordering the plan and charge with the subscription state. */
@@ -6677,7 +6682,7 @@ function findBillingEvent(db: Adapter, namespace: string, id: string) {
   });
 }
 
-async function recordBillingEvent(deps: ServiceDeps, event: BillFnBillingEvent) {
+async function recordBillingEvent(deps: Pick<ServiceDeps, 'db' | 'namespace'>, event: BillFnBillingEvent) {
   try {
     await deps.db.create({
       model: TABLES.billingEvents,
@@ -8507,6 +8512,18 @@ async function resolveProjectionContextForProviderState(
   };
 }
 
+/** A price that left the catalog fails the delivery, but the event's record can still prove the trial of its checkout. */
+async function failWithTrialRecorded(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent,
+  state: VerifiedBillingState, error: unknown, account?: string): Promise<never> {
+  if (event.signatureVerified && (isBillFnNotFoundError(error) || hasErrorCode(error, 'BILLFN_CATALOG_PRICE_NOT_FOUND'))) {
+    const billingAccountId = account ?? (await findCheckoutSessionByProviderRef(
+      deps, provider, state.providerSubscriptionId, state.providerChargeId, event.checkoutReferenceId))?.billingAccountId;
+    const checkoutReferenceId = event.trialCheckoutReference;
+    if (billingAccountId) await recordVerifiedTrial(deps, trialStorage, { billingAccountId, provider, state, checkoutReferenceId });
+  }
+  throw error;
+}
+
 async function processParsedWebhookEvent(
   deps: ServiceDeps,
   providerName: BillingProviderName,
@@ -8516,12 +8533,15 @@ async function processParsedWebhookEvent(
   if (!state) {
     return null;
   }
-  const event = await withTrustedCheckoutReference(deps, providerName, parsedEvent, state);
+  const event = {
+    ...await withTrustedCheckoutReference(deps, providerName, parsedEvent, state),
+    trialCheckoutReference: parsedEvent.checkoutReferenceId
+  };
   let projection = await resolveProjectionContextForProviderState(deps, {
     provider: providerName,
     state,
     checkoutReferenceId: event.checkoutReferenceId
-  });
+  }).catch((error) => failWithTrialRecorded(deps, providerName, event, state, error));
   if (!projection) {
     const outcome = await bootstrapOrStoreUnlinkedWebhookEvent(deps, providerName, event, state);
     if (!('linked' in outcome)) {
@@ -8633,6 +8653,12 @@ async function applyParsedWebhookEvent(
   const reference = transactionScoped || !state.providerSubscriptionId ? 'providerChargeId' : 'providerSubscriptionId';
   const requiredReference = accessReduced || (retired && order === 'reconcile') ? reference : undefined;
   if (subscription && requiredReference && !matchesProviderStateReference(subscription, state, requiredReference, Boolean(projection.price))) {
+    if (event.signatureVerified) {
+      // The state is not this subscription's, but the record can still prove the trial of the checkout it names.
+      await recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+      });
+    }
     if (
       providerName === 'apple' && requiredReference === 'providerChargeId' && order !== 'skip' && state.providerChargeId &&
       matchesProviderStateReference(subscription, state, 'providerSubscriptionId')
@@ -8647,15 +8673,22 @@ async function applyParsedWebhookEvent(
     return null;
   }
   if (subscription && retired && requiredReference) {
-    const applied = await applyVerificationState(deps, {
-      billingAccount, subscription, state, requiredReference, ...eventTiming, providerEventId: event.providerEventId, partialRevocation
+    const applied = await applyEventState(deps, {
+      billingAccount, subscription, state, requiredReference, ...eventTiming, providerEventId: event.providerEventId, partialRevocation,
+      trialCheckoutReference: event.trialCheckoutReference
     });
     // A skipped Apple revocation may follow a saved state whose snapshot write failed.
     if (!applied && providerName === 'apple' && accessReduced) await projectSubscriptionEntitlements(deps, subscription.billingAccountId);
     return applied;
   }
   // Where facts are ordered separately, an older event with a price can still name a newer plan or charge.
-  if (subscription && order === 'skip' && (!projection.price || !ordersFacts)) {
+  const skipped = order === 'skip' && (!projection.price || !ordersFacts);
+  if (subscription && event.signatureVerified && (skipped || (retired && !accessReduced))) {
+    await recordVerifiedTrial(deps, trialStorage, {
+      billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+    });
+  }
+  if (subscription && skipped) {
     await completeTermRevocation(deps, subscription, { state, ...eventTiming, partialRevocation });
     await recordLateCheckoutPayment(deps, projection.checkoutSession, subscription, state, {
       type: event.type, occurredAt: event.occurredAt, alreadySettledOnly: true
@@ -8680,13 +8713,15 @@ async function applyParsedWebhookEvent(
   const namesPlan = ordersFacts && !refundOrDispute;
   const eventPrice = namesPlan
     ? await resolveNamedPlan(deps, providerName, event, subscription, projection.checkoutSession)
+      .catch((error) => failWithTrialRecorded(deps, providerName, event, state, error, billingAccount.id))
     : !ordersFacts || order === 'reconcile' ? await resolveProviderEventPriceReference(deps, providerName, event, subscription) : null;
-  const applied = await applyVerificationState(deps, {
+  const applied = await applyEventState(deps, {
     billingAccount: projection.billingAccount,
     provider: providerName,
     ...(eventPrice ?? selection),
     namesPlan: namesPlan && Boolean(eventPrice),
     checkoutSession: projection.checkoutSession ?? undefined,
+    trialCheckoutReference: event.trialCheckoutReference,
     subscription: projection.subscription ?? undefined,
     state: event.billingState,
     requiredReference: subscription ? requiredReference : undefined,
@@ -8848,6 +8883,12 @@ async function bootstrapFromMetadata(
   }
   const eventPrice = await resolveProviderEventPriceReference(deps, providerName, event, null);
   if (!eventPrice) {
+    if (event.signatureVerified) {
+      // The price left the catalog, but the record can still prove the trial of the checkout it names.
+      await recordVerifiedTrial(deps, trialStorage, {
+        billingAccountId: billingAccount.id, provider: providerName, state, checkoutReferenceId: event.trialCheckoutReference
+      });
+    }
     return 'price_not_found';
   }
   return {
@@ -8873,12 +8914,13 @@ async function bootstrapSubscriptionFromWebhookEvent(
 ) {
   // A concurrent delivery that creates the same reference first makes this an ordered update.
   const refundOrDispute = reportsRefundOrDispute(event);
-  const applied = await applyVerificationState(deps, {
+  const applied = await applyEventState(deps, {
     billingAccount: input.billingAccount,
     provider: providerName,
     plan: input.plan,
     price: input.price,
     state: input.state,
+    trialCheckoutReference: event.trialCheckoutReference,
     namesPlan: !refundOrDispute,
     refundOrDispute,
     occurredAt: event.occurredAt,
@@ -9261,7 +9303,7 @@ async function recordReplacedProviderReferences(
 }
 
 /** The references a subscription replaced: the ones its writes recorded and the ones it saved pending, without any it holds. */
-async function replacedReferencesOf(deps: ServiceDeps, subscription: BillFnSubscription) {
+async function replacedReferencesOf(deps: Pick<ServiceDeps, 'db' | 'namespace'>, subscription: BillFnSubscription) {
   const recorded = await deps.db.findMany<BillFnReplacedProviderReference>({
     model: TABLES.replacedProviderReferences,
     where: [
@@ -9486,7 +9528,10 @@ async function applyUnlinkedWebhookEvent(
   if (!storedEvent || !state) {
     return { kind: 'unresolved' };
   }
-  const event = await withTrustedCheckoutReference(deps, row.provider, storedEvent, state);
+  const event = {
+    ...await withTrustedCheckoutReference(deps, row.provider, storedEvent, state),
+    trialCheckoutReference: storedEvent.trialCheckoutReference ?? storedEvent.checkoutReferenceId
+  };
   const projection = await resolveProjectionContextForProviderState(deps, {
     provider: row.provider,
     state,
@@ -9692,7 +9737,7 @@ async function applyLiveProviderState(
       entitlements: await projectSubscriptionEntitlements(deps, input.billingAccount.id)
     });
   }
-  const result = await applyVerificationState(deps, input);
+  const result = (options.onReplayDeferred ? await applyVerificationState(deps, input) : await applyEventState(deps, input))!;
   if (!options.onReplayDeferred) {
     await replayUnlinkedWebhookEventsOrThrow(deps, result.subscription);
     return refreshProjectionAfterReplay(deps, result);
@@ -9807,7 +9852,7 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
 async function checkoutReferenceMatchesSession(
   deps: ServiceDeps,
   provider: BillingProviderName,
-  event: ParsedProviderEvent,
+  event: Pick<ParsedProviderEvent, 'type' | 'priceId' | 'billingState' | 'raw'>,
   state: VerifiedBillingState,
   session: BillFnCheckoutSession
 ): Promise<boolean> {
@@ -9889,7 +9934,7 @@ function readCheckoutReferenceSource(value: unknown): 'provider' | 'metadata' | 
   return value === 'provider' || value === 'metadata' ? value : undefined;
 }
 
-function readBillingAccountMetadata(event: ParsedProviderEvent, state: VerifiedBillingState) {
+function readBillingAccountMetadata(event: Pick<ParsedProviderEvent, 'raw'>, state: VerifiedBillingState) {
   const stateRaw = asRecord(state.raw);
   const candidates = [
     asRecord(stateRaw?.metadata),
@@ -9904,6 +9949,14 @@ function readBillingAccountMetadata(event: ParsedProviderEvent, state: VerifiedB
   }
   return null;
 }
+
+const trialStorage = {
+  findBillingEvent,
+  recordBillingEvent,
+  providerReportedProducts,
+  isImportPending,
+  replacedReferencesOf
+};
 
 function buildUnlinkedWebhookEventId(provider: BillingProviderName, providerEventId: string) {
   return `uwe_${provider}_${Buffer.from(providerEventId).toString('base64url')}`;
@@ -10123,6 +10176,7 @@ function serializeParsedWebhookEvent(event: {
   providerChargeId?: string;
   checkoutReferenceId?: string;
   checkoutReferenceSource?: 'provider' | 'metadata';
+  trialCheckoutReference?: string;
   billingState?: NonNullable<Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>>;
   refund?: BillFnParsedRefundSettlement;
   raw: Record<string, unknown>;
@@ -10139,6 +10193,7 @@ function serializeParsedWebhookEvent(event: {
     providerChargeId: event.providerChargeId,
     checkoutReferenceId: event.checkoutReferenceId,
     ...(event.checkoutReferenceSource ? { checkoutReferenceSource: event.checkoutReferenceSource } : {}),
+    ...(event.trialCheckoutReference ? { trialCheckoutReference: event.trialCheckoutReference } : {}),
     billingState: event.billingState,
     ...(event.refund ? { refund: event.refund } : {}),
     raw: event.raw
@@ -10162,6 +10217,7 @@ function deserializeParsedWebhookEvent(value: unknown) {
     providerChargeId: readString(record, 'providerChargeId') ?? undefined,
     checkoutReferenceId: readString(record, 'checkoutReferenceId') ?? undefined,
     checkoutReferenceSource: readCheckoutReferenceSource(record.checkoutReferenceSource),
+    trialCheckoutReference: readString(record, 'trialCheckoutReference') ?? undefined,
     billingState: asRecord(record.billingState) as unknown as NonNullable<
       Awaited<ReturnType<NonNullable<BillFnProviderAdapter['verifyCheckout']>>>
     > | undefined,
