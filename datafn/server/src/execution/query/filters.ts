@@ -182,6 +182,9 @@ export function isPolymorphicForeignKey(relation: DatafnRelationSchema): boolean
     endpointList(relation.from).length > 1;
 }
 
+/** The relation keys of records read without them. Only relations are followed by these. */
+export const relationKeys = new WeakMap<object, Record<string, unknown>>();
+
 export function foreignKeyTargetResolver(
   schema: FilterSchema,
   relation: DatafnRelationSchema,
@@ -191,7 +194,8 @@ export function foreignKeyTargetResolver(
   const discriminator = isPolymorphicForeignKey(relation)
     ? fkResourceFieldForRelation(relation)
     : undefined;
-  return (record: Record<string, unknown>) => {
+  return (row: Record<string, unknown>) => {
+    const record = relationKeys.get(row) ?? row;
     const id = record[fk];
     if (typeof id !== "string" || !id) return undefined;
     const resource = resolvePredicateEndpoint(schema, id, endpoint, discriminator ? record[discriminator] : undefined);

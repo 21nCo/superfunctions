@@ -43,7 +43,7 @@ Protocol-version errors apply to every action before authorization. DFQL errors 
 | `DFQL_UNKNOWN_RESOURCE` | Resource name in the payload isn't in the schema. | Re-run codegen if you renamed/added a resource. |
 | `DFQL_UNKNOWN_FIELD` | A field in `select`, `filters`, `sort`, or `record` isn't on the resource. | Same as above. |
 | `DFQL_UNKNOWN_RELATION` | A relation path in `select` references an undeclared relation. | Add the relation to the schema or fix the path. |
-| `DFQL_UNSUPPORTED` | A feature (operator, capability operation) is not supported by the current server build. | Common in cross-resource search without a `SearchProvider`. Configure the missing dependency. |
+| `DFQL_UNSUPPORTED` | A feature (operator, capability operation) is not supported by the current server build. | Common in cross-resource search on the server when the DB adapter has no native text search, and in `search` on one resource without a `SearchProvider`. Configure the missing dependency. |
 | `DATAFN_UNSUPPORTED_PROTOCOL_VERSION` | The request declared a `protocolVersion` DataFn does not support. | Omit `protocolVersion` or send `"1"`. Fail closed; do not route or authorize. |
 | `DFQL_ABORTED` | A step in `transact` aborted because a prior step failed. | Check the first non-`DFQL_ABORTED` error in `results`. |
 | `DFQL_SHARE_SCOPE_INVALID` | `share` mutation with an invalid `scope` (must be `"record"` or `"resource"`). | Pass `scope: "record"` + `id`, or `scope: "resource"` (no id). |
