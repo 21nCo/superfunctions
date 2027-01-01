@@ -652,7 +652,11 @@ describe('styled presentation contract', () => {
     const declarations = declarationsFor('[data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="secondary"]');
     expect(declarations).toContain('--uifn-action-bg: var(--uifn-color-accent-subtle,');
     expect(declarations).toContain('--uifn-action-fg: var(--uifn-color-accent-text,');
-    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
+    // Pointed at, the fill differs from the normal one and takes the text colour worked out for it. The rendered
+    // fills and their 4.5:1 text are measured in uifn/dom/browser/button-badge-feedback.spec.ts.
+    expect(declarations).not.toContain('--uifn-action-hover-bg: var(--uifn-action-bg);');
+    expect(declarations).toContain('--uifn-action-hover-bg: var(--uifn-action-tint-hover);');
+    expect(declarations).toContain('--uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);');
   });
 
   it('positions every public Drawer side from the core data-side contract', () => {

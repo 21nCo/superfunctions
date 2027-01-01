@@ -5253,7 +5253,7 @@ importers:
         specifier: 0.1.3
         version: link:../react
       '@uifn/components-react':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../../uifn/components-react
     devDependencies:
       '@mdfn/markdown':
@@ -5296,7 +5296,7 @@ importers:
         specifier: 0.1.3
         version: link:../solid
       '@uifn/components-solid':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../../uifn/components-solid
     devDependencies:
       '@mdfn/markdown':
@@ -5333,7 +5333,7 @@ importers:
         specifier: 0.1.3
         version: link:../svelte
       '@uifn/components-svelte':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../../uifn/components-svelte
     devDependencies:
       '@mdfn/markdown':
@@ -5532,7 +5532,7 @@ importers:
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       react:
         specifier: 18.3.1
@@ -5569,7 +5569,7 @@ importers:
         specifier: 0.1.3
         version: link:../../facade
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       solid-js:
         specifier: ^1.9.13
@@ -5600,7 +5600,7 @@ importers:
         specifier: 0.1.3
         version: link:../../svelte
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../../../uifn/components
       svelte:
         specifier: ^5.46.4
@@ -8800,10 +8800,10 @@ importers:
         specifier: 2.70.4
         version: 2.70.4(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@4.0.4(supports-color@10.2.2)(svelte@5.59.2(@typescript-eslint/types@8.47.0))(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0)))(svelte@5.59.2(@typescript-eslint/types@8.47.0))(typescript@5.9.3)(vite@5.4.21(@types/node@20.19.43)(lightningcss@1.33.0)(terser@5.50.0))
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../uifn/components
       '@uifn/components-svelte':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../uifn/components-svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -8897,7 +8897,7 @@ importers:
   uifn/adapter-kit:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
     devDependencies:
       '@types/node':
@@ -8916,11 +8916,11 @@ importers:
   uifn/bare:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
     devDependencies:
       '@uifn/registry':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../registry
 
   uifn/catalog: {}
@@ -9088,10 +9088,10 @@ importers:
   uifn/components-react:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/react':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../react
       '@uifn/recipes':
         specifier: 0.0.19
@@ -9122,19 +9122,19 @@ importers:
   uifn/components-solid:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/solid':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../solid
     devDependencies:
       '@testing-library/jest-dom':
@@ -9165,13 +9165,13 @@ importers:
   uifn/components-svelte:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/recipes':
         specifier: 0.0.19
         version: link:../recipes
       '@uifn/svelte':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../svelte
     devDependencies:
       '@sveltejs/package':
@@ -9184,7 +9184,7 @@ importers:
         specifier: ^5.3.1
         version: 5.4.2(svelte@5.56.10(@typescript-eslint/types@8.47.0))(vite@8.2.6(@types/node@20.19.43)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.50.0)(tsx@4.21.0)(yaml@2.8.3))(vitest@4.1.12)
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
       jsdom:
         specifier: ^27.0.1
@@ -9233,16 +9233,16 @@ importers:
   uifn/create:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/react':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../react
       '@uifn/registry':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../registry
       react:
         specifier: ^19.0.0
@@ -9283,7 +9283,7 @@ importers:
         specifier: ^18.2.0
         version: 18.3.31
       '@uifn/components-react':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/components-svelte':
         specifier: 0.0.33
@@ -9383,7 +9383,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       tabbable:
         specifier: ^6.5.0
@@ -9442,16 +9442,16 @@ importers:
         version: link:shared
     devDependencies:
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/react':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../react
       '@uifn/solid':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../solid
       '@uifn/svelte':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../svelte
       axe-core:
         specifier: 4.13.0
@@ -9679,7 +9679,7 @@ importers:
   uifn/patterns:
     dependencies:
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
     devDependencies:
       '@types/node':
@@ -9698,13 +9698,13 @@ importers:
   uifn/react:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@testing-library/dom':
@@ -9794,7 +9794,7 @@ importers:
   uifn/sf:
     dependencies:
       '@uifn/patterns':
-        specifier: 0.2.0-experimental.23
+        specifier: 0.2.0-experimental.24
         version: link:../patterns
     devDependencies:
       '@authfn/client':
@@ -9822,7 +9822,7 @@ importers:
   uifn/shell:
     dependencies:
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/theme':
         specifier: 0.0.16
@@ -9844,16 +9844,16 @@ importers:
   uifn/shell-svelte:
     dependencies:
       '@uifn/components-svelte':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../components-svelte
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
       '@uifn/shell':
-        specifier: 0.1.0-experimental.17
+        specifier: 0.1.0-experimental.18
         version: link:../shell
       '@uifn/svelte':
-        specifier: 0.0.55
+        specifier: 0.0.56
         version: link:../svelte
       '@uifn/theme':
         specifier: 0.0.16
@@ -9890,13 +9890,13 @@ importers:
   uifn/solid:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@testing-library/jest-dom':
@@ -9930,7 +9930,7 @@ importers:
   uifn/storybook:
     dependencies:
       '@uifn/registry':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../registry
       '@uifn/theme':
         specifier: 0.0.16
@@ -9958,16 +9958,16 @@ importers:
         specifier: 18.3.28
         version: 18.3.28
       '@uifn/components':
-        specifier: 0.0.34
+        specifier: 0.0.35
         version: link:../components
       '@uifn/components-react':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../components-react
       '@uifn/components-solid':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../components-solid
       '@uifn/components-svelte':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../components-svelte
       react:
         specifier: 18.3.1
@@ -10006,13 +10006,13 @@ importers:
   uifn/svelte:
     dependencies:
       '@uifn/adapter-kit':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../adapter-kit
       '@uifn/core':
-        specifier: 0.0.54
+        specifier: 0.0.55
         version: link:../core
       '@uifn/dom':
-        specifier: 0.0.53
+        specifier: 0.0.54
         version: link:../dom
     devDependencies:
       '@sveltejs/package':

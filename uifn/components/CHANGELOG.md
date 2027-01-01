@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.35
+
+- Long text in a button, toggle or badge wraps inside it, also one long word. Text that fits stays on one line in a box of the same size. To keep a label on one line whatever the space, set `white-space: nowrap` on it.
+- A button, toggle or badge that holds only text is laid out as an inline block. To align the text of a wide one, set `text-align`; `justify-content` still applies as soon as it has an icon or a label part.
+- Corners of a button stop at three quarters of its control height and those of a badge at `--uifn-space-6`, so the text of a wrapped pill stays inside. Single-line pills look the same.
+- Every button and toggle shows a clear change of its fill when it is pointed at, pressed or expanded, in light and dark and with any palette, and its text keeps a contrast of at least 4.5:1 where it has that at rest. The colours come from the theme: outline, ghost, danger-outline and secondary buttons and toggles mix in their own text colour, and primary and danger buttons move their fill away from the label. The primary button uses `--uifn-color-accent-hover` and its contrast colour where a theme sets them.
+
 ## 0.0.34
 
 - The component catalog lists `closeOnSelect` as an input of Menu, ContextMenu and Menubar.

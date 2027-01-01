@@ -53,6 +53,22 @@
     line-height: var(--uifn-typography-lineHeight-normal, 1.45);
   }
 
+  /*
+   * Colours for a control someone points at, worked out from the theme's own. A solid fill moves away from its label,
+   * and a very dark or very light one, which has no room left, moves the other way. The ink is black or white,
+   * whichever reads on the surface. Both keep the label at 4.5:1 when the theme's pair has it at rest.
+   */
+  @supports (fill: oklch(from red calc(l + .1) c h)) {
+    :where([data-uifn-component]) {
+      --uifn-component-solid-hover: color-mix(
+        in oklab,
+        oklch(from var(--uifn-action-bg, var(--uifn-component-accent)) calc(l + clamp(0, (.3 - l) * 1000, .3) - clamp(0, (l - .75) * 1000, .18)) c h) 80%,
+        oklch(from var(--uifn-action-fg, var(--uifn-component-accent-contrast)) clamp(0, (.5 - l) * 1000, 1) 0 0)
+      );
+      --uifn-component-ink: oklch(from var(--uifn-component-ink-surface, var(--uifn-component-bg)) clamp(0, (.57 - l) * 1000, 1) 0 0);
+    }
+  }
+
   :where([data-uifn-component][data-uifn-part]) {
     --uifn-component-panel-radius: min(
       var(--uifn-shape-panel-radius),
@@ -1077,28 +1093,43 @@
     --uifn-action-bg: var(--uifn-component-accent);
     --uifn-action-fg: var(--uifn-component-accent-contrast);
     --uifn-action-border: transparent;
-    --uifn-action-hover-bg: var(--uifn-action-bg);
+    --uifn-action-solid-hover: var(--uifn-component-solid-hover, color-mix(in srgb, var(--uifn-action-bg) 84%, var(--uifn-component-fg)));
+    --uifn-action-tint-hover: color-mix(in srgb, var(--uifn-action-fg) 12%, var(--uifn-action-bg));
+    --uifn-action-tint-hover-fg: color-mix(in srgb, var(--uifn-action-fg) 65%, var(--uifn-component-ink, var(--uifn-component-fg)));
+    --uifn-action-hover-bg: var(--uifn-color-accent-hover, var(--uifn-action-solid-hover));
+    --uifn-action-hover-fg: var(--uifn-color-accent-hover-contrast, var(--uifn-action-fg));
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    max-inline-size: 100%;
     min-block-size: var(--uifn-control-block-size);
     border: var(--uifn-component-border-width) solid var(--uifn-action-border);
-    border-radius: var(--uifn-shape-control-radius, var(--uifn-component-radius-md));
+    border-radius: min(var(--uifn-shape-control-radius, var(--uifn-component-radius-md)), calc(var(--uifn-control-block-size) * .75));
     background: var(--uifn-action-bg);
     color: var(--uifn-action-fg);
     cursor: pointer;
     gap: var(--uifn-control-gap);
     padding: var(--uifn-control-padding-block) var(--uifn-control-padding-inline);
     font-weight: var(--uifn-typography-weight-semibold, 650);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    text-align: center;
     transition:
       background var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       border-color var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease),
       box-shadow var(--uifn-motion-duration-fast, 120ms) var(--uifn-motion-easing-standard, ease);
   }
 
+  /* Bare text in a flex box either spills out or, in a narrow table, breaks after every letter. */
+  :where(
+    [data-uifn-component="button"][data-uifn-part="root"],
+    [data-uifn-component="toggle"][data-uifn-part="root"]
+  ):where(:not(:has(*))) {
+    display: inline-block;
+    align-content: center;
+    overflow-wrap: break-word;
+  }
+
   :where(a[data-uifn-component="button"][data-uifn-part="root"]) {
-    text-align: center;
     text-decoration: none;
   }
 
@@ -1107,6 +1138,7 @@
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:hover, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     background: var(--uifn-action-hover-bg);
+    color: var(--uifn-action-hover-fg);
     box-shadow: var(--uifn-action-hover-shadow, var(--uifn-elevation-shadow-sm, none));
   }
 
@@ -1115,6 +1147,7 @@
     [data-uifn-component="toggle"][data-uifn-part="root"]
   ):where(:active):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     background: var(--uifn-action-hover-bg);
+    color: var(--uifn-action-hover-fg);
     box-shadow: inset 0 0 0 var(--uifn-component-border-width) var(--uifn-action-fg);
   }
 
@@ -1125,19 +1158,25 @@
     --uifn-action-bg: transparent;
     --uifn-action-fg: var(--uifn-component-fg);
     --uifn-action-border: var(--uifn-component-border-strong);
-    --uifn-action-hover-bg: var(--uifn-component-bg-muted);
+    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
+    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger-outline"]) {
     --uifn-action-border: var(--uifn-component-danger);
     --uifn-action-fg: var(--uifn-component-danger);
-    --uifn-action-hover-bg: var(--uifn-action-bg);
+  }
+
+  :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="danger"]) {
+    --uifn-action-hover-bg: var(--uifn-action-solid-hover);
+    --uifn-action-hover-fg: var(--uifn-action-fg);
   }
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="ghost"]) {
     --uifn-action-bg: transparent;
     --uifn-action-fg: var(--uifn-component-fg);
-    --uifn-action-hover-bg: var(--uifn-component-bg-muted);
+    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
+    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
     --uifn-action-hover-shadow: none;
   }
 
@@ -1148,7 +1187,9 @@
     --uifn-action-bg: var(--uifn-color-accent-subtle, var(--uifn-component-bg-muted));
     --uifn-action-fg: var(--uifn-color-accent-text, var(--uifn-component-fg));
     --uifn-action-border: var(--uifn-color-accent-border, var(--uifn-component-border));
-    --uifn-action-hover-bg: var(--uifn-action-bg);
+    --uifn-action-hover-bg: var(--uifn-action-tint-hover);
+    --uifn-action-hover-fg: var(--uifn-action-tint-hover-fg);
+    --uifn-component-ink-surface: var(--uifn-action-bg);
   }
 
   :where(
@@ -1168,6 +1209,8 @@
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
     --uifn-action-bg: transparent;
     --uifn-action-fg: var(--uifn-component-accent);
+    --uifn-action-hover-bg: var(--uifn-action-bg);
+    --uifn-action-hover-fg: var(--uifn-action-fg);
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);
@@ -1205,6 +1248,10 @@
     [data-uifn-component="button"][data-uifn-part="spinner"]
   ) {
     color: inherit;
+  }
+
+  :where([data-uifn-component="button"][data-uifn-part="label"]) {
+    overflow-wrap: break-word;
   }
 
   :where([data-uifn-component="button"][data-uifn-part="icon"]) {
@@ -2770,14 +2817,20 @@
     max-inline-size: 100%;
     min-block-size: var(--uifn-space-6, 1.5rem);
     border: var(--uifn-component-border-width) solid transparent;
-    border-radius: var(--uifn-shape-control-radius, var(--uifn-radius-full, 999px));
+    border-radius: min(var(--uifn-shape-control-radius, var(--uifn-radius-full, 999px)), var(--uifn-space-6, 1.5rem));
     background: var(--uifn-badge-bg);
     color: var(--uifn-badge-fg);
     font-size: var(--uifn-typography-size-xs, .75rem);
     font-weight: var(--uifn-typography-weight-semibold, 650);
     line-height: 1.2;
     padding: var(--uifn-space-1, .25rem) var(--uifn-control-padding-inline);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+  }
+
+  :where([data-uifn-component="badge"][data-uifn-part="root"]:not(:has(*))) {
+    display: inline-block;
+    align-content: center;
+    overflow-wrap: break-word;
   }
 
   :where([data-uifn-component="badge"]:is([data-variant="secondary"], [data-uifn-variant="secondary"])) {
