@@ -9723,17 +9723,17 @@ importers:
         specifier: 0.1.0
         version: link:../../packages/lint
       '@uifn/recipes':
-        specifier: 0.0.19
+        specifier: 0.0.20
         version: link:../recipes
       '@uifn/tokens':
-        specifier: 0.0.8
+        specifier: 0.0.9
         version: link:../tokens
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
       '@uifn/theme-tailwind':
-        specifier: 0.0.23
+        specifier: 0.0.24
         version: link:../theme-tailwind
       tsup:
         specifier: ^8.0.0
