@@ -33,7 +33,11 @@
     </Slider.Control>
   </Slider.Root>
   <Timer.Root duration={120_000} remaining={value * 1000} locale="en">
-    <Timer.Value />
+    <Timer.Value>
+      {#snippet render({ props, state, action, actionParams })}
+        <time {...props} use:action={actionParams}>{state.displayValue}</time>
+      {/snippet}
+    </Timer.Value>
     <Timer.Start>Start</Timer.Start>
     <Timer.Pause>Pause</Timer.Pause>
     <Timer.Reset>Reset</Timer.Reset>
