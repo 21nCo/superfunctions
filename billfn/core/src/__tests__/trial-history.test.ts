@@ -535,7 +535,7 @@ describe('verified checkout trial history', () => {
     expect((await env.checkout()).trialApplied).toBe(true);
   });
 
-  it.each([true, false])('replays a stored webhook whose dropped checkout its own record names: %s', async (named) => {
+  it.each([true, false])('replays a stored webhook whose checkout reference was dropped, also named by its own record: %s', async (named) => {
     const env = await setup(true, 'stripe');
     const { checkoutSession } = await env.checkout();
     const retired = env.server(true, env.catalog.plans.filter((plan) => plan.planKey !== 'basic'));
@@ -545,7 +545,7 @@ describe('verified checkout trial history', () => {
     env.setRestore(observation('pending', 'team'));
     expect((await env.restore(retired, 'team')).ok).toBe(true);
     expect(await env.subscriptions()).toMatchObject([{ planKey: 'team', status: 'pending' }]);
-    expect(await env.consumed()).toMatchObject(named ? [{ payload: { family: 'test-family-basic' } }] : []);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
   });
 
   it('does not count a trial of a subscription created from metadata when its checkout offered another product', async () => {
