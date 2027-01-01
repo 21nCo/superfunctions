@@ -13,6 +13,7 @@ import type {
   BillFnQueuedJob,
   BillFnSubscription,
   BillFnUnlinkedWebhookEvent,
+  BillFnVerifyCheckoutBindingInput,
   BillFnVerifiedBillingState
 } from '../types.js';
 import { looseStore } from './loose-store.js';
@@ -830,8 +831,11 @@ describe('checkout product record', () => {
     await env.patchSession({ providerCheckoutId: 'cks_native', providerChargeId: storedChargeId ?? null });
     const session = (await env.session())!;
     const adapter = env.billfnConfig.providers.dodo!;
-    const verifyCheckoutBinding = vi.fn(async () => ({ providerChargeId: 'pay_original' }));
-    const deps = { db: env.db, namespace: 'billfn', catalog, providers: { dodo: { ...adapter, verifyCheckoutBinding } } };
+    const capabilities = { ...adapter.capabilities, checkoutBindingProofPayment: !storedChargeId };
+    const verifyCheckoutBinding = vi.fn(async ({ includeProofPayment }: BillFnVerifyCheckoutBindingInput) =>
+      includeProofPayment ? { providerChargeId: 'pay_original' } : true
+    );
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: { dodo: { ...adapter, capabilities, verifyCheckoutBinding } } };
     const state = { ...paidEvent(session.checkoutSessionId, SOLD).billingState, raw: { checkout_session_id: 'cks_native' } };
     return { ...env, session, resolve: () => resolveDodoOwnershipEvidence(deps, { provider: 'dodo', state }) };
   }
@@ -841,7 +845,7 @@ describe('checkout product record', () => {
     async (field) => {
       const { db, session, resolve } = await nativeRenewalProof();
       await db.create({ model: 'checkoutSessions', namespace: 'billfn', data: {
-        ...session, checkoutSessionId: 'checkout_other', billingAccountId: 'ba_other',
+        ...session, id: 'checkout_other', checkoutSessionId: 'checkout_other', billingAccountId: 'ba_other',
         providerCheckoutId: 'cks_other', [field]: 'pay_original'
       } });
       await expect(resolve()).resolves.toBeNull();
