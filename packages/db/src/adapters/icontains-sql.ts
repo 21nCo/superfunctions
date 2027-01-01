@@ -9,9 +9,11 @@ export function escapeLikeWildcards(value: string): string {
   return value.replace(/[\\!%_]/g, '!$&');
 }
 
+type SqlTag<T> = (strings: TemplateStringsArray, ...values: unknown[]) => T;
+
 /** `column LIKE pattern` for a pattern whose literal text went through `escapeLikeWildcards`. */
 export function escapedLikeSql<T>(
-  sql: (strings: TemplateStringsArray, ...values: unknown[]) => T,
+  sql: SqlTag<T>,
   column: unknown,
   pattern: string,
 ): T {
@@ -36,6 +38,23 @@ export function assertD1IcontainsValue(field: string, value: string | symbol): v
   if (typeof value === 'string') assertD1LikePattern('icontains', field, icontainsPattern(value));
 }
 
+/** Whether a column holds text, by its type or, on SQLite, by the stored value. False or NULL for a NULL value. */
+export function holdsTextSql<T>(sql: SqlTag<T>, dialect: 'postgres' | 'sqlite' | 'mysql', column: unknown): T {
+  switch (dialect) {
+    case 'postgres':
+      // String and enum type categories, which include citext and domains over text.
+      // The list does not reference the column, so PostgreSQL reads it once per query.
+      return sql`${column} IS NOT NULL AND pg_typeof(${column})::oid = ANY (ARRAY(
+        SELECT oid FROM pg_catalog.pg_type WHERE typcategory IN ('S', 'E')
+      ))`;
+    case 'sqlite':
+      return sql`typeof(${column}) = 'text'`;
+    case 'mysql':
+      // Numeric, temporal, JSON and binary columns all report the binary character set.
+      return sql`charset(${column}) <> 'binary'`;
+  }
+}
+
 /**
  * `lower(column) LIKE lower(?)` on every dialect, plus a guard for columns that
  * hold no text: SQLite and MySQL would otherwise compare a number's digits, and
@@ -43,7 +62,7 @@ export function assertD1IcontainsValue(field: string, value: string | symbol): v
  * so the column's or database's locale cannot change how ASCII letters match.
  */
 export function icontainsSql<T>(
-  sql: (strings: TemplateStringsArray, ...values: unknown[]) => T,
+  sql: SqlTag<T>,
   dialect: 'postgres' | 'sqlite' | 'mysql',
   column: unknown,
   value: string | symbol,
@@ -51,22 +70,18 @@ export function icontainsSql<T>(
   // MATCHES_NOTHING: the schema declares a field that is not a string.
   if (typeof value !== 'string') return sql`1 = 0`;
   const pattern = icontainsPattern(value);
+  const holdsText = holdsTextSql(sql, dialect, column);
   switch (dialect) {
     case 'postgres':
-      // String and enum type categories, which include citext and domains over text.
-      // The list does not reference the column, so PostgreSQL reads it once per query.
       // The "C" pass folds ASCII first: a Turkish locale would lower I to a dotless i.
       // format() keeps the padding of a CHAR(n) value, which a cast to text drops, but turns NULL into ''.
-      return sql`(${column} IS NOT NULL AND pg_typeof(${column})::oid = ANY (ARRAY(
-        SELECT oid FROM pg_catalog.pg_type WHERE typcategory IN ('S', 'E')
-      )) AND lower(lower(format('%s', ${column}) COLLATE "C") COLLATE "default")
+      return sql`(${holdsText} AND lower(lower(format('%s', ${column}) COLLATE "C") COLLATE "default")
         LIKE lower(lower(${pattern}::text COLLATE "C") COLLATE "default") ESCAPE '!')`;
     case 'sqlite':
-      return sql`(typeof(${column}) = 'text' AND lower(${column}) LIKE lower(${pattern}) ESCAPE '!')`;
+      return sql`(${holdsText} AND lower(${column}) LIKE lower(${pattern}) ESCAPE '!')`;
     case 'mysql':
-      // Numeric, temporal, JSON and binary columns all report the binary character set.
       // The default collations ignore accents in LIKE; utf8mb4_bin compares exact characters.
-      return sql`(charset(${column}) <> 'binary'
+      return sql`(${holdsText}
         AND lower(CONVERT(${column} USING utf8mb4) COLLATE utf8mb4_bin)
         LIKE lower(CONVERT(${pattern} USING utf8mb4) COLLATE utf8mb4_bin) ESCAPE '!')`;
   }
