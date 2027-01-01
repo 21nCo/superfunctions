@@ -1,4 +1,4 @@
-import { CSS_NUMBER, parseDurationSeconds } from './css-number';
+import { parseDurationSeconds } from './css-number';
 import { createFoundationalTokens } from './foundations';
 import { oklchToGamutMappedRgb, rgbRelativeLuminance, roundSwiftNumber, type RgbGamut, type RgbTriple } from './gamut';
 import { CONTRAST_MINIMUM, luminanceContrastRatio, parseColorToOklch, themeContrastPairs } from './oklch';
@@ -148,9 +148,10 @@ function finite(amount: number, path: string, value: unknown): number {
   return amount;
 }
 
-// Dimensions allow only `+`, so negative amounts stay unsupported.
-const DIMENSION_PATTERN = new RegExp(String.raw`^\s*(\+?${CSS_NUMBER})(px|rem)\s*$`, 'i');
-const BEZIER_NUMBER_PATTERN = new RegExp(String.raw`^[+-]?${CSS_NUMBER}$`);
+// Preserve the Swift dimension and easing grammar, which permits trailing decimal points.
+const SWIFT_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+const DIMENSION_PATTERN = new RegExp(String.raw`^\s*(\+?${SWIFT_NUMBER})(px|rem)\s*$`, 'i');
+const BEZIER_NUMBER_PATTERN = new RegExp(String.raw`^[+-]?${SWIFT_NUMBER}$`);
 
 /** Converts a non-negative `px` or `rem` dimension (1rem = 16pt) to points. */
 export function dimensionToPoints(value: string | number, path: string): number {

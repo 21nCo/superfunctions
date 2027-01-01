@@ -9835,7 +9835,7 @@ importers:
   uifn/sf:
     dependencies:
       '@uifn/patterns':
-        specifier: 0.2.0-experimental.23
+        specifier: 0.2.0-experimental.24
         version: link:../patterns
     devDependencies:
       '@authfn/client':
@@ -9891,7 +9891,7 @@ importers:
         specifier: 0.0.54
         version: link:../dom
       '@uifn/shell':
-        specifier: 0.1.0-experimental.17
+        specifier: 0.1.0-experimental.18
         version: link:../shell
       '@uifn/svelte':
         specifier: 0.0.56

@@ -1,5 +1,5 @@
 // A CSS <number> amount: digits with an optional fraction and exponent.
-export const CSS_NUMBER = String.raw`(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+export const CSS_NUMBER = String.raw`(?:\d*\.\d+|\d+)(?:[eE][+-]?\d+)?`;
 
 const DURATION_PATTERN = new RegExp(String.raw`^\s*(\+?${CSS_NUMBER})(ms|s)\s*$`, 'i');
 

@@ -1,6 +1,6 @@
 {
   "name": "@uifn/shell",
-  "version": "0.1.0-experimental.17",
+  "version": "0.1.0-experimental.18",
   "description": "Framework-neutral UIfn app shell controllers",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

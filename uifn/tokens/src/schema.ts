@@ -18,7 +18,8 @@ export interface DesignToken {
       additionalContrastAgainst?: readonly string[];
       minimumContrast?: number;
       fallbackValue?: string | number;
-      reducedMotionValue?: string | number;
+      /** A non-negative duration with an explicit `ms` or `s` unit. */
+      reducedMotionValue?: string;
     };
   };
 }
