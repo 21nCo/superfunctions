@@ -997,29 +997,24 @@
   }
 
   :where([data-uifn-component="slider"][data-uifn-part="valueText"]) {
-    display: grid;
     justify-self: end;
     color: transparent;
     font-size: 0;
     font-variant-numeric: tabular-nums;
   }
 
-  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::before,
   :where([data-uifn-component="slider"][data-uifn-part="valueText"])::after {
-    grid-area: 1 / 1;
-    justify-self: end;
+    /* The second line sets the preferred width. Paint and announce only the first. */
+    content: attr(data-value) "%";
+    content: attr(data-value) "%\A 100%" / attr(data-value) "%";
+    display: inline-grid;
+    grid-template-rows: 1lh;
+    overflow: clip;
+    white-space: pre;
+    text-align: end;
     color: var(--uifn-component-fg-muted);
     font-size: .8125rem;
     font-weight: 650;
-  }
-
-  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::before {
-    content: "100%";
-    visibility: hidden;
-  }
-
-  :where([data-uifn-component="slider"][data-uifn-part="valueText"])::after {
-    content: attr(data-value) "%";
   }
 
   :where([data-uifn-component="slider"][data-uifn-part="control"]) {

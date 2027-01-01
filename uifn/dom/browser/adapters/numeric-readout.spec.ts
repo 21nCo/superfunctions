@@ -17,8 +17,9 @@ async function sliderTextWidth(locator: Locator) {
     }
     // Engines serialize attr() and adjacent strings differently.
     const value = node.getAttribute('data-value');
-    const content = Array.from(generated.content.matchAll(/attr\(data-value\)|"([^"]*)"/g),
-      ([, literal]) => literal ?? value).join('');
+    const visualContent = generated.content.split(' / ')[0]!;
+    const content = Array.from(visualContent.matchAll(/attr\(data-value\)|"([^"]*)"/g),
+      ([, literal]) => literal ?? value).join('').split(/\\a\s/i)[0];
     text.textContent = content;
     document.body.append(text);
     const width = text.getBoundingClientRect().width;
@@ -35,7 +36,7 @@ for (const component of ['slider', 'timer'] as const) {
     await page.setViewportSize({ width: 390, height: 650 });
     await page.addStyleTag({ content: styles });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const root = page.locator(`[data-uifn-component="${component}"]${part('root')}`);
+    const root = page.locator(`#readouts > [data-uifn-component="${component}"]${part('root')}`);
     const slider = component === 'slider';
     const locator = root.locator(part(slider ? 'valueText' : 'value'));
     const neighbor = root.locator(part(slider ? 'label' : 'pause'));
@@ -53,6 +54,27 @@ for (const component of ['slider', 'timer'] as const) {
         }
       },
     }, neighbor, values);
+    await unmountAdapterScenario(page);
+  });
+}
+
+for (const header of ['plain-slider-header', 'slider-header-with-unit']) {
+  test(`slider value text stays on one line in ${header}`, async ({ page }) => {
+    await mountAdapterScenario(page, 'svelte', 'numeric-readout');
+    await page.addStyleTag({ content: styles });
+    const geometry = await page.getByTestId(header).evaluate((node) => {
+      const label = node.querySelector('[data-uifn-part="label"]')!.getBoundingClientRect().toJSON();
+      const value = node.querySelector('[data-uifn-part="valueText"]')!.getBoundingClientRect().toJSON();
+      const unit = node.querySelector('.unit')?.getBoundingClientRect().toJSON();
+      return { height: node.getBoundingClientRect().height, label, value, unit };
+    });
+
+    expect(geometry.height, 'The plain header uses one 24px line').toBe(24);
+    expect(geometry.value.left, 'The value text follows the label').toBeGreaterThanOrEqual(geometry.label.right);
+    if (geometry.unit) {
+      expect(geometry.unit.left, 'The styled unit follows the label').toBeGreaterThanOrEqual(geometry.label.right);
+      expect(geometry.unit.width, 'The value has room for the unit and percentage').toBeLessThan(geometry.value.width);
+    }
     await unmountAdapterScenario(page);
   });
 }

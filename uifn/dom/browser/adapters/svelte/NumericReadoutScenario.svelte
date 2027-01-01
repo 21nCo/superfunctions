@@ -28,6 +28,21 @@
   </Timer.Root>
 </div>
 
+{#each [false, true] as withUnit}
+  <Slider.Root value={[value]} locale="en">
+    <div class="slider-header" data-testid={withUnit ? 'slider-header-with-unit' : 'plain-slider-header'}>
+      <Slider.Label>Volume</Slider.Label>
+      {#if withUnit}
+        <Slider.ValueText value={0}><span class="unit">vol</span></Slider.ValueText>
+      {:else}
+        <Slider.ValueText value={0} />
+      {/if}
+    </div>
+  </Slider.Root>
+{/each}
+
 <style>
   #readouts { display: grid; gap: 1rem; width: min(100%, 26rem); box-sizing: border-box; padding: 1rem; }
+  .slider-header { grid-column: 1 / -1; line-height: 24px; }
+  .unit { color: black; font-size: 12px; }
 </style>
