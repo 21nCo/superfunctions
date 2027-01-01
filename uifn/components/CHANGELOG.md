@@ -2,7 +2,7 @@
 
 ## 0.0.37
 
-- Reserve space for the Slider’s generated percentage through 100%.
+- Reserve space for the Slider’s generated percentage through 100% and keep custom units inline.
 
 ## 0.0.36
 

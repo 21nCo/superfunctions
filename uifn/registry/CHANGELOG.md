@@ -2,7 +2,7 @@
 
 ## 0.0.57
 
-- Refresh the version of the shared UIfn component styles.
+- Refresh the UIfn component and adapter versions used by the installer.
 
 ## 0.0.56
 
