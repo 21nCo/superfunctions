@@ -119,6 +119,52 @@ describe('subscription payment evidence', () => {
     expect(verified.providerChargeId).toBeUndefined();
   });
 
+  describe('with a recorded charge whose payment cannot be read', () => {
+    const chargeId = startingPayment.payment_id;
+    const answer = (status: number) => () => new Response(null, { status });
+    const noNetwork = () => { throw new TypeError('test network failure'); };
+    const temporary: Array<[string, () => Response]> = [
+      ['status 408', answer(408)], ['status 429', answer(429)], ['status 503', answer(503)], ['a network error', noNetwork]
+    ];
+    const verify = (payment: Record<string, unknown>, overrides: Record<string, () => Response>) =>
+      adapter({ ...startingPayment, ...payment }, [], (path) => overrides[path]?.()).verifyCheckout!(checkoutInput());
+
+    it.each(temporary)('keeps the charge without a proof for now: %s', async (_name, unavailable) => {
+      const state = await verify({}, { [paymentPath]: unavailable });
+      expect(state).toMatchObject({ subscriptionStatus: 'active', providerChargeId: chargeId, paymentConfirmed: false });
+      const renewed = { ...subscription, previous_billing_date: subscription.next_billing_date, next_billing_date: '2027-01-17T09:01:00Z' };
+      const later = await verify({}, { [paymentPath]: unavailable, [subscriptionPath]: () => Response.json(renewed) });
+      expect(later.providerChargeId).toBe(chargeId);
+      expect(later.paymentConfirmed).toBeUndefined();
+    });
+
+    it.each(temporary)('keeps a declined charge while its retry cannot be read: %s', async (_name, unavailable) => {
+      const checkoutPath = `/checkouts/${startingPayment.checkout_session_id}`;
+      const retried = () => Response.json({ id: startingPayment.checkout_session_id, payment_id: 'test-replacement-payment' });
+      for (const overrides of [
+        { [checkoutPath]: unavailable },
+        { [checkoutPath]: retried, '/payments/test-replacement-payment': unavailable }
+      ]) {
+        const state = await verify({ status: 'failed' }, overrides);
+        expect(state).toMatchObject({ providerChargeId: chargeId, paymentConfirmed: false });
+        expect(state.replacedUnpaidChargeId).toBeUndefined();
+        const other = await verify({ status: 'failed', subscription_id: 'test-other-subscription' }, overrides);
+        expect(other.providerChargeId).toBeUndefined();
+      }
+    });
+
+    it.each<[string, Record<string, unknown>, Record<string, () => Response>]>([
+      ['does not exist', {}, { [paymentPath]: answer(404) }],
+      ['names another subscription', { subscription_id: 'test-other-subscription' }, {}],
+      ['names another billing account', { metadata: { ...startingPayment.metadata, billfn_billing_account_id: 'test-other-account' } }, {}],
+      ['names another checkout', { checkout_session_id: 'test-other-checkout' }, {}]
+    ])('drops the charge when its payment %s', async (_name, payment, overrides) => {
+      const state = await verify(payment, overrides);
+      expect(state.subscriptionStatus).toBe('active');
+      expect(state.providerChargeId).toBeUndefined();
+    });
+  });
+
   it('finds the first payment of a checkout that knows its subscription and no charge', async () => {
     const input = checkoutInput();
     input.checkoutSession.providerChargeId = undefined;

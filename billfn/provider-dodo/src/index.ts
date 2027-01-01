@@ -561,8 +561,9 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       }
 
       if (isSubscription && chargeId && (!subscriptionId || recordedChargeId)) {
+        let first: Record<string, unknown> | undefined;
         try {
-          const first = await get('payments', chargeId);
+          first = await get('payments', chargeId);
           assertDodoPaymentOwnership(input, chargeId, subscriptionId ? providerCheckoutId : sessionCheckoutId, first);
           const payment = await followSessionRetry(first);
           if (payment !== first) {
@@ -570,14 +571,17 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             failedPayment = first;
           }
           if (subscriptionId && readDodoPaymentSubscriptionId(payment) !== subscriptionId) {
-            throw unusableDodoRead(`starting payment of ${subscriptionId}`);
+            throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'The Dodo payment does not charge the subscription of this checkout' });
           }
           chargeVerified = true;
           startingPayment = payment;
         } catch (error) {
           // The checkout may now point to a renewal. A known subscription can still be verified on its own.
           if (!subscriptionId) throw error;
-          chargeVerified = false;
+          // A temporary failure says nothing against the recorded charge: it stays, without a proof of its payment.
+          chargeVerified = isRetryableDodoEvidenceRead(error) &&
+            (!first || readDodoPaymentSubscriptionId(first) === subscriptionId);
+          chargeId = recordedChargeId;
         }
       }
       if (startingPayment && !subscriptionId) {
