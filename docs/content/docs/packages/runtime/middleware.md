@@ -33,8 +33,24 @@ console.log(result.allowed, result.remaining, result.resetAt);
 | `createRateLimiter` | Configure the algorithm, window, quota, and counter store. |
 | `RateLimiter` | Accept a configured limiter in a reusable handler. Call `check`, `checkMany`, or `reset`. |
 | `RateLimitConfig`, `RateLimitResult` | Type the configuration and the result, including the ISO reset time. |
+| `RateLimitNearEvent` | Type the event that `nearLimit` sends. |
 | `RateLimitStoreError` | Handle a store failure when the limiter uses `strict: true`. |
 | `RateLimitCostUnsupportedError` | Handle a weighted check on a path that supports only unit charges. |
+
+## Hear about a caller close to the limit
+
+```ts
+const limiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 100,
+  nearLimit: { ratio: 0.8 },
+  observability: { events: (event) => console.warn(event) },
+});
+
+await limiter.check({ key: "account-123", action: "export" });
+```
+
+With `nearLimit`, the request that takes a key's count to 80% of its limit sends one `rate_limit.near` event through `observability`, before the first refusal. The event holds the component, the `action` and `requestId` you pass, the limit, the count, and the window. It never holds the key. The option works with fixed windows only and is off unless you set it.
 
 ## Choose a counter strategy
 
