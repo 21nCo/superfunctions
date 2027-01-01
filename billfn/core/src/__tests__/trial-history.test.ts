@@ -22,6 +22,13 @@ function observation(status: SubscriptionStatus, plan = 'basic'): BillFnVerified
   };
 }
 
+/** The provider's record with the checkout it names in its metadata. */
+function naming(state: BillFnVerifiedBillingState, checkout: BillFnCheckoutSession): BillFnVerifiedBillingState {
+  return { ...state, raw: { ...state.raw, metadata: {
+    billfn_checkout_session_id: checkout.checkoutSessionId, billfn_billing_account_id: checkout.billingAccountId
+  } } };
+}
+
 async function setup(managesTrials = true, providerName: BillingProviderName = 'dodo') {
   const { billfnConfig, db, rows, hooks } = await setupRefundTest([]);
   const base = billfnConfig.providers!.dodo!;
@@ -43,8 +50,9 @@ async function setup(managesTrials = true, providerName: BillingProviderName = '
   const provider: BillFnProviderAdapter = {
     ...base,
     provider: providerName,
-    capabilities: { ...base.capabilities, restorePurchases: true, syncSubscription: true },
+    capabilities: { ...base.capabilities, restorePurchases: true, syncSubscription: true, changeSubscription: true },
     createCheckout,
+    async changeSubscription() { return { operationStatus: 'applied', billingState: synced }; },
     verifyCheckout: () => verify(),
     async fetchSubscription() { return synced; },
     async restorePurchases() { return [restored]; },
@@ -732,5 +740,168 @@ describe('verified checkout trial history', () => {
       expect((await env.verify(first.checkoutSession, env.server())).ok).toBe(true);
     });
     expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+});
+
+describe('trials that one provider record does not prove', () => {
+  const last = '2026-12-01T14:00:00.000Z';
+  const bind = (env: Awaited<ReturnType<typeof setup>>, checkout: BillFnCheckoutSession, data: Partial<BillFnCheckoutSession>) =>
+    env.db.update({
+      model: 'checkoutSessions', namespace: 'billfn',
+      where: [{ field: 'checkoutSessionId', operator: 'eq', value: checkout.checkoutSessionId }], data
+    });
+
+  it('does not count an abandoned checkout that a restore names for a subscription with its own checkout', async () => {
+    const env = await setup(true, 'stripe');
+    const own = (await env.checkout('basic', env.server(false))).checkoutSession;
+    env.setVerification(async () => naming(observation('active'), own));
+    expect((await env.verify(own)).ok).toBe(true);
+    const abandoned = await env.checkout();
+    expect(abandoned.trialApplied).toBe(true);
+    env.setRestore(naming(observation('active'), own));
+    expect((await env.restore(env.billfn, 'basic', abandoned.checkoutSession.checkoutSessionId)).ok).toBe(true);
+    await env.deliver(naming(observation('active'), own), later);
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not count a trial for the new plan when reading its history fails during a plan change', async () => {
+    const env = await setup(false, 'stripe');
+    env.setRestore({ ...observation('active'), raw: {} });
+    expect((await env.restore()).ok).toBe(true);
+    await env.seedStoredSubscription({ status: 'trialing' });
+    env.setSync(observation('trialing', 'team'));
+    let failures = 0;
+    env.hooks.afterFindMany = (args) => {
+      if (args.model === 'checkoutSessions' && args.orderBy && failures++ === 0) throw new Error('test trial checkout read failure');
+    };
+    const upgraded = env.server(true);
+    expect((await upgraded.changeSubscription({ subject, targetPriceId: 'test-price-team' })).ok).toBe(true);
+    env.hooks.afterFindMany = undefined;
+    expect(await env.subscriptions()).toMatchObject([{ planKey: 'team', status: 'trialing' }]);
+    await env.deliver(observation('active', 'team'), later, upgraded);
+    expect(await env.consumed()).not.toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ family: 'test-family-team' }) }));
+    expect((await env.checkout('team', upgraded)).trialApplied).toBe(true);
+  });
+
+  it('does not count an offer of another product after writing its history failed once', async () => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    const [basic, team] = env.catalog.plans;
+    const changed = env.server(true, [
+      { ...basic, prices: basic.prices.map((price) => ({ ...price, providerProductId: 'test-product-next' })) }, team
+    ]);
+    let failures = 0;
+    env.hooks.beforeCreate = (args) => {
+      if (args.model === 'billingEvents' && failures++ === 0) throw new Error('test trial history write failure');
+    };
+    const state = naming(observation('active', 'next'), checkoutSession);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await env.deliver(state, later, changed, checkoutSession.providerCheckoutId).catch(() => undefined);
+    }
+    env.hooks.beforeCreate = undefined;
+    await env.deliver(state, last, changed, checkoutSession.providerCheckoutId);
+    expect(await env.subscriptions()).toMatchObject([{ status: 'active' }]);
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not match a replaced subscription reference with the charge of another checkout', async () => {
+    const env = await setup(true, 'stripe');
+    env.setRestore(observation('pending'));
+    expect((await env.restore()).ok).toBe(true);
+    const replaced = { ...observation('pending'), providerSubscriptionId: 'test-second-subscription' };
+    await env.sync(replaced);
+    const other = (await env.checkout()).checkoutSession;
+    await bind(env, other, { providerChargeId: subscriptionId });
+    await env.deliver({ ...replaced, subscriptionStatus: 'active', checkoutStatus: 'succeeded' }, later);
+    expect(await env.subscriptions()).toMatchObject([{ status: 'active', providerSubscriptionId: 'test-second-subscription' }]);
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not count an offer that kept no product once its price is retired', async () => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    env.setVerification(async () => naming(observation('failed'), checkoutSession));
+    expect((await env.verify(checkoutSession)).ok).toBe(true);
+    await env.db.update({
+      model: 'billingEvents', namespace: 'billfn',
+      where: [{ field: 'id', operator: 'eq', value: `trial_offer_${checkoutSession.checkoutSessionId}` }],
+      data: { payload: { family: 'test-family-basic' } }
+    });
+    await env.deliver(observation('canceled'), later);
+    await env.deliver(naming(observation('trialing'), checkoutSession), older, env.server(true, env.catalog.plans.slice(1)));
+    expect(await env.consumed()).toEqual([]);
+    expect(env.track).toHaveBeenCalledWith('billfn.subscription.trial_origin_unknown', { provider: 'stripe' });
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not count the offer of a checkout that verifies as another product', async () => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    const [basic, team] = env.catalog.plans;
+    const changed = env.server(true, [
+      { ...basic, prices: basic.prices.map((price) => ({ ...price, providerProductId: 'test-product-next' })) }, team
+    ]);
+    env.setVerification(async () => naming(observation('active', 'next'), checkoutSession));
+    expect((await env.verify(checkoutSession, changed)).ok).toBe(true);
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not count the stored plan when a trial without an offer names a retired product', async () => {
+    const env = await setup(false, 'stripe');
+    expect((await env.restore()).ok).toBe(true);
+    await env.deliver(observation('trialing', 'retired'), later);
+    expect(await env.subscriptions()).toMatchObject([{ planKey: 'basic', status: 'trialing' }]);
+    await env.deliver(observation('canceled', 'retired'), last);
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout('basic', env.server(true))).trialApplied).toBe(true);
+  });
+
+  // In each of these the provider's record names a checkout that already belongs to another purchase, in its metadata only.
+  it.each([
+    ['a row known only by its charge', { status: 'failed', providerChargeId: 'test-first-charge' }, false],
+    ['another subscription', { status: 'failed', providerSubscriptionId: 'test-other-subscription' }, false],
+    ['another subscription, after a failed history write', { status: 'failed', providerSubscriptionId: 'test-other-subscription' }, true]
+  ] as const)('does not count the offer of a checkout that belongs to %s', async (_owner, owner, failsOnce) => {
+    const env = await setup(true, 'stripe');
+    const { checkoutSession } = await env.checkout();
+    if ('providerChargeId' in owner) {
+      env.setVerification(async () => ({
+        ...observation('failed'), providerSubscriptionId: undefined, providerChargeId: owner.providerChargeId
+      }));
+      expect((await env.verify(checkoutSession)).ok).toBe(true);
+    } else {
+      await bind(env, checkoutSession, owner);
+    }
+    let failures = 0;
+    if (failsOnce) {
+      env.hooks.beforeCreate = (args) => {
+        if (args.model === 'billingEvents' && failures++ === 0) throw new Error('test trial history write failure');
+      };
+    }
+    // A failed state is applied even if its history cannot be written.
+    for (const [status, occurredAt] of [[failsOnce ? 'failed' : 'active', later], ['active', last]] as const) {
+      const state = naming({ ...observation(status), providerChargeId: 'test-second-charge' }, checkoutSession);
+      await env.deliver(state, occurredAt, env.billfn, checkoutSession.checkoutSessionId, 'metadata');
+    }
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
+  });
+
+  it('does not count a second checkout that a subscription with its own checkout names', async () => {
+    const env = await setup(true, 'stripe');
+    const own = (await env.checkout('basic', env.server(false))).checkoutSession;
+    env.setVerification(async () => naming(observation('active'), own));
+    expect((await env.verify(own)).ok).toBe(true);
+    const second = (await env.checkout()).checkoutSession;
+    await bind(env, second, { status: 'failed', providerSubscriptionId: 'test-other-subscription' });
+    for (const occurredAt of [later, last]) {
+      await env.deliver(naming(observation('active'), second), occurredAt, env.billfn, second.checkoutSessionId, 'metadata');
+    }
+    expect(await env.consumed()).toEqual([]);
+    expect((await env.checkout()).trialApplied).toBe(true);
   });
 });
