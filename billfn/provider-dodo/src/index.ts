@@ -193,7 +193,9 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     return {
       ...state,
       paymentConfirmed: paid ? true : 'nothing_charged',
-      billfnBillingAccountId: readMetadataString(subscription, DODO_BILLING_ACCOUNT_METADATA_KEY),
+      // The records agree where they name an account. Core compares this one and the notice's with the purchase.
+      billfnBillingAccountId: readMetadataString(subscription, DODO_BILLING_ACCOUNT_METADATA_KEY) ??
+        readMetadataString(verified, DODO_BILLING_ACCOUNT_METADATA_KEY),
       ...(checkoutId ? { paymentProviderCheckoutId: checkoutId } : {}),
       ...(replacedUnpaidChargeId ? { replacedUnpaidChargeId } : {})
     };

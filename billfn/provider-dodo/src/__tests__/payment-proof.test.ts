@@ -66,6 +66,8 @@ function store(patches: { subscription?: Patch; payment?: Patch; session?: Patch
     return list();
   }
   return {
+    /** The billing account the checkout was created for. */
+    accountId: () => String(metadata.billfn_billing_account_id),
     checkout,
     list,
     read,
@@ -316,6 +318,29 @@ describe('Dodo payment proof of a subscription', () => {
     });
     undated(await verify());
     undated(await webhook('payment.succeeded', { payment_id: 'pay_renewal' }, day21));
+  });
+
+  it.each<[string, Partial<Record<'notice' | 'payment' | 'subscription', 'own' | 'other'>>, boolean]>([
+    ['only the payment names another account', { payment: 'other' }, false],
+    ['the payment names another account than the notice', { notice: 'own', payment: 'other' }, false],
+    ['the payment names another account than the subscription', { payment: 'other', subscription: 'own' }, false],
+    ['only the payment names the account', { payment: 'own' }, true],
+    ['all three name the account', { notice: 'own', payment: 'own', subscription: 'own' }, true],
+    ['none names an account', {}, true]
+  ])('dates a payment read for a notice without a customer only for its own account: %s', async (_name, named, dated) => {
+    const patches: { payment: Patch; subscription: Patch } = { payment: {}, subscription: {} };
+    const { accountId, checkout, webhook } = store(patches);
+    await checkout();
+    undated(await webhook('subscription.active'));
+    expect(accountId()).not.toBe('undefined');
+    const metadata = (record: keyof typeof named) => ({
+      metadata: named[record] ? { billfn_billing_account_id: named[record] === 'own' ? accountId() : 'ba_other' } : {}
+    });
+    Object.assign(patches.payment, metadata('payment'));
+    Object.assign(patches.subscription, metadata('subscription'));
+    const purchases = await webhook('payment.succeeded', { customer: null, ...metadata('notice') }, day21);
+    if (dated) expect(purchases).toMatchObject([{ status: 'active', purchasedAt: day21 }]);
+    else undated(purchases);
   });
 
   it.each<[string, Patch]>([
