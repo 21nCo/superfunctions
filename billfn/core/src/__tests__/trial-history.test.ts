@@ -236,6 +236,19 @@ describe('verified checkout trial history', () => {
     expect((await env.checkout('basic', env.server(true))).trialApplied).toBe(true);
   });
 
+  it('waits for the product before recording a trial without emitting a metric for the payment', async () => {
+    const env = await setup();
+    const { checkoutSession } = await env.checkout();
+    const payment = naming({ ...observation('active'), raw: { checkout_session_id: checkoutSession.providerCheckoutId } }, checkoutSession);
+    await env.deliver(payment, observedAt, env.billfn, checkoutSession.providerCheckoutId);
+    expect(await env.subscriptions()).toMatchObject([{ status: 'active', providerSubscriptionId: subscriptionId }]);
+    expect(await env.consumed()).toEqual([]);
+    expect(env.track).not.toHaveBeenCalledWith('billfn.subscription.trial_origin_unknown', { provider: 'dodo' });
+
+    await env.deliver(naming(observation('active'), checkoutSession), later);
+    expect(await env.consumed()).toMatchObject([{ payload: { family: 'test-family-basic' } }]);
+  });
+
   it.each([
     { scenario: 'unbound checkout' },
     { scenario: 'unmatched charge', unmatchedCharge: true },

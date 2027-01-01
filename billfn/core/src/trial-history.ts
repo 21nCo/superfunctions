@@ -118,8 +118,8 @@ export async function hasUsedTrial(deps: TrialDeps, storage: TrialStorage, accou
 
 /**
  * Records that the account used its trial for a plan family. One provider record must show the trial, name the checkout
- * and show the product stored with that checkout's offer. Anything less writes only a metric: what BillFn stored about
- * the subscription or wrote on the checkout is never evidence.
+ * and show the product stored with that checkout's offer. A record that signals a trial without enough evidence emits a
+ * metric. Local checkout and subscription bindings never supply evidence.
  */
 export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage, observation: TrialObservation) {
   const { state, billingAccountId, provider } = observation;
@@ -131,7 +131,6 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
   const named = reference && await storage.findCheckoutSessionByProviderRef(deps, provider, undefined, undefined, reference);
   const checkout = named && named.billingAccountId === billingAccountId && named.provider === provider ? named : undefined;
   const offer = checkout && await findTrialOffer(deps, storage, checkout, trialShown);
-  if (!offer && !trialShown) return;
   if (checkout && offer) {
     if (await isTrialRecorded(deps, storage, billingAccountId, offer.family)) return;
     if (typeof offer.providerProductId === 'string' &&
@@ -150,5 +149,5 @@ export async function recordVerifiedTrial(deps: TrialDeps, storage: TrialStorage
       return;
     }
   }
-  deps.metrics.track('subscription.trial_origin_unknown', { provider });
+  if (trialShown) deps.metrics.track('subscription.trial_origin_unknown', { provider });
 }
