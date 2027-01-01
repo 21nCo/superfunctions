@@ -97,8 +97,8 @@ function listRequestHref(
   resource: AdminResourceViewModel,
   apiHref: string,
   searchParams: URLSearchParams,
-): string {
-  const requestHref = new URL(apiHref, 'http://superconsole.local');
+  onMissing: (name: string) => void,
+): string | undefined {
   const schema = resource.listInputSchema;
   const input: Record<string, unknown> = {};
   for (const [key, raw] of searchParams) {
@@ -115,10 +115,17 @@ function listRequestHref(
       setInputPath(input, filter.inputPath, parseQueryValue(raw, inputSchemaAtPath(schema, filter.inputPath)));
     }
   }
-  for (const [key, value] of Object.entries(input)) {
-    requestHref.searchParams.set(key, typeof value === 'string' ? value : JSON.stringify(value));
+  return materializeAdminActionHref(apiHref.split('#', 1)[0], input, 'GET', onMissing);
+}
+
+function preserveParentContext(href: string, resource: AdminResourceViewModel, current: URLSearchParams): string {
+  if (!resource.presentation?.parent || !href.startsWith('/modules/')) return href;
+  const url = new URL(href, 'http://superconsole.local');
+  for (const { queryField } of resource.presentation.parent.bindings) {
+    const value = current.get(queryField);
+    if (value && !url.searchParams.has(queryField)) url.searchParams.set(queryField, value);
   }
-  return `${requestHref.pathname}${requestHref.search}`;
+  return `${url.pathname}${url.search}${url.hash}`;
 }
 
 function relatedResources(
@@ -188,32 +195,25 @@ export async function loadResourceList(input: ResourceRouteInput): Promise<{
   if (resource.listable === false) {
     return { view: undefined, loadError: unavailable(input.resourceId, input.moduleId), query: '' };
   }
-  const missingContext = resource.presentation?.parent?.bindings.find((binding) => !input.url.searchParams.get(binding.queryField));
-  if (missingContext) {
-    return {
-      view: undefined,
-      loadError: {
-        status: 400,
-        code: 'RESOURCE_CONTEXT_REQUIRED',
-        message: `${missingContext.queryField} is required to browse ${resource.pluralLabel ?? resource.label}.`,
-      },
-      query: '',
-    };
-  }
+  let missingContext = resource.presentation?.parent?.bindings.find(({ queryField }) => !input.url.searchParams.get(queryField))?.queryField;
   const apiHref = resource.listApiHref ?? resource.apiHref
     ?? `${ADMIN_API_PREFIX}/modules/${encodeURIComponent(apiModule)}/${encodeURIComponent(canonicalResource)}`;
-  let requestHref: string;
+  let requestHref: string | undefined;
   try {
-    requestHref = listRequestHref(resource, apiHref, input.url.searchParams);
+    if (!missingContext) requestHref = listRequestHref(resource, apiHref, input.url.searchParams, (name) => { missingContext ??= name; });
   } catch {
+    // An invalid query mapping leaves the request address unset.
+  }
+  if (!requestHref) {
     return {
       view: undefined,
       loadError: {
         status: 400,
-        code: 'RESOURCE_QUERY_INVALID',
-        message: `The query controls for ${resource.pluralLabel ?? resource.label} are invalid.`,
+        code: missingContext ? 'RESOURCE_CONTEXT_REQUIRED' : 'RESOURCE_QUERY_INVALID',
+        message: missingContext ? `${missingContext} is required to browse ${resource.pluralLabel ?? resource.label}.`
+          : `The query controls for ${resource.pluralLabel ?? resource.label} are invalid.`,
       },
-      query: input.url.searchParams.get('q') ?? '',
+      query: missingContext ? '' : input.url.searchParams.get('q') ?? '',
     };
   }
   const result = await fetchAdmin<Partial<ResourceListViewModel> & { items?: unknown[] }>(
@@ -236,7 +236,8 @@ export async function loadResourceList(input: ResourceRouteInput): Promise<{
       module,
       resource,
       columns,
-      rows: explicitRows ?? normalizeAdminResourceRows(canonicalItems, columns, resource),
+      rows: (explicitRows ?? normalizeAdminResourceRows(canonicalItems, columns, resource)).map((row) =>
+        row.href ? { ...row, href: preserveParentContext(row.href, resource, input.url.searchParams) } : row),
       total: payload.total,
       nextCursor: payload.nextCursor ?? (result.ok ? result.page?.nextCursor ?? undefined : undefined),
       searchEnabled: Boolean(resource.presentation?.query?.searchInputPath
@@ -301,7 +302,7 @@ export async function loadResourceDetail(
   return {
     view: {
       module,
-      resource,
+      resource: { ...resource, href: preserveParentContext(resource.href, resource, input.url.searchParams) },
       id: input.identity,
       title: typeof presentedTitle === 'string' || typeof presentedTitle === 'number'
         ? String(presentedTitle)

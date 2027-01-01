@@ -236,3 +236,64 @@ describe('generic resource list ordering', () => {
     expect(rows[0]?.actions?.[0]?.input).toEqual({ id: 'artifact_1', runId: 'run_1' });
   });
 });
+
+describe('resource list addresses', () => {
+  const records = registry.modules[0]!.resources![0]!;
+  const listRegistry: RegistryViewModel = {
+    modules: [{
+      ...registry.modules[0]!,
+      resources: [{
+        ...records,
+        listApiHref: `${records.listApiHref}/:parentId/children?fixed=a%20b`,
+        listInputSchema: {
+          type: 'object',
+          properties: {
+            parentId: { type: 'string' },
+            cursor: { type: 'string' },
+            search: { type: 'string' },
+            filter: { type: 'object', properties: { active: { type: 'boolean' } } },
+          },
+        },
+        presentation: { query: { filters: [{ field: 'active', inputPath: 'filter.active' }] } },
+      }],
+    }],
+  };
+
+  function loadList(query: string, contextual = true) {
+    const fetcher = vi.fn(async (_url: RequestInfo | URL) => Response.json({ ok: true, data: { items: [] } }));
+    const resource = listRegistry.modules[0]!.resources![0]!;
+    const selected = contextual ? resource : { ...resource, listApiHref: `${records.listApiHref}?fixed=a%20b` };
+    const result = loadResourceList({
+      fetcher,
+      url: new URL(`https://console.example.test/modules/examplefn/records?${query}`),
+      registry: { modules: [{ ...listRegistry.modules[0]!, resources: [selected] }] },
+      moduleId: 'examplefn',
+      resourceId: 'records',
+    });
+    return { fetcher, result };
+  }
+
+  it('encodes the parent as one path segment and keeps the other inputs in the query', async () => {
+    const { fetcher, result } = loadList('parentId=a%2Fb+%25&cursor=next&q=hello+world&active=false&environmentId=dev');
+    expect((await result).loadError).toBeUndefined();
+    expect(fetcher.mock.calls.map(([href]) => href)).toEqual([
+      `${records.listApiHref}/a%2Fb%20%25/children?fixed=a+b&cursor=next&search=hello+world&filter=%7B%22active%22%3Afalse%7D&environmentId=dev`,
+    ]);
+  });
+
+  it.each(['', 'parentId='])('reports a missing parent and sends nothing (%j)', async (query) => {
+    const { fetcher, result } = loadList(query);
+    expect((await result).loadError).toMatchObject({
+      status: 400, code: 'RESOURCE_CONTEXT_REQUIRED', message: 'parentId is required to browse Records.',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('keeps the exact query for a list without path parameters', async () => {
+    const { fetcher, result } = loadList('parentId=a%2Fb+%25&cursor=next&q=hello+world&active=false&environmentId=dev', false);
+    expect((await result).loadError).toBeUndefined();
+    expect(fetcher.mock.calls.map(([href]) => href)).toEqual([
+      `${records.listApiHref}?fixed=a+b&parentId=a%2Fb+%25&cursor=next&search=hello+world&filter=%7B%22active%22%3Afalse%7D&environmentId=dev`,
+    ]);
+  });
+});

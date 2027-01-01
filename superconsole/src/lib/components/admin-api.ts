@@ -180,7 +180,7 @@ export function safeConsoleNavigationHref(
 /** Materialize declared route parameters without guessing resource identity names. */
 export function materializeAdminApiHref(
   href: string | undefined,
-  input: Record<string, unknown>
+  input: Record<string, unknown>, onMissing?: (name: string) => void,
 ): string | undefined {
   if (!href) return undefined;
   let complete = true;
@@ -189,7 +189,8 @@ export function materializeAdminApiHref(
     (_match, colonName: string | undefined, braceName: string | undefined) => {
       const name = colonName ?? braceName ?? '';
       const value = input[name];
-      if (!['string', 'number', 'boolean'].includes(typeof value)) {
+      if (value === '' || !['string', 'number', 'boolean'].includes(typeof value)) {
+        onMissing?.(name);
         complete = false;
         return '';
       }
@@ -207,9 +208,9 @@ export function materializeAdminApiHref(
 export function materializeAdminActionHref(
   href: string | undefined,
   input: Record<string, unknown>,
-  method = 'POST'
+  method = 'POST', onMissing?: (name: string) => void,
 ): string | undefined {
-  const materialized = materializeAdminApiHref(href, input);
+  const materialized = materializeAdminApiHref(href, input, onMissing);
   if (!materialized) return undefined;
   if (!['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase())) return materialized;
 
