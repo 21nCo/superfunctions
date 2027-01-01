@@ -69,6 +69,11 @@ describe('class helpers', () => {
       compoundVariants: [{ tone: 'danger', className: { icon: ['p-3'], base: 'p-4' } }] })`;
     expect(values('fixture.ts', source).classes).toEqual(['p-1', 'p-2', 'p-3', 'p-4']);
   });
+
+  it('treats the first object passed to cva as a class value', () => {
+    const source = "cva({ hidden, 'p-1': check('ignore') }, { variants: { size: { small: 'p-2' } } })";
+    expect(values('fixture.ts', source).classes).toEqual(['hidden', 'p-1', 'p-2']);
+  });
 });
 
 describe('markup sites', () => {
@@ -117,6 +122,17 @@ describe('markup sites', () => {
     const classes = extract('fixture.vue', source).classes;
     expect(classes.map(({ value }) => value)).toEqual(['p-1', 'p-2', 'p-3', 'p-4', 'hidden', 'block', 'p-5']);
     expect(classes[3]).toMatchObject({ value: 'p-4', index: source.indexOf('p-4'), line: 3 });
+  });
+
+  it('skips tag-like text inside Vue interpolation strings and comments', () => {
+    const source = `{{ /* <i class="not-a-tag" /> */ ({ text: '<style>@apply ignored;</style>' }).text }}
+      <span class="p-1" />`;
+    expect(values('fixture.vue', source)).toEqual({ classes: ['p-1'], styles: [] });
+  });
+
+  it.each(['svelte', 'astro'])('reads adjacent closing slashes in unquoted .%s tags', extension => {
+    const source = '<img class=p-1/><script src=./test.js/><style data-name=test/><span class="p-2" />';
+    expect(values(`fixture.${extension}`, source).classes).toEqual(['p-1', 'p-2']);
   });
 
   it('excludes JSX text, comment expressions, and unrelated string contents', () => {

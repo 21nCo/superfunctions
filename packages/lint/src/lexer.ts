@@ -219,8 +219,11 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         attribute.value = { kind: 'expression', range: [index, close + 1] };
         index = close + 1;
       } else {
-        const close = matchEnd(UNQUOTED_VALUE, index, end);
+        let close = matchEnd(UNQUOTED_VALUE, index, end);
         if (close === -1) return;
+        // In these templates, an adjacent /> ends the tag. In HTML the slash is part of the value.
+        if ((sites === 'svelte' || sites === 'astro') && source.startsWith('/>', close - 1)) close--;
+        if (close === index) return;
         attribute.value = { kind: 'unquoted', range: [index, close] };
         index = close;
       }
@@ -469,17 +472,18 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         end = close === -1 ? source.length : close + 3;
         comments.push([site.index, end]);
       } else if (site[0] === '{') {
-        if (sites !== 'svelte' && sites !== 'astro') continue;
+        const vueInterpolation = sites === 'vue' && source[end] === '{';
+        if (sites !== 'svelte' && sites !== 'astro' && !vueInterpolation) continue;
         const closingBlock = sites === 'svelte' ? matchEnd(BLOCK_CLOSE, end, source.length) : -1;
         if (closingBlock !== -1) {
           end = closingBlock;
           continue;
         }
-        const body = sites === 'svelte' ? Math.max(end, matchEnd(BLOCK_HEAD, end, source.length)) : end;
+        const body = sites === 'svelte' ? Math.max(end, matchEnd(BLOCK_HEAD, end, source.length)) : end + Number(vueInterpolation);
         const close = scanScript(body, source.length, true);
         if (close === -1) break;
         scripts.push([body, close]);
-        end = close + 1;
+        end = close + (vueInterpolation && source[close + 1] === '}' ? 2 : 1);
       } else {
         JSX_OPEN.lastIndex = site.index;
         const open = JSX_OPEN.exec(source);

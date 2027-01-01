@@ -37,3 +37,36 @@ it('scans additional source types only when at least one pack requests them', as
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+it.each([
+  ['html', '<!-- sfs-lint-disable-next-line test/url -- UIF-59 -->',
+    '<a href="//example.test/one"></a>\n<a href="//example.test/two"></a>\n<SCRIPT type=module>import "./real.js";</SCRIPT>',
+    ['./real.js']],
+  ['css', '/* sfs-lint-disable-next-line test/url -- UIF-59 */',
+    '.one { background: url(//example.test/one); }\n.two { background: url("//example.test/two"); }', []],
+])('uses .%s comments and preserves URLs in opted-in files', async (extension, directive, body, imports) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'lint-extensions-'));
+  try {
+    await writeFile(join(cwd, 'package.json'), '{"name":"test-lint-extensions"}');
+    await writeFile(join(cwd, `source.${extension}`), `${directive}\n${body}`);
+    const project = await loadProject({ cwd });
+    const pack: Pack = {
+      id: 'test', engine: '^0.1', fileExtensions: [extension],
+      rules: [{
+        id: 'test/url', message: 'Found a URL.',
+        check(file, ctx) {
+          expect(file.text).toBe(`${' '.repeat(directive.length)}\n${body}`);
+          expect(file.facet('imports').map(entry => entry.value)).toEqual(imports);
+          expect(file.facet('strings').map(entry => entry.value)).toEqual(imports);
+          for (const match of file.text.matchAll(/\/\/example\.test\/\w+/g)) {
+            ctx.report({ index: match.index, match: match[0], defaultSeverity: 'warn' });
+          }
+        },
+      }],
+    };
+    const findings = await runLint({ project, packs: [pack] });
+    expect(findings.map(({ line, severity }) => [line, severity])).toEqual([[2, 'off'], [3, 'warn']]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

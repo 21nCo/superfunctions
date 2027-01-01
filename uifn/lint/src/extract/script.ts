@@ -187,7 +187,7 @@ export function scriptSites({ code, strings }: Lexed) {
         if (literal || !helpers.has(text) || open?.text !== '(' || open.after === index + 2 ||
           previous === '.' || previous === 'function' || previous === 'new') continue;
         for (const [from, to] of items(index + 2, open.after - 1)) {
-          if ((text === 'cva' || text === 'tv') && isContainer(from, to, '{')) recipe(from, to, text, found);
+          if ((text === 'tv' || (text === 'cva' && from > index + 2)) && isContainer(from, to, '{')) recipe(from, to, text, found);
           else classes(from, to, 'keys', found);
         }
       }

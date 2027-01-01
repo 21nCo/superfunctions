@@ -190,7 +190,8 @@ function createdTables(sql: string): Entry[] {
 /** Reads one file. Without `typescript`, imports and calls come from the lexer alone. */
 export function readFile(path: string, source: string, extra: Record<string, Facet> = {}, typescript?: SourceModule): LintFile & { comments: Range[] } {
   const isSql = path.endsWith('.sql');
-  const lexed = lex(source, isSql ? 'sql' : MARKUP_FILE.test(path) ? 'markup' : 'script');
+  const lexed = /\.html$/i.test(path) ? lex(source, 'markup', { sites: 'html' }) :
+    lex(source, isSql ? 'sql' : /\.css$/i.test(path) ? 'css' : MARKUP_FILE.test(path) ? 'markup' : 'script');
   const { text, strings } = lexed;
   let references: References | undefined;
 
