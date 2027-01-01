@@ -1,4 +1,9 @@
-import { createAdminCapabilityAdapter, defineAdminCapability } from '@superfunctions/admin';
+import {
+  createAdminCapabilityAdapter,
+  defineAdminCapability,
+  MemoryAdminAuditSink,
+  MemoryAdminIdempotencyStore,
+} from '@superfunctions/admin';
 import { createSuperConsole } from '../../dist/server/index.js';
 
 const sessionCookie = 'browser-test-session';
@@ -26,8 +31,10 @@ const signedIn = () => ({
 
 class SecondFactorRequired extends Error {}
 
+/** Each record has a destructive action that asks for confirmation. */
 function adapter(id, displayName, description) {
   const operationId = `${id}.records.list`;
+  const deleteId = `${id}.users.delete`;
   return createAdminCapabilityAdapter(defineAdminCapability({
     schemaVersion: '1.0',
     id,
@@ -38,6 +45,16 @@ function adapter(id, displayName, description) {
     availability: 'optional-product',
     scopeLevels: ['organization', 'workspace', 'project', 'environment'],
     navigation: [{ id, label: displayName, path: `/modules/${id}` }],
+    resources: [{
+      id: 'records',
+      label: 'Records',
+      description: 'The records this deployment stores.',
+      risk: 'standard',
+      idField: 'id',
+      searchableFields: [],
+      filterableFields: [],
+      presentation: { listOperationId: operationId, titleField: 'id', columns: [{ field: 'id', label: 'ID' }] },
+    }],
     operations: [{
       id: operationId,
       title: 'List records',
@@ -48,8 +65,21 @@ function adapter(id, displayName, description) {
       permission: `${id}.records.read`,
       safety: { classification: 'read', idempotent: true, audit: 'optional' },
       target: { resource: 'records', collection: true },
+    }, {
+      id: deleteId,
+      title: 'Delete user',
+      description: 'Delete a user.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+      outputSchema: { type: 'object' },
+      route: { method: 'DELETE', path: '/resources/records/:id' },
+      permission: deleteId,
+      safety: { classification: 'destructive', idempotent: true, requiresConfirmation: true, audit: 'required' },
+      target: { resource: 'records', idInput: 'id' },
     }],
-  }), { [operationId]: async () => ({ ok: true, data: { items: [{ id: 'record-1' }] } }) });
+  }), {
+    [operationId]: async () => ({ ok: true, data: { items: [{ id: 'record-1' }] } }),
+    [deleteId]: async () => ({ ok: true, data: {} }),
+  });
 }
 
 /** `operator@example.test` signs in with a password; `second-factor@example.test` also needs a code. */
@@ -64,6 +94,7 @@ export const superConsole = createSuperConsole({
     authenticate: async (request) =>
       request.headers.get('cookie')?.includes(`${sessionCookie}=signed-in`) ? principal : null,
     authorizeScope: async ({ requested }) => requested,
+    authorizeMutation: async () => {},
     signIn: async ({ email }) => {
       if (email === 'second-factor@example.test') throw new SecondFactorRequired();
       return signedIn();
@@ -82,6 +113,16 @@ export const superConsole = createSuperConsole({
       : undefined,
   },
   shellPolicy: { authorize: () => true },
+  audit: new MemoryAdminAuditSink(),
+  idempotency: new MemoryAdminIdempotencyStore(),
+  confirmation: {
+    issue: async () => ({ token: 'test-token', expiresAt: '2099-01-01T00:00:00.000Z' }),
+    prepareActivation: async () => {},
+    cancelActivation: async () => {},
+    activate: async () => {},
+    revoke: async () => {},
+    verify: async () => true,
+  },
   search: {
     permission: 'search.read',
     search: async () => ({

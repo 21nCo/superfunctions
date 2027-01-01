@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { goto, invalidateAll } from '$app/navigation';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { ButtonLabel, ButtonRoot, ButtonSpinner } from '@uifn/components-svelte/button';
   import { CardContent, CardDescription, CardHeader, CardRoot, CardTitle } from '@uifn/components-svelte/card';
   import { InputRoot } from '@uifn/components-svelte/input';
   import PageHeader from '$lib/components/PageHeader.svelte';
-  import { fetchConsole, setOperatorCsrf } from '$lib/components/admin-api';
+  import { fetchConsole, scopedConsoleHref, setOperatorCsrf } from '$lib/components/admin-api';
 
   let email = $state('');
   let password = $state('');
@@ -16,9 +17,8 @@
 
   async function openOverview(session: { csrfCookieName?: string; csrfHeaderName?: string } | undefined) {
     setOperatorCsrf(session?.csrfCookieName, session?.csrfHeaderName);
-    // The layout still holds the signed-out registry.
-    await invalidateAll().catch(() => undefined);
-    await goto('/');
+    // The layout still holds the signed-out registry. An unscoped address would be cancelled and lose the option.
+    await goto(scopedConsoleHref('/', page.url.searchParams), { invalidateAll: true });
   }
 
   async function signIn() {

@@ -107,3 +107,52 @@ test('keeps long card names and the search button whole on a narrow screen', asy
   const button = page.locator('.global-search').getByRole('button', { name: 'Search', exact: true });
   expect.soft(await overflow(button), 'label inside the search button').toEqual([0]);
 });
+
+test('keeps the page Back opens while the refresh after sign-in is pending', async ({ page }) => {
+  await page.goto('/?focus=alerts', { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL('/sign-in');
+  await page.getByLabel('Email').fill('operator@example.test');
+  await page.getByLabel('Password').fill('test-password');
+
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let refreshes = 0;
+  await page.route('**/api/admin/v1/registry*', async (route) => {
+    if (++refreshes === 1) await released;
+    await route.continue();
+  });
+  const held = page.waitForRequest('**/api/admin/v1/registry*');
+  await page.locator('.sign-in-form').getByRole('button', { name: 'Sign in', exact: true }).click();
+  const refresh = await held;
+  await page.goBack();
+  await expect(page.locator('.operator-sidebar--desktop').getByText('Test Operator')).toBeVisible();
+
+  release();
+  await (await refresh.response())!.finished();
+  // A full round trip later, a sign-in page that still opens the overview has done so.
+  await page.evaluate(async () => { await (await fetch('/sign-in')).text(); });
+  await expect(page).toHaveURL('/?focus=alerts');
+});
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`fills the confirm button of a destructive action with the danger colour in ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await submitPassword(page, 'operator@example.test');
+    await expect(page).toHaveURL('/');
+    await page.goto('/modules/accountsfn/records', { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Delete user', exact: true }).click();
+    const confirm = page.getByRole('button', { name: 'Confirm Delete user', exact: true });
+    await expect(confirm).toBeVisible();
+    const danger = await confirm.evaluate((button) => {
+      const swatch = document.createElement('i');
+      swatch.style.backgroundColor = 'var(--uifn-color-danger-solid)';
+      button.append(swatch);
+      const color = getComputedStyle(swatch).backgroundColor;
+      swatch.remove();
+      return color;
+    });
+    expect(danger).not.toBe('rgba(0, 0, 0, 0)');
+    await expect(confirm).toHaveCSS('background-color', danger);
+  });
+}
