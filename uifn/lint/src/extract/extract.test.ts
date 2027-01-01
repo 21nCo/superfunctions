@@ -41,6 +41,14 @@ describe('class helpers', () => {
     ]);
   });
 
+  it.each(Object.entries(wrappers))('locates arbitrary-value variables in helper calls in .%s', (extension, wrap) => {
+    const source = wrap("cn('p-1\\ntext-[color:var(--uifn-text)]', 'bg-red-500/[var(--uifn-opacity)]');\n");
+    expect(values(`fixture.${extension}`, source).styles).toMatchObject([
+      { kind: 'variable', value: '--uifn-text', index: source.indexOf('--uifn-text') },
+      { kind: 'variable', value: '--uifn-opacity', index: source.indexOf('--uifn-opacity') },
+    ]);
+  });
+
   it('uses the configured helper names', () => {
     const source = "cn('hidden'); joinClasses(['p-2']); notJoinClasses('p-4')";
     expect(extract('fixture.ts', source, { classHelpers: ['joinClasses'] }).classes.map(({ value }) => value)).toEqual(['p-2']);
@@ -340,6 +348,18 @@ describe('style sites', () => {
     ]);
   });
 
+  it.each([
+    ['0.5', true],
+    ['-0.5', true],
+    ['+1', true],
+    ['opacity / 2', false],
+  ])('classifies Svelte style directive expression %s', (expression, literal) => {
+    const source = `<p style:opacity={${expression}} />`;
+    expect(values('fixture.svelte', source).styles).toMatchObject([
+      { kind: 'declaration', property: 'opacity', literal, valueIndex: source.indexOf('{') + 1 },
+    ]);
+  });
+
   it('reads variables in unquoted Svelte style directives', () => {
     const source = '<p style:color=var(--uifn-text)/>';
     expect(values('fixture.svelte', source).styles).toMatchObject([
@@ -446,6 +466,16 @@ describe('style sites', () => {
       { value: '--uifn-b', index: source.indexOf('--uifn-b') },
     ]);
   });
+
+  it.each(['tsx', 'jsx', 'js', 'cjs', 'mjs', 'svelte', 'vue', 'astro'])(
+    'locates arbitrary-value variables in class attributes in .%s', extension => {
+      const source = '<p class="text-[color:var(&#45;-uifn-text)] bg-red-500/[var(--uifn-opacity)]" />';
+      expect(values(`fixture.${extension}`, source).styles).toMatchObject([
+        { kind: 'variable', value: '--uifn-text', index: source.indexOf('&#45;') },
+        { kind: 'variable', value: '--uifn-opacity', index: source.indexOf('--uifn-opacity') },
+      ]);
+    },
+  );
 
   it('reads variables in arbitrary values and modifiers at original source positions', () => {
     const source = '<p class="bg-[linear-gradient(var(--uifn-a),_var(--uifn-b))] ' +

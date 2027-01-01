@@ -112,12 +112,12 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       }
     } else if (extension === 'svelte' && name.startsWith('style:') && name.length > 6) {
       const property = name.slice(6).split('|', 1)[0];
-      const literal = value?.kind === 'expression' ? scripts.literal(value.range) : undefined;
+      const literal = value?.kind === 'expression' ? scripts.isStaticExpression(value.range) :
+        value !== undefined && expressions.length === 0;
       styles.push({
         kind: 'declaration', property, index: index + 6,
         value: source.slice(index + 6, to + Number(value?.kind === 'expression' || value?.kind === 'quoted')),
-        valueIndex: from, literal: ((value?.kind === 'unquoted' || value?.kind === 'quoted') && expressions.length === 0) ||
-          (literal !== undefined && !literal.value.includes('${}')),
+        valueIndex: from, literal,
       });
       if (value?.kind === 'expression') addVariables(scripts.expressionLiterals(value.range));
       if (value?.kind === 'quoted' || value?.kind === 'unquoted') {

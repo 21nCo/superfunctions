@@ -159,6 +159,14 @@ export function scriptSites({ code, strings }: Lexed) {
     return found;
   }
 
+  function isStaticValue(start: number, end: number): boolean {
+    const value = tokens[start];
+    const literal = end === value.after ? value.literal : undefined;
+    if (literal) return value.text !== '`' || !literal.value.includes('${}');
+    return (end === start + 1 && /^\d/.test(value.text)) ||
+      (end === start + 2 && /^[+-]$/.test(value.text) && /^\d/.test(tokens[start + 1].text));
+  }
+
   function classes(first: number, after: number, objects: ClassObjects, found: Entry[]) {
     const pending: Range[] = [[first, after]];
     while (pending.length) {
@@ -236,15 +244,15 @@ export function scriptSites({ code, strings }: Lexed) {
         const name = key.literal?.value ?? key.text;
         const index = key.literal?.index ?? key.start;
         if (start === end) return { name, index, range: [key.start, key.end], literals: [], static: false };
-        const value = tokens[start];
-        const literal = end === value.after ? value.literal : undefined;
         return {
-          name, index, range: [value.start, tokens[end - 1].end], literals: resultLiterals(start, end),
-          static: literal ? value.text !== '`' || !literal.value.includes('${}') :
-            (end === start + 1 && /^\d/.test(value.text)) ||
-            (end === start + 2 && /^[+-]$/.test(value.text) && /^\d/.test(tokens[start + 1].text)),
+          name, index, range: [tokens[start].start, tokens[end - 1].end],
+          literals: resultLiterals(start, end), static: isStaticValue(start, end),
         };
       });
+    },
+    isStaticExpression(range: Range): boolean {
+      const span = inside(range);
+      return span !== undefined && isStaticValue(...span);
     },
     literal(range: Range): Entry | undefined {
       const span = inside(range);
