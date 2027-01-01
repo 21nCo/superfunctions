@@ -1,6 +1,7 @@
 import { defaultCookieAccessor, readCsrfToken } from './cookies.js';
 import { isRegionId } from './region-id.js';
 import { collectBodyStrings, repeatsSecret, safeLabel, safeText, sharesText, type TextCheck } from './secret-text.js';
+import { resolveAsFetch } from './session-reuse.js';
 import type { AuthFnClientOptions, AuthFnClientRequestMetric, AuthFnErrorEnvelope } from './types.js';
 
 interface RequestOptions {
@@ -24,12 +25,9 @@ interface RequestOptions {
 }
 
 // A loaded consent decision belongs to the endpoint and cookie session that produced it.
-const consentSessions = new WeakMap<object, { endpoint: string; csrf?: string }>();
+const consentSessions = new WeakMap<object, { client: symbol; endpoint: string; csrf?: string }>();
 export function snapshotConsentParams<T extends object>(params: T): Readonly<T> {
-  const snapshot = Object.freeze({ ...params });
-  const session = consentSessions.get(params);
-  if (session) consentSessions.set(snapshot, session);
-  return snapshot;
+  return consentSessions.has(params) ? params : Object.freeze({ ...params });
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -109,6 +107,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
   const credentials = options.credentials ?? 'include';
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
   const cookiePrefix = options.cookiePrefix?.trim();
+  const consentClient = Symbol();
   const resolveBearerToken = async (): Promise<string | undefined> => {
     if (!options.bearerToken) {
       return undefined;
@@ -151,7 +150,14 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       const headers = new Headers();
       const url = `${baseUrl}${request.path}`;
       const loadConsent = request.method === 'GET' && request.oauthConsent;
-      const fetchUrl = loadConsent ? `${url}?${loadConsent}` : url;
+      const endpoint = request.oauthConsent ? resolveAsFetch(url) ?? url : url;
+      const fetchUrl = loadConsent ? `${endpoint}?${loadConsent}` : endpoint;
+      const decisionParams = request.method === 'POST' && request.oauthConsent;
+      const loaded = decisionParams ? consentSessions.get(decisionParams) : undefined;
+      if (decisionParams && loaded?.client !== consentClient) {
+        return { ok: false, requestId: 'authfn-consent-params-not-loaded',
+          error: { code: 'invalid-request-data', message: 'Load consent before sending a decision', retryable: false } };
+      }
       const startedAt = now();
       let csrfToken: string | undefined;
 
@@ -170,8 +176,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
         if (request.csrf || loadConsent) {
           csrfToken = readCsrfToken(cookieAccessor, cookiePrefix);
-          const loaded = request.oauthConsent && consentSessions.get(request.oauthConsent);
-          if (loaded && (loaded.endpoint !== url || loaded.csrf !== csrfToken)) {
+          if (loaded && (loaded.endpoint !== endpoint || loaded.csrf !== csrfToken)) {
             return { ok: false, requestId: 'authfn-consent-session-changed',
               error: { code: 'AUTHFN_UNAUTHENTICATED', message: 'Reload consent after switching sessions', retryable: false } };
           }
@@ -191,6 +196,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
           ...(request.sensitiveBody || request.oauthConsent ? { redirect: 'manual' as const } : {}),
+          ...(loadConsent ? { cache: 'no-store' as const } : {}),
           ...(request.signal ? { signal: request.signal } : {})
         }), request.signal, releaseBody);
       } catch (error) {
@@ -200,7 +206,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           url,
           ok: false,
           durationMs: now() - startedAt,
-          error: describeRejection(error)
+          error: request.oauthConsent ? { message: TRANSPORT_FAILURE_MESSAGE } : describeRejection(error)
         });
         return buildTransportError(error);
       }
@@ -252,7 +258,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             retryable: false,
             details: {
               ...details,
-              ...(loadConsent ? { authorizationUrl: absoluteUrl(fetchUrl) ?? fetchUrl } : {}),
+              ...(loadConsent ? { authorizationUrl: fetchUrl } : {}),
               ...(!request.oauthConsent && location ? { redirectTo: location } : {})
             }
           },
@@ -262,7 +268,14 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       // A body reader that ignores the signal settles at the abort too, and
       // a body that finished after the abort is not a result.
-      const raw = await untilAborted(response.text(), request.signal);
+      let raw: string;
+      try {
+        raw = await untilAborted(response.text(), request.signal);
+      } catch (error) {
+        if (!request.oauthConsent) throw error;
+        return { ok: false, requestId: response.headers.get('x-request-id') ?? 'authfn-transport-error',
+          error: { code: NETWORK_ERROR_CODE, message: 'Could not read the OAuth consent response', retryable: true, details } };
+      }
       request.signal?.throwIfAborted();
       if (!raw) {
         if (!response.ok) {
@@ -287,7 +300,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       try {
         const parsed = JSON.parse(raw) as unknown;
-        if (!isAuthFnEnvelope(parsed)) {
+        if (!isAuthFnEnvelope(parsed) || (request.oauthConsent && parsed.ok && !response.ok)) {
           if (request.oauthConsent && parsed && typeof parsed === 'object' &&
               'error' in parsed && typeof parsed.error === 'string') {
             return {
@@ -321,7 +334,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         }
         if (loadConsent && parsed.ok) {
           const params = (parsed as { data?: { params?: object } }).data?.params;
-          if (params && typeof params === 'object') consentSessions.set(params, { endpoint: url, csrf: csrfToken });
+          if (params && typeof params === 'object') {
+            consentSessions.set(Object.freeze(params), { client: consentClient, endpoint, csrf: csrfToken });
+          }
         }
         return parsed as T | AuthFnErrorEnvelope;
       } catch {
@@ -395,7 +410,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       const sent = transport.send<T>(
         request,
         () => (request.body !== undefined ? JSON.stringify(request.body) : undefined),
-        options.onRequestMetric ? (metric) => options.onRequestMetric?.(metric) : undefined
+        options.onRequestMetric ? (metric) => {
+          try { options.onRequestMetric?.(metric); }
+          catch (error) { if (!request.oauthConsent) throw error; }
+        } : undefined
       );
       // A cancellable request settles as a transport error also when the
       // signal aborts after the headers, while the body is read.

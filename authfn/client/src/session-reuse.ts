@@ -372,7 +372,7 @@ function sameTarget(left: Target, right: Target): boolean {
 }
 
 /** `url` as fetch resolves it at this moment, or `undefined` when there is no page to resolve it against. */
-function resolveAsFetch(url: string): string | undefined {
+export function resolveAsFetch(url: string): string | undefined {
   const scope = globalThis as { document?: { baseURI?: string }; location?: { href?: string } };
   return resolveUrl(url, scope.document?.baseURI ?? scope.location?.href);
 }

@@ -17,6 +17,7 @@ export interface AuthFnOAuthConsentRequest {
 
 export interface AuthFnOAuthConsentClient {
   loadOAuthConsent(query: URLSearchParams): Reply<AuthFnOAuthConsentRequest>;
+  /** Pass the original `params` from this client's `loadOAuthConsent` result without copying it. */
   decideOAuthConsent(params: Params, decision: AuthFnOAuthConsentDecision): Reply<{ redirectTo: string }>;
 }
 
@@ -55,6 +56,7 @@ export interface AuthFnOAuthConsentOptions {
 
 const LOOPBACK = new Set(['127.0.0.1', '[::1]', 'localhost']);
 const SIGNED_OUT = new Set(['AUTHFN_UNAUTHENTICATED', 'AUTHFN_SESSION_EXPIRED', 'AUTHFN_SESSION_REVOKED', 'login_required']);
+const REVERSE_DOMAIN_SCHEME = /^[a-z][a-z0-9+-]*(?:\.[a-z0-9+-]+)+:$/;
 // Match the provider's reserved schemes, including browser families and web/extension handlers.
 const RESERVED_SCHEME = /^(?:web\+|ext\+|(?:chrome|googlechrome|edge|microsoft-edge|ms-browser|moz|firefox|safari|x-safari|webkit|opera|brave|vivaldi|samsunginternet|duckduckgo|yandexbrowser|ucbrowser|intent|android)(?:-|:)|(?:http|https|ws|wss|ftp|file|data|javascript|vbscript|blob|about|filesystem|view-source|resource|devtools|jar|wyciwyg|googlechromes|content|isolated-app|mailto|tel|sms|urn):$)/;
 
@@ -63,6 +65,7 @@ function parseAddress(value: unknown): URL | undefined {
   const url = new URL(value);
   if (url.username || url.password) return;
   if (/^https?:\/\//i.test(value) && (url.protocol === 'https:' || LOOPBACK.has(url.hostname))) return url;
+  if (REVERSE_DOMAIN_SCHEME.test(url.protocol)) return url;
   return url.protocol.length <= 65 && !RESERVED_SCHEME.test(url.protocol) ? url : undefined;
 }
 
@@ -74,11 +77,7 @@ function matchesAddress(address: string, shown: URL, answer: unknown): answer is
   const query = address.indexOf('?');
   const separator = query < 0 ? '?' : query === address.length - 1 || address.endsWith('&') ? '' : '&';
   if (!answer.startsWith(separator, address.length)) return false;
-  let repeats = false;
-  new URLSearchParams(answer.slice(address.length + separator.length)).forEach((_, key) => {
-    repeats ||= shown.searchParams.has(key);
-  });
-  return !repeats;
+  return ![...target.searchParams.keys()].slice(shown.searchParams.size).some((key) => shown.searchParams.has(key));
 }
 
 /** UI-neutral consent state. The query used to load is never used as page data. */
