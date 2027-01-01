@@ -2,6 +2,8 @@
 
 ## 0.7.0
 
+Keep schema codec registration independent of inherited accessor fields.
+
 Add the `like`, `ilike`, `not_like` and `not_ilike` where-operators for reads,
 counts, updates and deletes. Memory and Drizzle on PostgreSQL, SQLite/D1 and
 MySQL support them, reported by `capabilities.operations.likePatterns`. `%`
