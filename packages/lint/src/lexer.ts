@@ -34,7 +34,7 @@ export interface SourceAttribute {
   value?: {
     kind: 'quoted' | 'expression' | 'unquoted';
     range: Range;
-    /** Script ranges inside a quoted Svelte attribute, excluding the braces. */
+    /** Script ranges inside Svelte attribute text, excluding the braces. */
     expressions?: Range[];
   };
 }
@@ -61,6 +61,7 @@ const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
 const ATTRIBUTE_NAME = /[^\s"'=<>{}/`]+/y;
 const UNQUOTED_VALUE = /[^\s"'=<>`]+/y;
+const UNQUOTED_SVELTE_STYLE_TEXT = /[^\s"'=<>{`]*/y;
 const SPACE = /\s*/y;
 const ASTRO_OPEN = /^\s*---[ \t]*\r?\n/;
 const ASTRO_CLOSE = /^---[ \t]*\r?$/gm;
@@ -229,12 +230,24 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css
         attribute.value = { kind: 'expression', range: [index, close + 1] };
         index = close + 1;
       } else {
-        let close = matchEnd(UNQUOTED_VALUE, index, end);
+        const expressions: Range[] = [];
+        let close = index;
+        if (sites === 'svelte' && !jsxTag && attribute.name.startsWith('style:')) {
+          do {
+            close = matchEnd(UNQUOTED_SVELTE_STYLE_TEXT, close, end);
+            if (close === -1) return;
+            if (source[close] !== '{') break;
+            const stop = expression(close);
+            if (stop === -1) return;
+            expressions.push([close + 1, stop]);
+            close = stop + 1;
+          } while (close < end);
+        } else close = matchEnd(UNQUOTED_VALUE, index, end);
         if (close === -1) return;
         // In these templates, an adjacent /> ends the tag. In HTML the slash is part of the value.
         if ((sites === 'svelte' || sites === 'astro') && source.startsWith('/>', close - 1)) close--;
         if (close === index) return;
-        attribute.value = { kind: 'unquoted', range: [index, close] };
+        attribute.value = { kind: 'unquoted', range: [index, close], ...(expressions.length && { expressions }) };
         index = close;
       }
     }

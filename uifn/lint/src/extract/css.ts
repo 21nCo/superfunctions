@@ -18,8 +18,12 @@ const CSS_BOUNDARY = /[;{}()[\]]/g;
 const DECLARATION = /^\s*([-a-z][\w-]*)\s*:\s*/i;
 const APPLY = /^\s*@apply\s+/;
 
-export function variables({ value, index, offsets }: Entry): StyleVariable[] {
+export function variables({ value, index, offsets }: Entry, arbitrary = false): StyleVariable[] {
   if (!value.includes('--uifn-')) return [];
+  if (arbitrary) {
+    // Decode Tailwind's spaces without shifting positions or changing a custom property name.
+    value = value.replace(/\\[\s\S]|(?<=var\()\s*--[\w-]+|_/gi, token => token === '_' ? ' ' : token);
+  }
   return readVariables(lex(value, 'css').code, index, offsets);
 }
 

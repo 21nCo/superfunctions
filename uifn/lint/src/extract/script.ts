@@ -3,6 +3,7 @@ import { lex, type Entry, type Lexed, type Range } from '@superfunctions/lint';
 const TOKEN = /[\p{ID_Start}$_][\p{ID_Continue}$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|\?\.|=>|[<>]=|\S/gu;
 const WHITESPACE = /\s*/y;
 const CLOSE: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' };
+const TYPE_ARGUMENT_BOUNDARY = new Set([';', '||', '&&', '??', '?.', '<=', '>=', '+', '*', '/', '%', '^', '!']);
 
 interface Token {
   text: string;
@@ -73,7 +74,7 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
         else if (text === '>') {
           const typeStart = typeStarts.pop();
           if (typeStart !== undefined) typeEnds.set(typeStart, index + 1);
-        } else if (text === ';') typeStarts.length = 0;
+        } else if (TYPE_ARGUMENT_BOUNDARY.has(text)) typeStarts.length = 0;
       }
     }
   }
@@ -223,8 +224,9 @@ export function scriptSites({ code, strings }: Lexed, typed = false) {
       for (let index = 0; index < tokens.length; index++) {
         const { text, literal } = tokens[index];
         const previous = tokens[index - 1]?.text;
-        if (literal || !helpers.has(text) || previous === '.' || previous === 'function' || previous === 'new') continue;
-        const openIndex = typeEnds.get(index + 1) ?? index + 1;
+        if (literal || !helpers.has(text) || previous === '.' || previous === '?.' || previous === 'function' || previous === 'new') continue;
+        const afterHelper = index + (tokens[index + 1]?.text === '?.' ? 2 : 1);
+        const openIndex = typeEnds.get(afterHelper) ?? afterHelper;
         const open = tokens[openIndex];
         if (open?.text !== '(' || open.after === openIndex + 1) continue;
         const start = openIndex + 1;

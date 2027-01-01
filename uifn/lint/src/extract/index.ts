@@ -12,6 +12,24 @@ const JSX = /^(?:tsx|[cm]?jsx?)$/;
 const STYLED_MARKUP = /^(?:svelte|vue|astro|html)$/;
 const TYPED_SCRIPT = /^(?:tsx?|svelte|vue|astro)$/;
 
+// JSX uses the HTML 4 names plus apos, rather than the HTML named-reference table.
+const JSX_ENTITIES = new Set(`
+  AElig Aacute Acirc Agrave Alpha Aring Atilde Auml Beta Ccedil Chi Dagger Delta ETH Eacute Ecirc Egrave
+  Epsilon Eta Euml Gamma Iacute Icirc Igrave Iota Iuml Kappa Lambda Mu Ntilde Nu OElig Oacute Ocirc
+  Ograve Omega Omicron Oslash Otilde Ouml Phi Pi Prime Psi Rho Scaron Sigma THORN Tau Theta Uacute Ucirc
+  Ugrave Upsilon Uuml Xi Yacute Yuml Zeta aacute acirc acute aelig agrave alefsym alpha amp and ang apos
+  aring asymp atilde auml bdquo beta brvbar bull cap ccedil cedil cent chi circ clubs cong copy crarr cup
+  curren dArr dagger darr deg delta diams divide eacute ecirc egrave empty emsp ensp epsilon equiv eta
+  eth euml euro exist fnof forall frac12 frac14 frac34 frasl gamma ge gt hArr harr hearts hellip iacute
+  icirc iexcl igrave image infin int iota iquest isin iuml kappa lArr lambda lang laquo larr lceil ldquo
+  le lfloor lowast loz lrm lsaquo lsquo lt macr mdash micro middot minus mu nabla nbsp ndash ne ni not
+  notin nsub ntilde nu oacute ocirc oelig ograve oline omega omicron oplus or ordf ordm oslash otilde
+  otimes ouml para part permil perp phi pi piv plusmn pound prime prod prop psi quot rArr radic rang
+  raquo rarr rceil rdquo real reg rfloor rho rlm rsaquo rsquo sbquo scaron sdot sect shy sigma sigmaf sim
+  spades sub sube sum sup sup1 sup2 sup3 supe szlig tau there4 theta thetasym thinsp thorn tilde times
+  trade uArr uacute uarr ucirc ugrave uml upsih upsilon uuml weierp xi yacute yen yuml zeta zwj zwnj
+`.trim().split(/\s+/));
+
 export interface ExtractOptions {
   /** Replaces the default set of class helper names. */
   classHelpers?: readonly string[];
@@ -39,12 +57,12 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
 
   for (const entry of classes) {
     if (!entry.value.includes('--uifn-')) continue;
-    for (const { value, offset, valueOffset } of tokenize(entry.value)) {
-      if (value === undefined || valueOffset === undefined) continue;
-      const start = offset + valueOffset;
-      for (const reference of variables({
-        value, index: entry.index + start, offsets: entry.offsets?.slice(start, start + value.length + 1),
-      })) styles.push(reference);
+    for (const { value, offset, valueOffset, modifier, raw, after } of tokenize(entry.value)) {
+      if (value !== undefined && valueOffset !== undefined) addArbitraryVariables(entry, value, offset + valueOffset);
+      if (modifier?.startsWith('[') && modifier.endsWith(']')) {
+        const start = offset + raw.length - after.length + 2; // Skip the slash and opening bracket.
+        addArbitraryVariables(entry, modifier.slice(1, -1), start);
+      }
     }
   }
   return locate(source, classes, styles);
@@ -57,6 +75,12 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
 
   function addVariables(entries: Entry[]) {
     for (const entry of entries) for (const reference of variables(entry)) styles.push(reference);
+  }
+
+  function addArbitraryVariables(entry: Entry, value: string, start: number) {
+    for (const reference of variables({
+      value, index: entry.index + start, offsets: entry.offsets?.slice(start, start + value.length + 1),
+    }, true)) styles.push(reference);
   }
 
   function addAttribute({ name, index, value }: SourceAttribute, scripts: ReturnType<typeof scriptSites>) {
@@ -93,12 +117,11 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
       styles.push({
         kind: 'declaration', property, index: index + 6,
         value: source.slice(index + 6, to + Number(value?.kind === 'expression' || value?.kind === 'quoted')),
-        valueIndex: from, literal: value?.kind === 'unquoted' || (value?.kind === 'quoted' && expressions.length === 0) ||
+        valueIndex: from, literal: ((value?.kind === 'unquoted' || value?.kind === 'quoted') && expressions.length === 0) ||
           (literal !== undefined && !literal.value.includes('${}')),
       });
       if (value?.kind === 'expression') addVariables(scripts.expressionLiterals(value.range));
-      if (value?.kind === 'unquoted') addVariables([{ value: source.slice(from, to), index: from }]);
-      if (value?.kind === 'quoted') {
+      if (value?.kind === 'quoted' || value?.kind === 'unquoted') {
         addVariables([{ value: maskExpressions(source.slice(from, to), from, expressions), index: from }]);
         for (const range of expressions) addVariables(scripts.expressionLiterals(range));
       }
@@ -106,7 +129,7 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
   }
 
   function classText(from: number, to: number): Entry {
-    return decodeAttribute(source.slice(from, to), from, JSX.test(extension) ? DecodingMode.Strict : DecodingMode.Attribute);
+    return decodeAttribute(source.slice(from, to), from, JSX.test(extension));
   }
 
   function addQuotedClasses(from: number, to: number, expressions: Range[], scripts: ReturnType<typeof scriptSites>) {
@@ -153,7 +176,7 @@ export function extract(filePath: string, source: string, { classHelpers = DEFAU
   }
 }
 
-function decodeAttribute(text: string, start: number, mode = DecodingMode.Attribute): Entry {
+function decodeAttribute(text: string, start: number, jsx = false): Entry {
   let ampersand = text.indexOf('&');
   if (ampersand === -1) return { value: text, index: start };
   let value = '';
@@ -163,10 +186,14 @@ function decodeAttribute(text: string, start: number, mode = DecodingMode.Attrib
   const decoder = new EntityDecoder(htmlDecodeTree, code => { decoded += String.fromCodePoint(code); });
   while (ampersand !== -1) {
     decoded = '';
-    decoder.startEntity(mode);
+    decoder.startEntity(jsx ? DecodingMode.Strict : DecodingMode.Attribute);
     const consumed = decoder.write(text, ampersand + 1);
     const length = consumed < 0 ? decoder.end() : consumed;
-    if (length > 0) {
+    const name = jsx && length > 0 && text[ampersand + 1] !== '#'
+      ? text.slice(ampersand + 1, ampersand + length - 1) : undefined;
+    if (length > 0 && (name === undefined || JSX_ENTITIES.has(name))) {
+      if (name === 'lang') decoded = '\u2329';
+      if (name === 'rang') decoded = '\u232a';
       value += text.slice(end, ampersand) + decoded;
       for (; end < ampersand; end++) offsets.push(start + end);
       for (let pos = 0; pos < decoded.length; pos++) offsets.push(start + ampersand);
