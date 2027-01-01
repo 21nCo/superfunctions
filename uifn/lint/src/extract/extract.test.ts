@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import { createUifnPack, extract } from '../index';
+import { manifest } from '../__tests__/helpers';
+import type { LintFile } from '@superfunctions/lint';
+
+const helperSource = `
+const group = cn('p-1', ['p-2', ['p-3']], { 'p-4': ready, hidden: !ready, 'p-5': check('unrelated') });
+const more = clsx('p-6', classnames('p-7')); const merge = twMerge('p-8', group);
+const choices = cva('p-9', {
+  variants: { space: { compact: 'p-10' } },
+  compoundVariants: [{ space: 'compact', className: ['p-11'] }], defaultVariants: { space: 'compact' }
+});
+const slots = tv({ base: 'p-12', slots: { icon: 'p-13' },
+  variants: { scale: { big: 'p-14' } }, compoundSlots: [{ slots: ['icon'], class: 'p-15' }]
+});
+// cn('comment')
+/* clsx('comment') */
+const prose = "Try cn('p-50') or https://example.test/class=hidden";
+const pattern = /cn('p-51')/;
+const classes = 'p-52';
+`;
+
+function values(file: string, source: string) {
+  const found = extract(file, source);
+  return { classes: found.classes.map(entry => entry.value), styles: found.styles };
+}
+
+describe('class helpers', () => {
+  const wrappers = {
+    ts: String, tsx: String, js: String, jsx: String,
+    svelte: (text: string) => `<script lang="ts">${text}</script>`,
+    vue: (text: string) => `<script setup>${text}</script>`,
+    astro: (text: string) => `---\n${text}---\n<div />`,
+    html: (text: string) => `<script>${text}</script>`,
+  };
+
+  it.each(Object.entries(wrappers))('reads configured helper sites in .%s', (extension, wrap) => {
+    expect(values(`fixture.${extension}`, wrap(helperSource)).classes).toEqual([
+      'p-1', 'p-2', 'p-3', 'p-4', 'hidden', 'p-5', 'p-6', 'p-7', 'p-8',
+      'p-9', 'p-10', 'p-11', 'p-12', 'p-13', 'p-14', 'p-15',
+    ]);
+  });
+
+  it('uses the configured helper names', () => {
+    const source = "cn('hidden'); joinClasses(['p-2']); notJoinClasses('p-4')";
+    expect(extract('fixture.ts', source, { classHelpers: ['joinClasses'] }).classes.map(({ value }) => value)).toEqual(['p-2']);
+    expect(extract('fixture.ts', source, { classHelpers: [] }).classes).toEqual([]);
+  });
+
+  it('maps the cooked literal back to the original source', () => {
+    const [entry] = extract('fixture.js', String.raw`clsx('p-1\np-2')`).classes;
+    expect(entry).toMatchObject({ value: 'p-1\np-2', index: 6, line: 1, column: 7, offsets: [6, 7, 8, 9, 11, 12, 13, 14] });
+  });
+});
+
+describe('markup sites', () => {
+  it.each(['jsx', 'tsx', 'svelte', 'astro'])('reads quoted and expression class attributes in .%s', extension => {
+    const source = '<div class="p-1" className={\'p-2\'} title="class=hidden" data-class="hidden">' +
+      '<span className={`m-\n\t${amount} p-3`} />' +
+      '<p class={clsx("p-4", ["p-5"])} />' +
+      '</div>';
+    const file = `fixture.${extension}`;
+    const classes = extract(file, source).classes;
+    expect(classes.map(({ value }) => value)).toEqual(['p-1', 'p-2', 'm-\n\t${} p-3', 'p-4', 'p-5']);
+    const template = classes[2];
+    expect(template.index).toBe(source.indexOf('m-'));
+    expect(template.offsets?.[template.value.indexOf('p-3')]).toBe(source.indexOf('p-3'));
+  });
+
+  it.each(['html', 'vue'])('reads literal attributes in .%s and ignores other attributes and prose', extension => {
+    const source = '<!-- <div class="hidden"> --><div title=class data-lead=class data-class="hidden"' +
+      ' class="p-1" className=\'p-2\'>cn("prose") and class="hidden" <a href="https://example.test/class=hidden"></a></div>';
+    expect(values(`fixture.${extension}`, source).classes).toEqual(['p-1', 'p-2']);
+  });
+
+  it('reads Svelte classes inside each and if blocks with exact locations', () => {
+    const source = [
+      '{#each rows as row}',
+      '  {#if row.show}',
+      '    <p class={`p-3',
+      '      p-${row.size}`} class:hidden={!row.active} class:block>{/* cn("ignored") <p class="ignored"/> */}</p>',
+      '  {/if}',
+      '{/each}',
+    ].join('\n');
+    const [template, hidden, block] = extract('fixture.svelte', source).classes;
+    expect(template).toMatchObject({ value: 'p-3\n      p-${}', line: 3, column: 16 });
+    expect(template.offsets?.[template.value.indexOf('p-', 1)]).toBe(source.indexOf('p-${'));
+    expect(hidden).toMatchObject({ value: 'hidden', line: 4, column: 29 });
+    expect(block).toMatchObject({ value: 'block', line: 4, column: 56 });
+  });
+
+  it('reads Vue :class literals, arrays, and object keys without reading conditions', () => {
+    const source = `<template>
+<div :class="'p-1'" />
+<div :class="['p-2', ['p-3'], { 'p-4': on, hidden: misses('prose') }]" />
+<div :class="{ block: on, 'p-5': off }" />
+<div :class="classes" />
+</template>`;
+    const classes = extract('fixture.vue', source).classes;
+    expect(classes.map(({ value }) => value)).toEqual(['p-1', 'p-2', 'p-3', 'p-4', 'hidden', 'block', 'p-5']);
+    expect(classes[3]).toMatchObject({ value: 'p-4', index: source.indexOf('p-4'), line: 3 });
+  });
+
+  it('excludes JSX text, comment expressions, and unrelated string contents', () => {
+    const source = `const prose = "<p class='hidden' />";
+export const page = <main title="cn('hidden')">
+  Don't write className="hidden" or cn('prose').
+  {/* <p class="hidden" /> */}
+  <p className={classes} />
+  <p className={'p-3'} />
+</main>;`;
+    expect(values('fixture.tsx', source).classes).toEqual(['p-3']);
+  });
+});
+
+describe('style sites', () => {
+  it.each(['html', 'tsx', 'jsx', 'svelte', 'vue', 'astro'])('reads style strings in .%s', extension => {
+    const source = `<div style="color: var(--uifn-color); content: 'ignore; var(--uifn-prose)'; width: 8px" />`;
+    const { styles } = values(`fixture.${extension}`, source);
+    expect(styles).toMatchObject([
+      { kind: 'declaration', property: 'color', value: 'color: var(--uifn-color)', valueIndex: source.indexOf('var('), literal: true },
+      { kind: 'variable', value: '--uifn-color', index: source.indexOf('--uifn-color') },
+      { kind: 'declaration', property: 'content' },
+      { kind: 'declaration', property: 'width' },
+    ]);
+  });
+
+  it.each(['tsx', 'jsx', 'astro', 'svelte'])('reads inline style objects in .%s', extension => {
+    const source = '<div style={{color: "var(--uifn-color)", backgroundColor: colors.active, lineHeight: 1.5, ' +
+      '"--local": make("prose", { color: "nested" })}} />';
+    const { styles } = values(`fixture.${extension}`, source);
+    expect(styles).toMatchObject([
+      { kind: 'declaration', property: 'color', value: 'color: "var(--uifn-color)"', literal: true },
+      { kind: 'variable', value: '--uifn-color', index: source.indexOf('--uifn-color') },
+      { kind: 'declaration', property: 'backgroundColor', literal: false },
+      { kind: 'declaration', property: 'lineHeight', literal: true },
+      { kind: 'declaration', property: '--local', literal: false },
+    ]);
+  });
+
+  it('reads Svelte style directives with literal, dynamic and shorthand values', () => {
+    const source = '<p style:color="var(--uifn-a)" style:background={\'var(--uifn-b)\'} style:padding|important={gap} style:font />';
+    expect(values('fixture.svelte', source).styles).toMatchObject([
+      { kind: 'declaration', property: 'color', literal: true, column: 10 },
+      { kind: 'variable', value: '--uifn-a' },
+      { kind: 'declaration', property: 'background', literal: true },
+      { kind: 'variable', value: '--uifn-b' },
+      { kind: 'declaration', property: 'padding', literal: false },
+      { kind: 'declaration', property: 'font', literal: false },
+    ]);
+  });
+
+  const css = `
+/* @apply hidden; color: var(--uifn-ignore); */
+.button {
+  background-image: url(https://example.test/var--uifn-url.png);
+  content: "@apply hidden; var(--uifn-prose)";
+  @apply p-1 /* comment */ hover:bg-[var(--uifn-a)];
+  color: var(--uifn-b, var(--uifn-c));
+  @apply py-3
+}
+`;
+
+  it.each(['css', 'html', 'svelte', 'vue', 'astro'])('reads CSS @apply and var() in .%s', extension => {
+    const source = extension === 'css' ? css : `<style>${css}</style>`;
+    const { classes, styles } = values(`fixture.${extension}`, source);
+    expect(classes.map(text => text.replace(/\s+/g, ' '))).toEqual(['p-1 hover:bg-[var(--uifn-a)]', 'py-3']);
+    expect(styles.map(entry => [entry.kind, entry.value, entry.index])).toEqual(
+      ['--uifn-a', '--uifn-b', '--uifn-c'].map(name => ['variable', name, source.indexOf(name)]));
+  });
+
+  it('reads var() in arbitrary class values only', () => {
+    const source = `<div class="text-[color:var(--uifn-a)] [padding:var(--uifn-b)] content-['var(--uifn-prose)']" />`;
+    expect(values('fixture.html', source).styles).toMatchObject([
+      { value: '--uifn-a', index: source.indexOf('--uifn-a') },
+      { value: '--uifn-b', index: source.indexOf('--uifn-b') },
+    ]);
+  });
+});
+
+it('registers the default facets and preserves a custom classes callback', () => {
+  const fs = { path: 'fixture.html', source: '<div class="p-1" style="color: red"></div>' };
+  const pack = createUifnPack({ manifest });
+  const file: LintFile = { ...fs, text: fs.source, facet: name => pack.facets![name](file) };
+  expect(pack.fileExtensions).toEqual(['html', 'css']);
+  expect(file.facet('classes')).toMatchObject([{ value: 'p-1' }]);
+  expect(file.facet('styles')).toMatchObject([{ property: 'color' }]);
+  const classes = [{ value: 'p-2', index: 0 }];
+  const custom = createUifnPack({ manifest, classes: () => classes });
+  expect(custom.facets?.classes(file)).toBe(classes);
+  expect(custom.facets?.styles(file)).toMatchObject([{ property: 'color' }]);
+});
+
+it('processes more than a megabyte of markup and script with bounded growth', () => {
+  const unit = '<div class="p-3" style:color={\'var(--uifn-text)\'}>{cn("p-2")}</div>\n';
+  const run = (count: number) => {
+    const source = unit.repeat(count);
+    const start = performance.now();
+    const result = extract('fixture.svelte', source);
+    const duration = performance.now() - start;
+    expect(result.classes).toHaveLength(count * 2);
+    expect(result.styles).toHaveLength(count * 2);
+    return duration;
+  };
+  run(100);
+  const small = run(4_500);
+  const large = run(18_000);
+  expect(large).toBeLessThan(4_000);
+  expect(large).toBeLessThan(small * 10 + 500);
+}, 12_000);

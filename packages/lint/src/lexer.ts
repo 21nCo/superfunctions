@@ -21,8 +21,24 @@ export interface Lexed {
   /** The parts of the source that hold script. */
   scripts: Range[];
   comments: Range[];
+  /** Attribute sites when requested with `sites`. */
+  attributes: SourceAttribute[];
+  /** Contents of style blocks when requested with `sites`. */
+  styles: Range[];
 }
 export type Range = readonly [start: number, end: number];
+
+export interface SourceAttribute {
+  name: string;
+  index: number;
+  value?: { kind: 'quoted' | 'expression' | 'unquoted'; range: Range };
+}
+
+export interface LexOptions {
+  jsx?: boolean;
+  /** Also read opening-tag attributes and embedded styles in the named syntax. */
+  sites?: 'jsx' | 'html' | 'svelte' | 'vue' | 'astro';
+}
 
 const WORD = /[\w$\u0080-\uffff]/;
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
@@ -37,6 +53,13 @@ const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
 const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
+const ATTRIBUTE_NAME = /[^\s"'=<>{}/`]+/y;
+const UNQUOTED_VALUE = /[^\s"'=<>`]+/y;
+const SPACE = /\s*/y;
+const MARKUP_SITE = /<!--|<(?=[a-zA-Z])|\{/g;
+const BLOCK_HEAD = /(?:[#:]\w+\s*|@\w+\s*)/y;
+const BLOCK_CLOSE = /\/\w+\s*\}/y;
+const CSS_TOKEN = /\/\*[^]*?(?:\*\/|$)|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|(?<![\w-])url\((?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\\[^]|[^()"'\\])*\)/gi;
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
 function cook(raw: string, start: number, offsets: number[]): string {
@@ -59,11 +82,15 @@ export function blank(source: string, ranges: Range[]): string {
   return result + source.slice(end);
 }
 
-export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx = false } = {}): Lexed {
+export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css', options: LexOptions = {}): Lexed {
+  const { sites, jsx = sites === 'jsx' || sites === 'astro' } = options;
   const comments: Range[] = [];
   const literals: Range[] = [];
   const strings: Entry[] = [];
   const scripts: Range[] = [];
+  const attributes: SourceAttribute[] = [];
+  const styles: Range[] = [];
+  const jsxMarkup: Range[] = [];
   const unterminated = new Set<number>();
   const failedJsx = new Set<number>();
   let lastJsxClose: Map<string, number> | undefined;
@@ -106,6 +133,67 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
   function matchEnd(pattern: RegExp, index: number, end: number): number {
     pattern.lastIndex = index;
     return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
+  }
+
+  function scanTag(start: number, afterName: number, end: number, jsxTag: boolean): { close: number; selfClosing: boolean } | undefined {
+    let markupStart = start;
+    let index = afterName;
+    if (jsxTag && source[index] === '<') {
+      const close = jsxTypeArguments(index, end);
+      if (close === -1) return;
+      index = close + 1;
+    }
+
+    function expression(open: number): number {
+      const close = scanScript(open + 1, end, true);
+      if (close !== -1) {
+        if (jsxTag) {
+          jsxMarkup.push([markupStart, open]);
+          markupStart = close + 1;
+        } else scripts.push([open + 1, close]);
+      }
+      return close;
+    }
+
+    while (index < end) {
+      index = matchEnd(SPACE, index, end);
+      const selfClosing = source[index] === '/' && matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+      if (selfClosing || source[index] === '>') {
+        const close = selfClosing ? matchEnd(JSX_SELF_CLOSE, index, end) : index + 1;
+        if (jsxTag) jsxMarkup.push([markupStart, close]);
+        return { close, selfClosing };
+      }
+      if (source[index] === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
+        const close = expression(index);
+        if (close === -1) return;
+        index = close + 1;
+        continue;
+      }
+      const nameEnd = matchEnd(ATTRIBUTE_NAME, index, end);
+      if (nameEnd === -1) return;
+      const attribute: SourceAttribute = { name: source.slice(index, nameEnd), index };
+      attributes.push(attribute);
+      index = matchEnd(SPACE, nameEnd, end);
+      if (source[index] !== '=') continue;
+      index = matchEnd(SPACE, index + 1, end);
+      const char = source[index];
+      if (char === '"' || char === "'") {
+        const close = source.indexOf(char, index + 1);
+        if (close === -1 || close >= end) return;
+        attribute.value = { kind: 'quoted', range: [index + 1, close] };
+        index = close + 1;
+      } else if (char === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
+        const close = expression(index);
+        if (close === -1) return;
+        attribute.value = { kind: 'expression', range: [index + 1, close] };
+        index = close + 1;
+      } else {
+        const close = matchEnd(UNQUOTED_VALUE, index, end);
+        if (close === -1) return;
+        attribute.value = { kind: 'unquoted', range: [index, close] };
+        index = close;
+      }
+    }
   }
 
   /** The closing backtick, or -1 when there is none. */
@@ -175,6 +263,7 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         JSX_CLOSE.lastIndex = index;
         const close = JSX_CLOSE.exec(source);
         if (!close || (close[1] ?? '') !== elements.pop()) return -1;
+        if (sites) jsxMarkup.push([index, JSX_CLOSE.lastIndex]);
         index = JSX_CLOSE.lastIndex;
       } else if (source[index] === '<') {
         JSX_OPEN.lastIndex = index;
@@ -184,24 +273,31 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         const afterName = JSX_OPEN.lastIndex;
         index = afterName;
         let selfClosing = false;
-        for (; index < end && source[index] !== '>'; index++) {
-          const char = source[index];
-          if (char === '"' || char === "'") {
-            // JSX attribute quotes can span lines and do not recognize backslash escapes.
-            index = source.indexOf(char, index + 1);
-          } else if (char === '{') {
-            index = scanScript(index + 1, end, true);
-          } else if (char === '<' && index === afterName) {
-            index = jsxTypeArguments(index, end);
-          } else if (char === '<') return -1;
-          else if (char === '/') {
-            const close = matchEnd(COMMENT, index, end);
-            if (close !== -1) {
-              comments.push([index, close]);
-              index = close - 1;
-            } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+        if (sites) {
+          const tag = scanTag(index - open[0].length, afterName, end, true);
+          if (!tag) return -1;
+          index = tag.close - 1;
+          selfClosing = tag.selfClosing;
+        } else {
+          for (; index < end && source[index] !== '>'; index++) {
+            const char = source[index];
+            if (char === '"' || char === "'") {
+              // JSX attribute quotes can span lines and do not recognize backslash escapes.
+              index = source.indexOf(char, index + 1);
+            } else if (char === '{') {
+              index = scanScript(index + 1, end, true);
+            } else if (char === '<' && index === afterName) {
+              index = jsxTypeArguments(index, end);
+            } else if (char === '<') return -1;
+            else if (char === '/') {
+              const close = matchEnd(COMMENT, index, end);
+              if (close !== -1) {
+                comments.push([index, close]);
+                index = close - 1;
+              } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+            }
+            if (index === -1) return -1;
           }
-          if (index === -1) return -1;
         }
         if (index >= end) return -1;
         if (!selfClosing) {
@@ -214,6 +310,10 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
           elements.push(name);
         }
         index++;
+      } else if (sites) {
+        const startText = index;
+        while (index < end && source[index] !== '{' && source[index] !== '<') index++;
+        jsxMarkup.push([startText, index]);
       } else index++;
     } while (elements.length && index < end);
     return elements.length ? -1 : index - 1;
@@ -233,10 +333,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       if (char === '<') {
         if (failedJsx.has(index) || !startsJsx(index, start)) continue;
         const sizes = [comments.length, literals.length, strings.length];
+        const siteSizes = [attributes.length, jsxMarkup.length];
         const close = scanJsx(index, end);
         if (close === -1) {
           failedJsx.add(index);
           [comments.length, literals.length, strings.length] = sizes;
+          [attributes.length, jsxMarkup.length] = siteSizes;
         } else index = close;
       } else if (char === '{') depth++;
       else if (char === '}') {
@@ -252,10 +354,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       } else if (char === '`') {
         if (unterminated.has(index)) continue;
         const sizes = [comments.length, literals.length, strings.length];
+        const siteSizes = [attributes.length, jsxMarkup.length];
         const close = scanTemplate(index, end);
         if (close === -1) {
           unterminated.add(index);
           [comments.length, literals.length, strings.length] = sizes;
+          [attributes.length, jsxMarkup.length] = siteSizes;
         } else index = close;
       } else if (char !== '/') {
         // An apostrophe inside a word is JSX text, such as "don't".
@@ -311,6 +415,57 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
     }
   }
 
+  function scanMarkupSites(): void {
+    const frontmatter = sites === 'astro' && /^\s*---[ \t]*\r?\n([^]*?)^---/m.exec(source);
+    let end = 0;
+    if (frontmatter && frontmatter.index === 0) {
+      end = frontmatter[0].length;
+      addScript(end - 3 - frontmatter[1].length, end - 3);
+    }
+    while (end < source.length) {
+      MARKUP_SITE.lastIndex = end;
+      const site = MARKUP_SITE.exec(source);
+      if (!site) break;
+      end = MARKUP_SITE.lastIndex;
+      if (site[0] === '<!--') {
+        const close = source.indexOf('-->', end);
+        end = close === -1 ? source.length : close + 3;
+        comments.push([site.index, end]);
+      } else if (site[0] === '{') {
+        if (sites !== 'svelte' && sites !== 'astro') continue;
+        const closingBlock = sites === 'svelte' ? matchEnd(BLOCK_CLOSE, end, source.length) : -1;
+        if (closingBlock !== -1) {
+          end = closingBlock;
+          continue;
+        }
+        const body = sites === 'svelte' ? Math.max(end, matchEnd(BLOCK_HEAD, end, source.length)) : end;
+        const close = scanScript(body, source.length, true);
+        if (close === -1) break;
+        scripts.push([body, close]);
+        end = close + 1;
+      } else {
+        JSX_OPEN.lastIndex = site.index;
+        const open = JSX_OPEN.exec(source);
+        if (!open?.[1]) continue;
+        const sizes = [attributes.length, scripts.length, strings.length, comments.length, literals.length, jsxMarkup.length];
+        const tag = scanTag(site.index, JSX_OPEN.lastIndex, source.length, false);
+        if (!tag) {
+          [attributes.length, scripts.length, strings.length, comments.length, literals.length, jsxMarkup.length] = sizes;
+          continue;
+        }
+        end = tag.close;
+        const name = open[1].toLowerCase();
+        if (tag.selfClosing || !['script', 'style', 'textarea', 'title'].includes(name)) continue;
+        const closingTag = new RegExp(`</${name}(?=[\\s>])`, 'gi');
+        closingTag.lastIndex = end;
+        const close = closingTag.exec(source)?.index ?? source.length;
+        if (name === 'script') addScript(end, close);
+        if (name === 'style') styles.push([end, close]);
+        end = close;
+      }
+    }
+  }
+
   function scanSql(): void {
     for (const { 0: token, index } of source.matchAll(SQL)) {
       if (token[0] === '-' || token[0] === '/') comments.push([index, index + token.length]);
@@ -318,15 +473,21 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
     }
   }
 
-  if (language === 'sql') scanSql();
+  if (language === 'css') {
+    for (const { 0: token, index } of source.matchAll(CSS_TOKEN)) {
+      (token.startsWith('/') ? comments : literals).push([index, index + token.length]);
+    }
+  } else if (language === 'sql') scanSql();
   else if (language === 'script') addScript(0, source.length);
+  else if (sites) scanMarkupSites();
   else scanMarkup();
 
   const text = blank(source, comments);
   let code = blank(text, literals);
+  if (sites) code = blank(code, jsxMarkup);
   if (language === 'markup') {
     const edges = [0, ...scripts.flat(), source.length];
     code = blank(code, edges.flatMap((edge, index): Range[] => index % 2 ? [] : [[edge, edges[index + 1]]]));
   }
-  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments };
+  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments, attributes, styles };
 }

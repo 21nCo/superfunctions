@@ -13,6 +13,8 @@ export interface Pack {
   rules: Rule[];
   /** Extra facets for the `check` functions of this run, by name. */
   facets?: Record<string, Facet>;
+  /** Extra source file extensions to scan, without the leading dot. */
+  fileExtensions?: readonly string[];
 }
 
 export interface Rule {
