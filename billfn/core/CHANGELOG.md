@@ -50,19 +50,20 @@
   compares text exactly, such as PostgreSQL or SQLite by default.
 - `billfn.services.subscriptions.list({ subject })` lists all purchases on a
   billing account with their price and state, and with the time they were first
-  stored with the proof of their first payment (`purchasedAt`) when known. The
-  time of a subscription that renews is never that of a later renewal; when
-  BillFn is not sure, it is missing. The refund authorization hook receives the
-  price the refunded charge paid, and the paid time when that charge set it,
+  stored as paid (`purchasedAt`) when known. For a subscription that renews it
+  is the time of its first payment, never that of a later renewal; when BillFn
+  is not sure, it is missing. The refund authorization hook receives the
+  price the refunded charge paid and the paid time of a one-time purchase,
   including on keyed retries and after a plan change that kept the charge. The
   price is left out when BillFn does not know for certain which one the charge
   paid. A charge that BillFn first links after a plan change is described with
   the new price. The paid time needs the provider package's proof of a payment
   (`paymentConfirmed: true`); an active state alone sets none, and a proof that
   comes after a one-time purchase was already stored as active or ended sets
-  none either. For a subscription the package also says when nothing is paid yet
-  (`paymentConfirmed: false`, or `'nothing_charged'` when the named charge ended
-  without taking money), so that the first charge after it can set the time. Upgrade `@billfn/provider-dodo` together with this version, because
+  none either. For a subscription the provider package also says when nothing is
+  paid yet (`paymentConfirmed: false`, or `'nothing_charged'` when the named
+  charge ended without taking money), so that the first charge after it can set
+  the time. Upgrade `@billfn/provider-dodo` together with this version, because
   times are missing with an older one.
 - Breaking. `POST /subscriptions/change` returns 403 when the request body sets
   `prorationBehavior`. Omit it to use the provider's default, or set

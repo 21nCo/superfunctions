@@ -174,8 +174,9 @@ export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
   /** The current catalog price's interval, when the price is still configured. */
   interval?: BillingInterval;
   /**
-   * When BillFn first stored the purchase with the proof of its first payment, when known. For a subscription that
-   * renews it is never the time of a later renewal: when BillFn is not sure, the time is missing.
+   * When BillFn first stored a one-time purchase as paid, or a subscription that renews with the proof of its first
+   * payment, when known. It is never the time of a later renewal: when BillFn is not sure, the time is missing. A
+   * purchase that changed between the two kinds does not show the time of the other kind.
    */
   purchasedAt?: string;
 }
@@ -1330,6 +1331,7 @@ export interface BillFnRefundChargeRequest {
  * refund will act on, resolved before the hook runs (the subscription and
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
+ * `purchasedAt` is present only for a one-time purchase, when known.
  */
 export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
   'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'
