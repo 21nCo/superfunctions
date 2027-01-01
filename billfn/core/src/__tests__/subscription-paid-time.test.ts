@@ -287,9 +287,9 @@ describe('paid time of a subscription that renews', () => {
     await event(subscription, order === 'provider order' ? nov4 : dec1, {
       ...unpaid, raw: { product_id: 'product-larger' }
     }, { type: 'subscription.plan_changed', occurredAt: nov4 });
-    expect(await list()).toMatchObject([{ priceId: 'price-larger' }]);
     await unmoved();
     if (order === 'provider order') await renew();
+    expect(await list()).toMatchObject([{ priceId: 'price-larger' }]);
     await event(subscription, dec1, unpaid, { id: 'event-late', occurredAt: nov1 });
     await unmoved();
     await event(subscription, jan1, { subscriptionStatus: 'canceled' });
