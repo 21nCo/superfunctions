@@ -58,5 +58,5 @@ automatically.
 | `@billfn/provider-apple` | Apple adapter: StoreKit verification, sync, restore and App Store Server Notifications |
 | `@billfn/swift-bridge` | JavaScript bridge protocol for native-backed embedded web apps |
 
-The Swift client (`BillFnSwift`) and the Python SDK (`billfn` on PyPI) live in [billfn/swift](../swift) and
+The Swift client (`BillFnSwift`) and the Python SDK (not on PyPI yet) live in [billfn/swift](../swift) and
 [billfn/python](../python).

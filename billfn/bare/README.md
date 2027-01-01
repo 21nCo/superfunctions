@@ -121,5 +121,5 @@ is ignored when it is set. Without a resolver the account routes answer 401, unl
 | `@billfn/provider-apple` | Apple adapter: StoreKit verification, sync, restore and App Store Server Notifications |
 | `@billfn/swift-bridge` | JavaScript bridge protocol for native-backed embedded web apps |
 
-The Swift client (`BillFnSwift`) and the Python SDK (`billfn` on PyPI) live in [billfn/swift](https://github.com/21nCo/superfunctions/tree/dev/billfn/swift) and
+The Swift client (`BillFnSwift`) and the Python SDK (not on PyPI yet) live in [billfn/swift](https://github.com/21nCo/superfunctions/tree/dev/billfn/swift) and
 [billfn/python](https://github.com/21nCo/superfunctions/tree/dev/billfn/python).
