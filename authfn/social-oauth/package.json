@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "authfn": "0.13.2",
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.4",
     "@superfunctions/http": "0.2.0",
     "@superfunctions/oauth-core": "0.1.1",
     "@superfunctions/oauth-flow": "0.1.2",

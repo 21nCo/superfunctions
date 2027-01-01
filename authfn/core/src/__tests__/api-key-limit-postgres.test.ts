@@ -1,22 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from '../../../../packages/db/src/adapters/sql-kv/index.js';
+import * as workspaceSqlKv from '../../../../packages/db/src/adapters/sql-kv/index.js';
 // Throws when SUPERFUNCTIONS_DB_TEST_POSTGRES_REQUIRED is 1 and there is no server URL.
 import { connectionString, createPool } from '../../../../packages/db/test-support/postgres-fixture.js';
 import { createApiKeyRateLimitAdmission } from '../core/api-key-limit-admission.js';
 import { getApiKeyRateLimitStatus } from '../core/api-keys.js';
 import type { AuthFnRuntimeConfig } from '../index.js';
 import { OPERATOR, start } from './api-key-limit-helpers.js';
+import { dbVariants, publishedDbEntry } from './published-db.js';
 
 const SERVERS = 4;
 const REQUESTS = 120;
 const LIMIT = 20;
 
-describe.skipIf(!connectionString)('per-key limits on a shared PostgreSQL store', () => {
+describe.skipIf(!connectionString).each(dbVariants)('per-key limits on a shared PostgreSQL store ($source)', ({ published }) => {
   let pools: Array<ReturnType<typeof createPool>> = [];
   let drop = async () => {};
+  let sqlKv: typeof workspaceSqlKv;
 
   beforeAll(async () => {
+    // This suite admits single requests. Weighted-cost cases use a store with incrIfAtMost.
+    sqlKv = published ? await import(/* @vite-ignore */ publishedDbEntry('adapters/sql-kv')) : workspaceSqlKv;
     const admin = createPool();
     const database = `authfn_limit_${randomUUID().replaceAll('-', '')}`;
     drop = async () => {
@@ -25,7 +29,7 @@ describe.skipIf(!connectionString)('per-key limits on a shared PostgreSQL store'
     };
     await admin.query(`CREATE DATABASE ${database}`);
     pools = Array.from({ length: SERVERS }, () => createPool(database));
-    await pools[0]!.query(SQL_ATOMIC_KV_DDL.postgres);
+    await pools[0]!.query(sqlKv.SQL_ATOMIC_KV_DDL.postgres);
   });
   afterAll(async () => {
     await Promise.all(pools.map((pool) => pool.end()));
@@ -40,7 +44,7 @@ describe.skipIf(!connectionString)('per-key limits on a shared PostgreSQL store'
     const servers = pools.map((pool): AuthFnRuntimeConfig => ({
       ...config,
       apiKeyAdmission: createApiKeyRateLimitAdmission(config, {
-        atomicStore: createSqlAtomicKVStore({ dialect: 'postgres', query: async (sql, params) => (await pool.query(sql, params)).rows })
+        atomicStore: sqlKv.createSqlAtomicKVStore({ dialect: 'postgres', query: async (sql, params) => (await pool.query(sql, params)).rows })
       })
     }));
     const status = (server: number) => getApiKeyRateLimitStatus(servers[server]!, OPERATOR, keyId);

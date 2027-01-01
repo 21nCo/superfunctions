@@ -30,7 +30,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.4",
     "authfn": "0.13.2"
   },
   "devDependencies": {
