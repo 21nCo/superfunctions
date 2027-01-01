@@ -8,11 +8,6 @@
  */
 @layer uifn.reset, uifn.components, uifn.preferences;
 
-@property --_uifn-action-theme-weight {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
-}
 
 @layer uifn.reset {
   :where([data-uifn-component][data-uifn-part]) {
@@ -1158,19 +1153,6 @@
     box-shadow: var(--uifn-action-hover-shadow, var(--uifn-elevation-shadow-sm, none));
   }
 
-  /* This feature probe also excludes engines older than typed custom properties. */
-  @supports (transition-behavior: allow-discrete) {
-    :where([data-uifn-component="button"][data-uifn-part="root"]:is(:not([data-uifn-variant]), [data-uifn-variant="primary"])):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
-      /* A caller's background value is invalid as a percentage, so the weight becomes 0%. */
-      --_uifn-action-theme-weight: var(--uifn-action-hover-bg, 100%);
-      /* Referencing both tokens makes an incomplete pair fall back as a unit. */
-      --_uifn-action-theme-fill: color-mix(in xyz-d65, var(--uifn-color-accent-hover), var(--uifn-color-accent-hover-contrast) 0%);
-      --_uifn-action-theme-ink: color-mix(in xyz-d65, var(--uifn-color-accent-hover-contrast), var(--uifn-color-accent-hover) 0%);
-      background: var(--uifn-action-hover-bg, var(--_uifn-action-theme-fill, var(--_uifn-action-default-hover)));
-      color: color-mix(in xyz-d65, var(--_uifn-action-theme-ink, var(--uifn-action-fg)) var(--_uifn-action-theme-weight), var(--uifn-action-fg));
-    }
-  }
-
   :where(
     [data-uifn-component="button"][data-uifn-part="root"],
     [data-uifn-component="toggle"][data-uifn-part="root"]
@@ -1234,6 +1216,7 @@
 
   :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]) {
     --uifn-action-fg: var(--uifn-component-accent);
+    --_uifn-action-derived-hover: transparent;
     --uifn-action-hover-shadow: none;
     min-block-size: auto;
     padding-inline: var(--uifn-border-width-strong, 2px);
@@ -1242,7 +1225,7 @@
     text-underline-offset: var(--uifn-border-width-strong, 2px);
   }
 
-  :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]:hover:not(:disabled)) {
+  :where([data-uifn-component="button"][data-uifn-part="root"][data-uifn-variant="link"]):where(:hover, :active, [aria-expanded="true"], [data-state="open"]):where(:not(:disabled, [aria-disabled="true"], [data-disabled]:not([data-disabled="false"]))) {
     box-shadow: none;
     text-decoration-color: currentColor;
   }

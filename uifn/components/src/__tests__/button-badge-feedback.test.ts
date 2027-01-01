@@ -46,14 +46,6 @@ describe('button hover feedback', () => {
     expect(shared.nodes).not.toContainEqual(expect.objectContaining({ prop: 'color' }));
   });
 
-  it('uses the theme hover pair only for the primary button', () => {
-    const paired = feedback.filter(({ nodes }) => nodes.some((node) =>
-      node.type === 'decl' && node.prop === '--_uifn-action-theme-weight'));
-    expect(paired).toHaveLength(1);
-    expect(paired[0]!.selector).toContain('[data-uifn-variant="primary"]');
-    expect(paired[0]!.selector).not.toContain(part('toggle'));
-  });
-
   it('uses relative colours only when supported', () => {
     const derived = rules.filter(({ nodes }) => nodes.some((node) => node.type === 'decl' && node.value.includes('color(from')));
     expect(derived).toHaveLength(1);

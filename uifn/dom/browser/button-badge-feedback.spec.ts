@@ -252,13 +252,12 @@ for (const [name, theme] of [['UIfn', uifnTheme], ['DearGather', (scheme: Scheme
           expect.soft(hover.contrast, `${variant} pointed at (${relative ? 'relative' : 'fallback'})`)
             .toBeGreaterThanOrEqual(Math.min(4.5, base.hover.contrast));
           expect.soft(hover.text, `${variant} keeps its label`).toEqual(rest.text);
-          if (relative) {
-            // Near 4.5:1 the link has little room for a fill change. Its underline also strengthens.
-            const tightLink = variant === 'link' && rest.contrast < 5;
-            const minimumChange = tightLink ? 0 : CLEAR;
-            expect.soft(distance.rest, `${variant} fill differs from rest`).toBeGreaterThan(minimumChange);
-            expect.soft(distance.surface, `${variant} fill differs from the surface`).toBeGreaterThan(minimumChange);
-            if (tightLink) expect.soft(underlineChanges, 'link underline strengthens').toBe(true);
+          if (variant === 'link') {
+            expect.soft(hover.fill, 'link keeps its resting fill').toEqual(rest.fill);
+            expect.soft(underlineChanges, 'link underline strengthens').toBe(true);
+          } else if (relative) {
+            expect.soft(distance.rest, `${variant} fill differs from rest`).toBeGreaterThan(CLEAR);
+            expect.soft(distance.surface, `${variant} fill differs from the surface`).toBeGreaterThan(CLEAR);
           } else {
             expect.soft(hover, `${variant} matches dev with relative colours disabled`).toEqual(base.hover);
           }
@@ -303,7 +302,7 @@ test('solid and tinted buttons preserve readable labels when expanded', async ({
 });
 
 test('transparent buttons and toggles keep readable hover labels on midtone surfaces', async ({ page }) => {
-  const controls = BUTTONS.filter((variant) => ['outline', 'ghost', 'link'].includes(variant));
+  const controls = BUTTONS.filter((variant) => ['outline', 'ghost'].includes(variant));
   await open(page, ['#707070', '#808080'].map((surface, index) => {
     const ink = index === 0 ? '#fff' : '#000';
     return `<div style="background: ${surface}; --uifn-color-surface-raised: ${surface}; --uifn-color-text-primary: ${ink}; --uifn-color-accent-solid: ${ink}">
@@ -349,42 +348,13 @@ for (const [name, scheme, canvas, raised, ink] of [
 });
 
 for (const [mode, sheet] of [['relative', styles], ['fallback', fallbackStyles]] as const) {
-  const themePair = '--uifn-color-accent-hover: #ece4f1; --uifn-color-accent-hover-contrast: #141416';
-
-  test(`a primary button uses both theme hover colours as supplied (${mode})`, async ({ page }) => {
-    const items = controls.map(([variant, attrs]) => button(variant, attrs)).join('');
-    await open(page, `<div style="background: white; ${themePair}">${items}</div>`, '', sheet);
-    await addMeter(page);
-    for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {
-      await page.mouse.move(0, 0);
-      const rest = await meter(box);
-      await box.hover();
-      const hover = await meter(box);
-      if (controls[index]![0] === 'primary') {
-        expect(hover.fill).toEqual([236, 228, 241]);
-        expect(hover.text).toEqual([20, 20, 22]);
-        expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
-      } else {
-        expect(hover.text).toEqual(rest.text);
-      }
-    }
-  });
-
-  test(`a partial theme hover pair uses the default feedback (${mode})`, async ({ page }) => {
-    await open(page, ['', ...themePair.split('; ')].map((tokens) => `<div style="background: white; ${tokens}">
-      ${button('primary', attributes('button', 'root', 'primary'), 'aria-expanded="true"')}</div>`).join(''), '', sheet);
-    await addMeter(page);
-    const [defaultHover, ...partial] = await Promise.all((await page.locator('[data-box]').all()).map(meter));
-    for (const actual of partial) expect(actual).toEqual(defaultHover);
-  });
-
   test(`a caller's fill is drawn as supplied with the resting label (${mode})`, async ({ page }) => {
     const fills = ['rgb(20 20 22 / 50%)', 'transparent', '#141416'];
     const surface = '#d5c8b9';
     const items = fills.map((fill) => `<div style="background: ${surface}">
       <i data-swatch style="background: ${fill}"></i>
       ${controls.map(([variant, attrs]) => button(variant, attrs, `style="--uifn-action-hover-bg: ${fill}"`)).join('')}</div>`).join('');
-    await open(page, `<main style="${themePair}">${items}</main>`, '', sheet);
+    await open(page, items, '', sheet);
     await addMeter(page);
     const expected = await Promise.all((await page.locator('[data-swatch]').all()).map(meter));
     for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {

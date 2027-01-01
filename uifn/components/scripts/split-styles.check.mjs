@@ -106,22 +106,6 @@ test('prune nested positive subjects and preserve relations, negative tests and 
   assert.match(local, /color:currentColor\s*!important/);
 });
 
-test('custom property registrations stay in the base stylesheet', () => {
-  const registration = '@property --example { syntax: "<percentage>"; inherits: false; initial-value: 0%; }';
-  const result = splitStyles(`${order};${registration}`);
-  const registrations = (file) => {
-    const found = [];
-    postcss.parse(result.get(file)).walkAtRules('property', (rule) => {
-      found.push([rule.params, rule.nodes.map(({ prop, value }) => [prop, value])]);
-    });
-    return found;
-  };
-  assert.deepEqual(registrations('base'), [['--example', [
-    ['syntax', '"<percentage>"'], ['inherits', 'false'], ['initial-value', '0%'],
-  ]]]);
-  assert.deepEqual(registrations('button'), []);
-});
-
 test('keyframes stay whole and follow exclusive or shared animation users', () => {
   const expected = new Map();
   original.walkAtRules('keyframes', (node) => { expected.set(node.params, node.toString()); });
@@ -307,7 +291,7 @@ function matcher(document) {
 function collect(sheet, match) {
   const blocks = [];
   function visit(node, selectors, layer, conditions, depth = 0) {
-    if (node.name === 'keyframes' || node.name === 'property') return;
+    if (node.name === 'keyframes') return;
     if (node.name === 'layer' && node.params === 'base') {
       assert.ok(layer >= 0);
       depth++;

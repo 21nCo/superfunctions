@@ -1270,14 +1270,6 @@ const STYLED_COMPONENT_SEEDS = [
         "scope": "shared"
       },
       {
-        "name": "--uifn-color-accent-hover",
-        "scope": "shared"
-      },
-      {
-        "name": "--uifn-color-accent-hover-contrast",
-        "scope": "shared"
-      },
-      {
         "name": "--uifn-color-accent-solid",
         "scope": "shared"
       },

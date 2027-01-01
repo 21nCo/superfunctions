@@ -4307,8 +4307,8 @@
         "button-solid-package",
         "button-solid-source"
       ],
-      "markdownSha256": "5dbd188fa262729d06d8ba44196cf01e9e6d56101762db637c0049e39b9ca1e6",
-      "htmlSha256": "c83b245bf4950980c83852df9fda69d4362fb924cc94ee15681d60503d1b7232"
+      "markdownSha256": "463925f90ed2d572cbb36c6c44e886bef5248de5eb1ed53301a91f4963b1dac3",
+      "htmlSha256": "de6e5ee2885b0803e319d8179e59a5c76bd38587a8fd120c9ab528ec81ec1c07"
     },
     {
       "primitive": "carousel",
