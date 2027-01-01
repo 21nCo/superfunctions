@@ -168,13 +168,13 @@ function setup(beforeVerificationReturns?: (state: State) => Promise<void>) {
 
 describe('paid time and charge regressions', () => {
   it('keeps a one-time paid date when the provider later names its first charge', async () => {
-    const { checkout, verify, oneTimePayment, row, paidTime, refundTime } = setup();
+    const { checkout, verify, olderCoreStores, paidTime, refundTime } = setup();
     const session = await checkout('year');
     const purchase = await verify(session, { ...unpaid, paymentConfirmed: true, autoRenew: false }, nov1);
-    expect((await row(purchase.id)).providerChargeId).toBeFalsy();
+    expect(purchase.providerChargeId).toBeFalsy();
+    expect(await paidTime(purchase.id)).toBe(nov1);
 
-    await oneTimePayment(purchase, nov2, 'charge-year', 'product-yearly');
-    expect((await row(purchase.id)).providerChargeId).toBe('charge-year');
+    await olderCoreStores(purchase.id, { providerChargeId: 'charge-year', updatedAt: nov2 });
     expect(await paidTime(purchase.id)).toBe(nov1);
     expect(await refundTime('charge-year')).toBe(nov1);
   });
