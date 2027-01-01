@@ -27,6 +27,7 @@
     { "id": "@uifn/tokens", "lifecycle": "current-and-target-stable", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/theme", "lifecycle": "current-and-target-stable", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/theme-tailwind", "lifecycle": "current-and-target-stable", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
+    { "id": "@uifn/lint", "lifecycle": "current-and-target-stable", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/recipes", "lifecycle": "current-and-target-stable", "owner": "uifn-maintainer", "reviewCadenceDays": 30 },
     { "id": "@uifn/components", "lifecycle": "current-rewrite-to-target-neutral", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },
     { "id": "@uifn/components-react", "lifecycle": "target-stable-phase-15", "owner": "uifn-maintainer", "reviewCadenceDays": 14 },

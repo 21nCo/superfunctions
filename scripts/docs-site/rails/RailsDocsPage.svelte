@@ -9,7 +9,7 @@
   import InstallBar from "./InstallBar.svelte";
   import { canonicalUrl, type RailsSite } from "./site";
   import type { RailsPageMeta } from "./page";
-  import { afterNavigate } from "$app/navigation";
+  import HashPlace from "../HashPlace.svelte";
   import { selectTabFromHash } from "./tab-hash";
   import { watchCodeFocus } from "./code-focus";
   import RailsTableScroll from "./RailsTableScroll.svelte";
@@ -54,11 +54,6 @@
       ],
     }).replaceAll("<", "\\u003c")}<\/script>`,
   );
-  // Open the tab a saved #fragment names, on load and after each client-side page change.
-  // Scrolling is left to the browser and SvelteKit (see tab-anchors.ts).
-  afterNavigate(() => {
-    selectTabFromHash(location.hash);
-  });
   // Code blocks that scroll sideways must be reachable from the keyboard (see code-focus.ts).
   $effect(() => watchCodeFocus(document.body));
 </script>
@@ -66,7 +61,8 @@
 <!-- Short Markdown labels (titles, descriptions, ledes) show their code spans as code. -->
 {#snippet inline(text: string)}{#each inlineCode(text) as part, p (p)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}{/snippet}
 
-<svelte:window onhashchange={() => selectTabFromHash(location.hash)} />
+<!-- A saved #fragment can name a content tab, which opens first (see tab-anchors.ts). -->
+<HashPlace reveal={selectTabFromHash} />
 
 <svelte:head>
   <title>{pageTitle}</title>

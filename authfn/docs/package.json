@@ -31,7 +31,7 @@
     "@authfn/social-oauth": "0.3.1",
     "@authfn/two-factor": "0.2.4",
     "@docsfn/cli": "0.0.6",
-    "@superfunctions/db": "0.3.4",
+    "@superfunctions/db": "0.4.4",
     "@superfunctions/oauth-flow": "0.1.2",
     "@superfunctions/observability": "0.0.4",
     "@sveltejs/adapter-auto": "^3.0.0",

@@ -80,6 +80,7 @@
   { "slug": "uifn-theme", "path": "uifn/theme", "name": "@uifn/theme" },
   { "slug": "uifn-recipes", "path": "uifn/recipes", "name": "@uifn/recipes" },
   { "slug": "uifn-theme-tailwind", "path": "uifn/theme-tailwind", "name": "@uifn/theme-tailwind" },
+  { "slug": "uifn-lint", "path": "uifn/lint", "name": "@uifn/lint" },
   { "slug": "uifn-components", "path": "uifn/components", "name": "@uifn/components" },
   { "slug": "uifn-components-react", "path": "uifn/components-react", "name": "@uifn/components-react" },
   { "slug": "uifn-components-svelte", "path": "uifn/components-svelte", "name": "@uifn/components-svelte" },
