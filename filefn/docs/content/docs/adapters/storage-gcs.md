@@ -55,4 +55,4 @@ For Cloud CDN in front of a GCS-backed bucket, configure the load balancer with 
 
 ## See also
 
-- [Recipes › CDN integration](../recipes/cdn-integration).
+- [Recipes › CDN integration](https://filefn.com/docs/recipes/cdn-integration).

@@ -283,6 +283,10 @@ for (const { dialect, url, types, waiting } of DIALECTS) {
       });
     });
 
+    it.each(RESET_STEPS)('password reset of an unconfirmed email rolls back when it fails as it $step', async ({ matches }) => {
+      await expectFailedResetChangesNothing(database, matches, { emailConfirmed: false });
+    });
+
     describe('a password reset of a verified email', () => {
       it.each(RESET_STEPS)('changes nothing when the reset fails as it $step', async ({ matches }) => {
         await expectFailedResetChangesNothing(database, matches);

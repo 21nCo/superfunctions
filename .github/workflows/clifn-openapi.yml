@@ -35,7 +35,9 @@ on:
       - ".github/actions/depot-check-result/**"
       - ".github/workflows/clifn-openapi.yml"
       - "package.json"
-      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - "scripts/ci-plan.mjs"
       - "scripts/ci-utils.mjs"
       - "turbo.json"
@@ -80,6 +82,7 @@ jobs:
             # Match the trigger paths above apart from the shared lockfile.
             def direct_input:
               . == ".github/workflows/clifn-openapi.yml" or . == "package.json" or . == "turbo.json"
+              or . == "pnpm-workspace.yaml" or . == ".pnpmfile.cjs"
               or . == "scripts/ci-plan.mjs" or . == "scripts/ci-utils.mjs"
               or . == ".depot/workflows/clifn-openapi-macos.yml"
               or startswith("clifn/core/") or startswith(".depot/actions/clifn-openapi/")

@@ -10,8 +10,8 @@ export const OAUTH_REVOCATION_PATH = '/oauth/revoke';
  * Token revocation (RFC 7009). Revoking a refresh token revokes its whole
  * grant, including every access token issued under it (2.1); revoking an
  * access token revokes only that token. An unknown token, or one issued to
- * another client, is answered with 200 and left untouched (2.2), so the
- * endpoint never reveals whether a token exists.
+ * another client, is answered with 200 and left untouched after client
+ * authentication (2.2).
  */
 export function createRevocationRoute(runtime: OAuthProviderRuntime): Route {
   return {

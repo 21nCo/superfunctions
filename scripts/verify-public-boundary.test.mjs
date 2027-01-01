@@ -78,6 +78,26 @@ test("a tree inside the public boundary passes", (t) => {
   assert.match(result.stdout, /Public boundary holds/);
 });
 
+test("pnpm workspaces require a package.json the boundary can read", async (t) => {
+  const owners = manifest();
+  owners.rootFiles.public.push("pnpm-workspace.yaml");
+  const root = fixture(t, {
+    owners,
+    files: {
+      "pnpm-workspace.yaml": 'packages: ["datafn/*"]\n',
+      "datafn/extra-json/package.json5": "{ name: 'example-json' }\n",
+      "datafn/extra-yaml/package.yaml": "name: example-yaml\n",
+      "datafn/fixtures/linked/package.yaml": "name: example-linked\n",
+    },
+    links: { "datafn/linked": "fixtures/linked" },
+  });
+  assert.deepEqual(await findings(root), [
+    `datafn/extra-json/package.json5 ${RULES.workspacePackage}`,
+    `datafn/extra-yaml/package.yaml ${RULES.workspacePackage}`,
+    `datafn/linked ${RULES.workspacePackage}`,
+  ]);
+});
+
 test("an unlisted top-level directory fails, naming the directory and the rule", (t) => {
   const result = run(fixture(t, { files: { "flowfn/core/index.ts": "export {};\n" } }));
   assert.equal(result.status, 1);
@@ -791,6 +811,24 @@ test("npm aliases in overrides, including nested ones, count as dependencies on 
       overrides: { nanoid: "npm:@flowfn/core@1", zod: "3.0.0", react: { ".": "npm:flowfn@2", scheduler: "npm:@flowfn/scheduler" } },
     }).map(({ name, field }) => `${field} ${name}`),
     ["overrides.nanoid (npm alias) @flowfn/core", "overrides.react.. (npm alias) flowfn", "overrides.react.scheduler (npm alias) @flowfn/scheduler"],
+  );
+});
+
+test("pnpm package extensions count direct dependencies and npm aliases", () => {
+  assert.deepEqual(
+    dependencyNames({
+      packageExtensions: {
+        "next@15": {
+          dependencies: { "flowfn": "1.0.0" },
+          optionalDependencies: { plugin: "npm:@flowfn/core@1" },
+        },
+      },
+    }).map(({ name, field }) => [name, field]),
+    [
+      ["flowfn", "packageExtensions.next@15.dependencies"],
+      ["plugin", "packageExtensions.next@15.optionalDependencies"],
+      ["@flowfn/core", "packageExtensions.next@15.optionalDependencies.plugin (npm alias)"],
+    ],
   );
 });
 

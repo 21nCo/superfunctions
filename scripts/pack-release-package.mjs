@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createReadStream, existsSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { SHIM_FILE, TEMPLATE, bareKind, checkPackedBare, gitFile } from './assert-bare-release.mjs';
 import { REPOS } from './owners.mjs';
@@ -36,9 +39,57 @@ for (const script of ['build', 'test']) {
 // Generated release inputs must already be committed at the immutable tag.
 // In particular, generating registry catalogs here would invalidate their signature.
 const typecheck = manifest.scripts?.typecheck ? 'typecheck' : 'type-check';
-for (const script of ['generate:check', 'build', typecheck, 'test']) {
-  if (manifest.scripts?.[script]) npm('run', script);
+const parent = path.dirname(cwd);
+const parentModules = path.join(parent, 'node_modules');
+const packageModules = path.join(cwd, 'node_modules');
+let linkedModules = false;
+let interrupted;
+let check;
+const useProcessGroup = process.platform !== 'win32';
+const stopCheck = signal => {
+  interrupted ??= signal;
+  if (!check?.pid) return;
+  try {
+    if (useProcessGroup) process.kill(-check.pid, signal);
+    else check.kill(signal);
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+};
+try {
+  // Sibling sources need the isolated install. Keep it below the root so checks
+  // that detect a root workspace installation still take their isolated path.
+  if (parent !== root && cwd !== root && !existsSync(path.join(root, 'node_modules')) && existsSync(packageModules)) {
+    process.on('SIGINT', stopCheck);
+    process.on('SIGTERM', stopCheck);
+    linkedModules = await symlink(packageModules, parentModules, 'junction').then(() => true, error => {
+      if (error.code !== 'EEXIST') throw error;
+      return false;
+    });
+  }
+  for (const script of ['generate:check', 'build', typecheck, 'test']) {
+    if (interrupted) break;
+    if (!manifest.scripts?.[script]) continue;
+    if (!linkedModules) {
+      npm('run', script);
+      continue;
+    }
+    check = spawn('npm', ['run', script], {
+      cwd, stdio: 'inherit', env: { ...process.env, CI: 'true' }, detached: useProcessGroup,
+    });
+    const [status, signal] = await once(check, 'exit');
+    check = undefined;
+    if (!interrupted && status !== 0) throw new Error(`npm run ${script} failed (${signal ?? status})`);
+  }
+} finally {
+  try {
+    if (linkedModules) await unlink(parentModules);
+  } finally {
+    process.off('SIGINT', stopCheck);
+    process.off('SIGTERM', stopCheck);
+  }
 }
+if (interrupted) process.exit(128 + constants.signals[interrupted]);
 // A bare package's front-door test runs on what the tag committed, not on the working tree an install, build or test
 // hook may have changed: a fresh folder holds only the package's committed manifest, re-export files, shim and test
 // (which must be the committed template), npm installs the pinned core and CLI there from the registry, and the test
@@ -75,20 +126,27 @@ if (committedTarget.kind === 'bare') {
 // Run pack lifecycle hooks once; publishing this exact tarball cannot rebuild
 // a different artifact in prepublishOnly/prepare/prepack.
 const destination = await mkdtemp(path.join(tmpdir(), 'npm-release-'));
+const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 // Tarball publication reads its embedded manifest outside the Git checkout.
 // Preserve commit lineage in that artifact without leaving source mutations.
 const gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-let packed;
 try {
   await writeFile(manifestFile, `${JSON.stringify({ ...manifest, gitHead }, null, 2)}\n`);
-  packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--foreground-scripts=false', '--pack-destination', destination], { cwd, encoding: 'utf8' }));
+  execFileSync(pnpm, ['pack', '--pack-destination', destination], { cwd, stdio: 'inherit' });
 } finally {
   await writeFile(manifestFile, manifestSource);
 }
-if (packed.length !== 1 || packed[0].name !== target.name || packed[0].version !== target.version) {
+// Lifecycle hooks can write arbitrary output. Validate the artifact the pack command actually wrote.
+const archives = (await readdir(destination, { withFileTypes: true })).filter(entry => entry.isFile() && entry.name.endsWith('.tgz'));
+if (archives.length !== 1) throw new Error('Expected one packed artifact in the pack directory');
+const tarball = path.join(destination, archives[0].name);
+const packedManifest = JSON.parse(execFileSync('tar', ['-xOf', tarball, 'package/package.json'], { encoding: 'utf8' }));
+if (packedManifest.name !== target.name || packedManifest.version !== target.version || packedManifest.gitHead !== gitHead) {
   throw new Error('Packed artifact identity does not match resolved release target');
 }
-const tarball = path.join(destination, packed[0].filename);
+const hash = createHash('sha512');
+for await (const chunk of createReadStream(tarball)) hash.update(chunk);
+const integrity = `sha512-${hash.digest('base64')}`;
 // A bare package's tarball must still hold what assert-bare-release.mjs checked at the tag commit, whatever the
 // install, build and pack scripts did to the checkout since: whether the slug is bare, its path, its manifest and the
 // shim template all come from the commit, not the working tree.
@@ -104,4 +162,4 @@ if (committed.kind === 'bare') {
   });
 }
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `tarball=${tarball}\n`);
-console.log(JSON.stringify({ ...target, gitHead, tarball, integrity: packed[0].integrity }, null, 2));
+console.log(JSON.stringify({ ...target, gitHead, tarball, integrity }, null, 2));

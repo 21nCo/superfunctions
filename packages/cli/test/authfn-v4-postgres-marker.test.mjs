@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import test from 'node:test';
-import { introspectPostgresMarker, introspectPostgresSchemaObjects } from '../src/utils/introspection.ts';
 import {
   assertPostgresAuthFnMarker, assertPostgresPlanClaims, assertPostgresSingleLineIdentifiers,
 } from '../src/utils/authfn-marker-schema.ts';
 import { incomingForeignKey, markerColumn, postgresMarkerFixture, tokenIndex, tokenIndexObject, tokenSchema, tokenTable } from './helpers/postgres-marker-fixture.mjs';
+
+// The CLI sources import siblings with .js specifiers; load the TypeScript files instead.
+register('data:text/javascript,' + encodeURIComponent(`
+  export const resolve = (specifier, context, next) => next(
+    context.parentURL?.includes('/packages/cli/src/') ? specifier.replace(/^(\\..*)\\.js$/, '$1.ts') : specifier, context);
+`), import.meta.url);
+const { introspectPostgresMarker, introspectPostgresSchemaObjects } = await import('../src/utils/introspection.ts');
 
 const addIndex = { name: tokenIndex, columns: ['grant_id'], unique: false };
 const addMarker = { tableName: tokenTable, action: 'alter', missingColumns: [markerColumn], missingIndexes: [addIndex] };

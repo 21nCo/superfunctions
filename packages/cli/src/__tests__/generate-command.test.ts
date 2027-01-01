@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,14 @@ import { promisify } from 'node:util';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TableSchema } from '@superfunctions/db';
-import { AUTHFN_SCHEMA_VERSION } from '../../../../authfn/core/src/schema.js';
+import { AUTHFN_SCHEMA_VERSION, createCoreTables } from '../../../../authfn/core/src/schema.js';
 import { createOAuthProviderSchema } from '../../../../authfn/oauth-provider/src/store.js';
 import { integer, pgSchema, pgTable, text } from 'drizzle-orm/pg-core';
 import { integer as sqliteInteger, sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
+import { drizzle as sqliteDrizzle } from 'drizzle-orm/better-sqlite3';
+import { drizzleAdapter } from '@superfunctions/db/adapters/drizzle';
+import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { FileMigrationProvider, Kysely, Migrator, PostgresDialect, type KyselyPlugin } from 'kysely';
 import { createPendingMigration } from '../commands/generate.js';
 import type { AdapterConfig } from '../index.js';
@@ -58,7 +63,6 @@ const authFnApiKeyTable = {
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn() }));
 const trackerName = '_superfunctions_schema_versions';
-const sqlite = await import('node:sqlite').catch(() => undefined);
 let postgresAdapter: AdapterConfig | undefined;
 vi.mock('../utils/config.js', async (importOriginal) => {
   const config = await importOriginal<typeof import('../utils/config.js')>();
@@ -354,12 +358,12 @@ describe('generate-migration AuthFn v4 preflight', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  describe.skipIf(!sqlite)('SQLite AuthFn v4 upgrade target', () => {
+  describe('SQLite AuthFn v4 upgrade target', () => {
     const sqliteToken = sqliteTable(tokenTable, { id: sqliteText('id').primaryKey() });
     const sqliteTracker = sqliteTable(trackerName, { namespace: sqliteText('namespace').primaryKey(), version: sqliteInteger('version') });
 
-    function sqliteFixture({ version = 3, adapterSeesTracker = true, withAll = true } = {}) {
-      const db = new sqlite!.DatabaseSync(':memory:');
+    function sqliteFixture({ version = 3, adapterSeesTracker = true, filename = ':memory:' } = {}) {
+      const db = new DatabaseSync(filename);
       if (version > 0) {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT);
           INSERT INTO ${trackerName} (namespace, version) VALUES ('${authNamespace}', ${version});
@@ -377,9 +381,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
         dialect: 'sqlite',
         adapter: { initialize, getSchemaVersion: async (namespace: string) => namespace === authNamespace && adapterSeesTracker ? read() : 0 },
         // better-sqlite3's Database has prepare() but no all().
-        rawConnection: withAll
-          ? { prepare: (sql: string) => db.prepare(sql), all: (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params as []) }
-          : { prepare: (sql: string) => db.prepare(sql) },
+        rawConnection: { prepare: (sql: string) => db.prepare(sql) },
         close,
       });
       return { db, read, catalog: () => JSON.stringify(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()) };
@@ -411,7 +413,7 @@ describe('generate-migration AuthFn v4 preflight', () => {
     });
 
     it('generates the verified v3-to-v4 upgrade, previews it in a dry run, and the file applies once', async () => {
-      const { db, read } = sqliteFixture({ withAll: false });
+      const { db, read } = sqliteFixture();
       try {
         // Generic introspection reads every table, including one whose name needs quoting.
         db.exec('CREATE TABLE "test order-items" (id TEXT)');
@@ -488,6 +490,270 @@ describe('generate-migration AuthFn v4 preflight', () => {
         db.exec(`CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`);
         db.exec(content);
         expect(read()).toBe(4);
+      } finally {
+        db.close();
+      }
+    });
+
+    const createTracker = `CREATE TABLE ${trackerName} (namespace TEXT PRIMARY KEY, version INTEGER, updated_at TEXT)`;
+
+    async function withRealSQLite(
+      table: NonNullable<AdapterConfig['drizzle']>['schemaVersionsTable'],
+      run: (driver: Database.Database, adapter: ReturnType<typeof drizzleAdapter>) => Promise<void>,
+    ) {
+      const filename = path.join(testDir, 'fresh.sqlite');
+      const { db } = sqliteFixture({ version: 0, filename });
+      db.close();
+      const driver = new Database(filename, { fileMustExist: true });
+      try {
+        postgresAdapter!.drizzle!.schemaVersionsTable = table;
+        const adapter = drizzleAdapter({ db: sqliteDrizzle(driver), dialect: 'sqlite', schemaVersionsTable: table });
+        connect.mockResolvedValue({ adapter, dialect: 'sqlite', rawConnection: driver, close });
+        await run(driver, adapter);
+      } finally {
+        driver.close();
+      }
+    }
+
+    it('generates on a real SQLite connection without a configured tracker', () =>
+      withRealSQLite(undefined, async (driver) => {
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(stdout).toContain('Current version: not installed');
+        expect(fs.readdirSync(migrationsDir)).toEqual([expect.stringMatching(/_tenant_auth_v4\.sql$/)]);
+        expect(driver.prepare('SELECT name FROM sqlite_schema').all()).toEqual([]);
+      }));
+
+    it('refuses two fresh AuthFn namespaces with colliding indexes without a configured tracker', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = createCoreTables();
+        const { stderr } = await runCli({ mixed: false, setup: "authfn({ namespace: 'second_auth' });" });
+        expect(stderr).toMatch(/index idx_authfn_users_primary_email.*conflicts with a pending claim/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(driver.prepare('SELECT name FROM sqlite_schema').all()).toEqual([]);
+      }));
+
+    async function generateDefaultSQLiteMigration() {
+      const { stderr } = await runCli({ mixed: false });
+      expect(stderr).toBe('');
+      expect(process.exitCode).toBeUndefined();
+      const files = fs.readdirSync(migrationsDir);
+      expect(files).toEqual(['1700000000000_tenant_auth_v4.sql']);
+      const file = path.join(migrationsDir, files[0]);
+      const sql = fs.readFileSync(file, 'utf8');
+      fs.unlinkSync(file);
+      const digest = createHash('sha256').update(JSON.stringify([files[0], sql])).digest('hex');
+      return { sql, digest };
+    }
+
+    it('preserves single-namespace default SQLite migration output on new and existing AuthFn databases', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = createCoreTables();
+        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+
+        const fresh = await generateDefaultSQLiteMigration();
+        driver.exec(createTracker);
+        driver.exec(fresh.sql);
+        // Without a configured tracker the adapter reads zero. Keep the AuthFn tables and model an untracked install.
+        driver.exec(`DELETE FROM ${trackerName}`);
+        const existing = await generateDefaultSQLiteMigration();
+        // Digests capture the filename and exact migration bytes produced on dev.
+        expect([fresh.digest, existing.digest]).toEqual([
+          'd54d2dc228b58728dbd493c8d60ebfad3edf2bf4c49e6bb113ae763e1c91cc3f',
+          '9637abcca115b7e182334568151227e8ea163b1e3f339cb6d0697b243a212062',
+        ]);
+      }));
+
+    it('keeps the default SQLite migration for an existing AuthFn table with ASCII case differences', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = createCoreTables();
+        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+        const { sql } = await generateDefaultSQLiteMigration();
+        driver.exec(createTracker);
+        driver.exec(sql.replaceAll('tenant_auth_users', 'TENANT_AUTH_USERS'));
+        driver.exec(`DELETE FROM ${trackerName};
+          INSERT INTO TENANT_AUTH_USERS (id, created_at, updated_at) VALUES ('test-user', 0, 0)`);
+        const catalog = driver.prepare('SELECT * FROM sqlite_schema ORDER BY name');
+        const before = catalog.all();
+
+        const first = await generateDefaultSQLiteMigration();
+        expect(first.digest).toBe('93b85e2ea56da92b8eb8a058d68cebeb8cc3096a344b91ea49729e4916117a61');
+        expect(await generateDefaultSQLiteMigration()).toEqual(first);
+        expect(catalog.all()).toEqual(before);
+
+        driver.exec(first.sql);
+        expect(catalog.all()).toEqual(before);
+        expect(driver.prepare('SELECT id FROM TENANT_AUTH_USERS').all()).toEqual([{ id: 'test-user' }]);
+      }));
+
+    it.each([
+      { scenario: 'a non-unique index', kind: 'INDEX', keys: 'primary_email, id' },
+      { scenario: 'different index columns', kind: 'UNIQUE INDEX', keys: 'primary_email' },
+      { scenario: 'reordered index columns', kind: 'UNIQUE INDEX', keys: 'id, primary_email' },
+      { scenario: 'a partial index', kind: 'UNIQUE INDEX', keys: 'primary_email, id', predicate: ' WHERE primary_email IS NOT NULL' },
+    ])('refuses $scenario on a case-only SQLite table', ({ kind, keys, predicate = '' }) =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [{
+          ...authFnTables[0],
+          indexes: [{ name: 'idx_authfn_users_primary_email', fields: ['primaryEmail', 'id'], unique: true }],
+        }];
+        driver.exec(`${createTracker};
+          CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY, primary_email TEXT);
+          INSERT INTO TENANT_AUTH_USERS VALUES ('test-user', 'test@example.test');
+          CREATE ${kind} IDX_AUTHFN_USERS_PRIMARY_EMAIL ON TENANT_AUTH_USERS (${keys})${predicate}`);
+        const catalog = driver.prepare('SELECT * FROM sqlite_schema ORDER BY name');
+        const before = catalog.all();
+
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toContain('IDX_AUTHFN_USERS_PRIMARY_EMAIL on TENANT_AUTH_USERS must be unique on (primary_email, id) with no WHERE clause');
+        expect(stderr).toContain('The AuthFn version is not recorded');
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(catalog.all()).toEqual(before);
+        expect(driver.prepare('SELECT id FROM TENANT_AUTH_USERS').all()).toEqual([{ id: 'test-user' }]);
+        expect(driver.prepare(`SELECT * FROM ${trackerName}`).all()).toEqual([]);
+      }));
+
+    it('refuses a case-only AuthFn table missing a required column even without indexes', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [authFnTables[1]];
+        driver.exec('CREATE TABLE TENANT_AUTH_SESSIONS (id TEXT PRIMARY KEY)');
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toMatch(/TENANT_AUTH_SESSIONS.*missing column user_id/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+      }));
+
+    it('refuses a case-only AuthFn table missing optional columns', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [{
+          ...authFnTables[0],
+          fields: {
+            ...authFnTables[0].fields,
+            displayName: { type: 'string', required: false, fieldName: 'display_name' },
+          },
+        }];
+        driver.exec(`${createTracker}; CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY)`);
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toContain('Table TENANT_AUTH_USERS is missing columns primary_email, display_name.');
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(driver.prepare(`SELECT * FROM ${trackerName}`).all()).toEqual([]);
+      }));
+
+    it('checks a case-only AuthFn table beside a table named pragma_table_xinfo', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [authFnTables[0]];
+        driver.exec(`
+          CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY, primary_email TEXT);
+          CREATE TABLE pragma_table_xinfo (id TEXT PRIMARY KEY);
+        `);
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toBe('');
+        expect(process.exitCode).toBeUndefined();
+        expect(fs.readdirSync(migrationsDir)).toEqual([expect.stringMatching(/_tenant_auth_v4\.sql$/)]);
+      }));
+
+    it('refuses a mismatched fresh AuthFn table mapping on default SQLite', () =>
+      withRealSQLite(undefined, async () => {
+        postgresAdapter!.drizzle!.schema = {
+          oauth_provider_tokens: sqliteTable('test_custom_tokens', { id: sqliteText('id') }),
+        };
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toMatch(/oauth_provider_tokens to table test_custom_tokens.*tenant_auth_oauth_provider_tokens/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+      }));
+
+    it.each([false, true])('refuses two claims for the same existing SQLite table with a sibling namespace = %s', (mixed) =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = authFnTables;
+        if (mixed) plugFnCliTables = [{ ...authFnTables[0], modelName: 'auth_users' }];
+        else authFnCliTables = [...authFnCliTables, { ...authFnTables[0], modelName: 'tenant_auth_users' }];
+        driver.exec('CREATE TABLE TENANT_AUTH_USERS (id TEXT PRIMARY KEY, primary_email TEXT)');
+        const catalog = driver.prepare('SELECT * FROM sqlite_schema ORDER BY name');
+        const before = catalog.all();
+        const { stderr } = await runCli({ mixed, plugNamespace: 'tenant' });
+        expect(stderr).toMatch(/table tenant_auth_users.*conflicts with.*(?:existing table|pending claim)/);
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(catalog.all()).toEqual(before);
+      }));
+
+    it('keeps non-ASCII SQLite identifiers distinct', () =>
+      withRealSQLite(undefined, async (driver) => {
+        authFnCliTables = [authFnApiKeyTable];
+        driver.exec('CREATE TABLE tenant_auth_api_Keys (id TEXT PRIMARY KEY)');
+        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+        const { sql } = await generateDefaultSQLiteMigration();
+        expect(sql).toContain('CREATE TABLE IF NOT EXISTS tenant_auth_api_keys (');
+        driver.exec('CREATE INDEX idx_authfn_api_keys_user_id_created_at ON tenant_auth_api_Keys (id)');
+        const { stderr } = await runCli({ mixed: false });
+        expect(stderr).toMatch(/index idx_authfn_api_keys_user_id_created_at.*conflicts with.*on tenant_auth_api_Keys/);
+        expect(fs.readdirSync(migrationsDir)).toEqual([]);
+      }));
+
+    it.each(['the same run', 'an earlier run'])('refuses a fresh AuthFn index already claimed in %s', (when) =>
+      withRealSQLite(sqliteTracker, async (driver, adapter) => {
+        driver.exec(createTracker);
+        authFnCliTables = createCoreTables();
+        const sibling = 'second_auth';
+        if (when === 'an earlier run') {
+          expect((await runCli({ mixed: false })).stderr).toBe('');
+          const [file] = fs.readdirSync(migrationsDir);
+          driver.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+          expect(await adapter.getSchemaVersion(authNamespace)).toBe(4);
+        }
+        const before = driver.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+        const files = fs.existsSync(migrationsDir) ? fs.readdirSync(migrationsDir) : [];
+        const { stdout, stderr } = await runCli({ mixed: false, setup: `authfn({ namespace: '${sibling}' });` });
+        expect(stderr).toMatch(/index idx_authfn_users_primary_email.*(?:second_auth|tenant_auth)/);
+        expect(process.exitCode).toBe(1);
+        expect(stdout).not.toMatch(/Generated:|File:/);
+        expect(fs.existsSync(migrationsDir) ? fs.readdirSync(migrationsDir) : []).toEqual(files);
+        expect(driver.prepare('SELECT * FROM sqlite_schema ORDER BY name').all()).toEqual(before);
+        expect(await adapter.getSchemaVersion(sibling)).toBe(0);
+      }));
+
+    it('refuses a sibling whose version read fails with the tracker present', async () => {
+      const { db, catalog } = sqliteFixture({ version: 0 });
+      try {
+        db.exec(createTracker);
+        plugFnCliTables = [{ modelName: 'test_sibling_item', fields: { id: { type: 'string', required: true } } }];
+        const connection = await connect.getMockImplementation()!();
+        connection.adapter.getSchemaVersion = vi.fn(async (namespace: string) => {
+          if (namespace !== authNamespace) throw new Error('test sibling read denied');
+          return 0;
+        });
+        const before = catalog();
+        const { stderr } = await runCli({ mixed: true });
+        expect(stderr).toContain('test sibling read denied');
+        expect(process.exitCode).toBe(1);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(catalog()).toBe(before);
+      } finally {
+        db.close();
+      }
+    });
+
+    it.each([
+      { message: 'test version tracker read denied', version: 0 },
+      { message: 'no such table: unrelated_table', version: 0 },
+      { message: `no such table: ${trackerName}`, version: 3 },
+    ])('refuses a failed version read ($message) with physical version $version', async ({ message, version }) => {
+      const { db, catalog, read } = sqliteFixture({ version });
+      try {
+        const connection = await connect.getMockImplementation()!();
+        connection.adapter.getSchemaVersion = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code: 'SQLITE_ERROR' }));
+        const before = catalog();
+        const { stdout, stderr } = await runCli({ mixed: false });
+        expect(stderr).toContain(message);
+        expect(process.exitCode).toBe(1);
+        expect(stdout).not.toMatch(/File:|Introspecting/);
+        expect(fs.existsSync(migrationsDir)).toBe(false);
+        expect(read()).toBe(version);
+        expect(catalog()).toBe(before);
       } finally {
         db.close();
       }

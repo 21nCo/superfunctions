@@ -1,6 +1,6 @@
 import { SendfnDatabaseAdapter, FindSuppressionParams } from '../database/adapter';
 import { ValidationError } from 'sendfn/errors';
-import { SuppressionList, AddSuppressionParams, SuppressionCheckResult } from '../types';
+import type { SuppressionList, AddSuppressionParams, SuppressionCheckResult } from '../server-types';
 
 export class SuppressionManager {
   constructor(

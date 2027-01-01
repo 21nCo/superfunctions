@@ -21,7 +21,7 @@
         "$TURBO_ROOT$/billfn/provider-apple/src/**",
         "$TURBO_ROOT$/billfn/*/package.json",
         "$TURBO_ROOT$/billfn/swift-bridge/src/**",
-        "$TURBO_ROOT$/package-lock.json"
+        "$TURBO_ROOT$/scripts/workspace-lock.mjs"
       ]
     }
   }

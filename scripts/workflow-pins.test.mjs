@@ -100,7 +100,7 @@ test('the UIFn version bump installs and checks unless it finds that nothing it 
   for (const step of [checkout, merge, scope]) assert.doesNotMatch(step, /^ +if:/m);
   assert.match(merge, /echo "UIFN_BASE=\$B" >> "\$GITHUB_ENV"$/);
   assert.match(scope, /^ +id: changes\n +run: node scripts\/verify-uifn-version-bump\.mjs --affected --base "\$UIFN_BASE" >> "\$GITHUB_OUTPUT" \|\| echo "affected=true" >> "\$GITHUB_OUTPUT"$/m);
-  assert.equal(checks.length, 5);
+  assert.equal(checks.length, 6);
   for (const step of checks) assert.match(step, /^name: .+\n +if: steps\.changes\.outputs\.affected != 'false'\n/);
 });
 

@@ -1,9 +1,9 @@
-import content, { previewOrigin } from "virtual:superfunctions-docs";
+import content, { publicOrigin } from "virtual:superfunctions-docs";
 import { buildLlmsTxtArtifacts } from "@docsfn/core";
 import { createDocsSiteRuntime } from "../../../../scripts/docs-site/runtime";
 import docsConfig from "../../../docsfn.config.mjs";
 
-const config = { ...docsConfig, site: { ...docsConfig.site, canonicalUrl: previewOrigin } };
+const config = { ...docsConfig, site: { ...docsConfig.site, canonicalUrl: publicOrigin } };
 export const { loadDocsSiteSource, getCompiledDocsPage } = createDocsSiteRuntime(config, content, {});
 
 // DocsFn ends its introduction with a pointer to an MCP server and a manifest, which this site does not have.

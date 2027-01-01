@@ -37,7 +37,7 @@ type TrialStorage = {
     deps: TrialDeps, provider: BillingProviderName, subscriptionId?: string, chargeId?: string, checkoutId?: string
   ) => Promise<BillFnCheckoutSession | null>;
   replacedReferencesOf: (deps: TrialDeps, subscription: BillFnSubscription) => Promise<string[]>;
-  checkoutMatchesVerifiedState: (deps: TrialDeps, provider: BillingProviderName, state: BillFnVerifiedBillingState, checkout: BillFnCheckoutSession) => boolean;
+  checkoutMatchesVerifiedState: (deps: TrialDeps, provider: BillingProviderName, state: BillFnVerifiedBillingState, checkout: BillFnCheckoutSession) => Promise<boolean>;
   providerReportedProducts: (provider: BillingProviderName, state: BillFnVerifiedBillingState) => string[];
   isImportPending: (subscription: BillFnSubscription) => boolean;
 };
@@ -222,7 +222,7 @@ async function findTrialCheckout(
   // builds wrote offers without one: those count while the catalog still names their price.
   const offer = await findTrialOffer(deps, storage, checkout, allowUnavailable);
   const matches = offer?.providerProductId === undefined
-    ? storage.checkoutMatchesVerifiedState(deps, provider, state, checkout)
+    ? await storage.checkoutMatchesVerifiedState(deps, provider, state, checkout)
     : state.providerProductId === checkout.priceId || storage.providerReportedProducts(provider, state).includes(offer.providerProductId);
   if (matches) return { checkout };
   return offer ? { unproven: checkout } : {};

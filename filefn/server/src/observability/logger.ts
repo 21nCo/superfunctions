@@ -13,11 +13,14 @@ export interface Logger {
 }
 
 /**
- * Reports a failure at the most severe level whose sink takes it. Never throws,
- * so the failure itself always reaches the caller.
+ * Reports a failure at the most severe level whose sink takes it, or a message
+ * at the first of `levels` that does. Never throws, so the failure itself
+ * always reaches the caller.
  */
-export function reportError(logger: Partial<Logger>, message: string, context?: LogContext): void {
-  for (const level of ['error', 'warn', 'info', 'debug'] as const) {
+export function reportError(
+  logger: Partial<Logger>, message: string, context?: LogContext, levels: (keyof Logger)[] = ['error', 'warn', 'info', 'debug'],
+): void {
+  for (const level of levels) {
     if (!logger[level]) continue;
     try {
       const sent: unknown = logger[level](message, context);

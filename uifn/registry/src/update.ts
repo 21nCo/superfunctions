@@ -27,6 +27,7 @@ export interface UpdateResult {
 
 function runUpdate(options: UpdateOptions): UpdateResult {
   const registry = buildRegistry();
+  if (!registry.ok) return { ok: false, dryRun: Boolean(options.dryRun), updated: [], errors: registry.errors };
   assertContainedPath(options.rootDir, '.uifn/registry.lock');
   const snapshot = readLockSnapshot(options.rootDir, { catalogSha256: registry.trust.catalogSha256, signatureKeyId: registry.trust.keyId });
   const { lockfile } = snapshot;

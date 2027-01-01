@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.53
+
+- Update exact UIfn pins for `@uifn/core` 0.0.54; no code changes.
+
+## 0.0.52
+
+- Update the exact Core dependency to 0.0.53.
+
+## 0.0.51
+
+- Update exact UIfn dependency pins for this release.
+
+## 0.0.50
+
+- Update exact UIfn dependency pins for this release.
+
 ## 0.0.49
 
 - Update exact UIfn dependency pins for the scroll-area scrollbars.

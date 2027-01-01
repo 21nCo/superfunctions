@@ -1,6 +1,6 @@
 {
   "name": "@secfn/core",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Core contracts, encryption, scanning, and schema primitives for SecFn",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,14 +13,11 @@
     "./id": {
       "types": "./dist/id.d.ts",
       "default": "./dist/id.js"
-    },
-    "./redaction": {
-      "types": "./dist/redaction/index.d.ts",
-      "default": "./dist/redaction/index.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -61,7 +58,7 @@
     "vitest": "^3.2.4"
   },
   "peerDependencies": {
-    "@superfunctions/db": "^0.3.0 || ^0.4.0"
+    "@superfunctions/db": "^0.3.0 || ^0.4.0 || ^0.5.0 || ^0.6.0"
   },
   "bugs": {
     "url": "https://github.com/21nCo/superfunctions/issues"

@@ -93,8 +93,39 @@ import { ReActAgent } from "langfn/agents";
 See [COMPATIBILITY.md](../COMPATIBILITY.md) for first-party provider support across completion, chat, streaming, tools,
 embeddings, and evaluation.
 
-CLI schema discovery is not supported: this package does not export the shared `getSchema` contract. Hosts must
-provision adapter tables explicitly.
+Import `getSchema()` to describe the tables for the optional `TraceStorage`, `PromptRegistry`, `ResponseCache`,
+and `DbVectorStore` helpers. It returns `{ version, schemas }` without a database. Pass the result to your
+app's migration setup and use `include` to choose only the storage you use.
+
+```typescript
+import { getSchema } from "langfn";
+import { TraceStorage } from "langfn/observability";
+
+export const traceSchema = getSchema({ include: ["traces"] });
+// After provisioning the tables and creating your adapter:
+const traceStorage = new TraceStorage(db, { feedbackIds: true });
+```
+
+Omit `include` for all six tables.
+
+| Part | Tables | What they store |
+| --- | --- | --- |
+| `traces` | `langfn_traces`, `langfn_trace_spans`, `langfn_trace_feedback` | Traces, spans, and feedback with fractional ratings |
+| `prompts` | `langfn_prompts` | Versioned prompt templates |
+| `cache` | `langfn_cache` | Cached responses with expiry times in seconds |
+| `documents` | `langfn_documents` | Documents and embeddings for the reference vector store |
+
+Pass your configured adapter as the first constructor argument. When defining ORM mappings, use the
+physical column names `token_usage` for trace `usage` and `cache_key` for cache `key`.
+Enable `feedbackIds` with the generated trace tables. Trace IDs must be unique across tenants within a table.
+
+The `getSchema()` tables are tested with the Drizzle adapter on SQLite, PostgreSQL, and MySQL.
+The generated schema declares a 255-character limit for indexed strings. On MySQL, keys must not end
+in a blank. MySQL truncates trailing blanks beyond 255 characters without an error, even in strict mode.
+The PostgreSQL and SQLite migrations use `TEXT` without that character limit.
+
+On MySQL, widen `input`, `output`, `content`, and `template` to `LONGTEXT` if you store text over 64 KB.
+MySQL's usual case-insensitive collation treats keys and scope IDs that differ only by letter case as equal.
 
 ## Documentation
 

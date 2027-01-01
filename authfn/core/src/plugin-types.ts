@@ -218,8 +218,8 @@ export interface AuthFnIdentityPlacement {
 }
 
 export interface AuthFnIdentityPlacementDirectoryAdapter {
-  /** Strongly consistent with every successful claim and epoch transition. */
-  get(identityKey: string): Promise<AuthFnIdentityPlacement | null>;
+  /** Strongly consistent. When requested, throw if a present record cannot be read. */
+  get(identityKey: string, options?: { rejectUnreadable?: boolean }): Promise<AuthFnIdentityPlacement | null>;
   /** Globally atomic across every gateway writer for the same identity key. */
   putIfAbsent(placement: AuthFnIdentityPlacement): Promise<{
     inserted: boolean;

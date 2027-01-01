@@ -12,14 +12,20 @@ on:
     paths:
       - "packages/db/**"
       - "packages/observability/**"
-      - "package-lock.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/db-postgres.yml"
   pull_request:
     branches: [dev, next, main]
     paths:
       - "packages/db/**"
       - "packages/observability/**"
-      - "package-lock.json"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".pnpmfile.cjs"
       - ".github/workflows/db-postgres.yml"
 
 permissions:
@@ -59,24 +65,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          standalone: true
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
 
       - name: Install the db workspace and its workspace dependencies from the root lockfile
         run: >-
-          npm ci --ignore-scripts --include-workspace-root=false
-          --workspace @superfunctions/observability
-          --workspace @superfunctions/db
+          pnpm install --frozen-lockfile --ignore-scripts --filter=@superfunctions/observability... --filter=@superfunctions/db...
 
       - name: Build trusted native bindings
-        run: npm rebuild esbuild better-sqlite3
-
-      - name: Ensure Rollup native package
-        run: node scripts/ci-install-rollup-native.mjs
+        run: pnpm --recursive rebuild esbuild better-sqlite3
 
       - name: Build workspace dependencies
         run: |

@@ -1,5 +1,12 @@
 <script lang="ts">
   import { createDocsSearchRuntime, type DocsSearchRuntimeResultItem } from "@docsfn/core/search-runtime";
+  import type { DocsSearchEngineAdapter } from "@docsfn/core/search-adapter";
+  import { untrack } from "svelte";
+
+  const { searchAdapters, emptyMessage = "0 results" }: {
+    searchAdapters?: DocsSearchEngineAdapter[];
+    emptyMessage?: string;
+  } = $props();
 
   let dialog: HTMLDialogElement;
   let input: HTMLInputElement;
@@ -16,6 +23,7 @@
   let failure = $state("");
   let requestId = 0;
   const runtime = createDocsSearchRuntime({
+    searchAdapters: untrack(() => searchAdapters),
     loadArtifact: async () => {
       const response = await fetch("/docs/search.json");
       if (!response.ok) throw new Error("Could not load documentation search.");
@@ -104,7 +112,7 @@
     </div>
     <label for="docs-search-query">Search terms</label>
     <input id="docs-search-query" bind:this={input} value={query} oninput={(event) => { query = event.currentTarget.value; void search(); }} type="search" autocomplete="off" placeholder="Search documentation…" />
-    <p role="status">{failure ? "" : pending ? "Searching…" : query.trim() ? `${results.length} results` : "Enter a term to search."}</p>
+    <p role="status">{failure ? "" : pending ? "Searching…" : !query.trim() ? "Enter a term to search." : results.length ? `${results.length} results` : emptyMessage}</p>
     {#if failure}<p role="alert">{failure}</p>{/if}
     <ul>
       {#each results as result (`${result.id}:${result.path}`)}

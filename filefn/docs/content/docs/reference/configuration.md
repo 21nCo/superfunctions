@@ -7,7 +7,7 @@ description: Every option in FileFnConfig — types, defaults, and effects.
 
 Declare the schema with `filefn({ namespace, relatedPaging })`, then pass the runtime options to
 `fileApp.createServer({ database, storage, ... })`. Both declaration options are optional. Set `relatedPaging: true`
-to declare the relation and indexes used by the built-in related list read. See [DB adapters](../adapters/db).
+to declare the relation and indexes used by the built-in related list read. See [DB adapters](https://filefn.com/docs/adapters/db).
 
 The deprecated `createFileFn(config: FileFnConfig)` still takes `namespace` and runtime options in one object.
 It accepts `database` or the deprecated `db` alias. Passing both requires the same adapter instance, and omitting
@@ -41,9 +41,9 @@ Policies can also be added at runtime via `fileFn.definePolicy(name, policy)`.
 | --- | --- | --- | --- |
 | `authorizer` | `Authorizer` | Built-in rules | Any explicit authorizer, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. |
 | `listScanLimit` | `number` | `500` | Row budget for one list request: with an `authorizer`, the most files it is asked about; with the built-in rules, the most rejected rows, including rows whose grants were revoked. A page can end early at this limit. |
-| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](/docs/core-concepts/visibility#listing). |
+| `listCursorKey` | `string \| Uint8Array` | — | Secret of at least 32 bytes that seals list cursors. Required with an `authorizer`; `createFileFn` throws without it. Optional with the built-in rules, where it seals continuations after rejected rows. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing). |
 
-Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](/docs/core-concepts/visibility#listing).
+Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, public files and matching read grants. Grants work with this configuration and `GET /` uses [bounded listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing).
 
 ## Quota
 
@@ -78,7 +78,7 @@ Omit `authorizer` to use the built-in rules for ownership, tenant-shared files, 
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `dedup.enabled` | `boolean` | `false` | Content-addressable storage. |
+| `dedup.enabled` | `boolean` | `false` | Records a SHA-256 checksum for each upload. Does not share stored copies in this version. |
 | `processing.enabled` | `boolean` | `false` | Run processors after upload. |
 | `processing.processors` | `Processor[]` | `[]` | Processors to register. |
 | `processing.flowFn` | `FlowFnProvider` | undefined | Queue provider for async processing; FileFn enqueues on `getQueue("filefn.processing")`. |
@@ -147,4 +147,4 @@ const fileFn = fileApp.createServer({
 
 ## See also
 
-- [SDKs › Server](../sdk/server) — annotated API.
+- [SDKs › Server](https://filefn.com/docs/sdk/server) — annotated API.

@@ -71,8 +71,8 @@ Bun.serve({ port: 3000, fetch: app.fetch });
 
 ## See also
 
-- [Quickstart › Bun](../quickstart/bun) — minimal version.
+- [Quickstart › Bun](https://filefn.com/docs/quickstart/bun) — minimal version.
 
 ## Schema setup
 
-Generate the Drizzle table definitions in `./schema` and namespace-import them as `schema`; the CLI emits individual table exports. Pass that namespace to `drizzle(..., { schema })` and apply matching SQL migrations before starting the server. The adapter requires both the runtime table registry and provisioned SQL tables. See [schema setup](/docs/adapters/db#schema-and-migrations); include every library sharing the adapter and use the same dialect and namespace.
+Generate the Drizzle table definitions in `./schema` and namespace-import them as `schema`; the CLI emits individual table exports. Pass that namespace to `drizzle(..., { schema })` and apply matching SQL migrations before starting the server. The adapter requires both the runtime table registry and provisioned SQL tables. See [schema setup](https://filefn.com/docs/adapters/db#schema-and-migrations); include every library sharing the adapter and use the same dialect and namespace.

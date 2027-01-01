@@ -1,5 +1,6 @@
 import { SendfnDatabaseAdapter } from '../database/adapter';
-import { RegisterDeviceParams, DeviceToken, Platform } from '../types';
+import type { DeviceToken } from '../server-types';
+import type { RegisterDeviceParams, Platform } from '../types';
 import { ValidationError } from 'sendfn/errors';
 
 export class DeviceTokenManager {

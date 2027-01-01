@@ -34,9 +34,9 @@ Read with `resolveStorageTarget(policy)` and `resolveArtifactStorageTarget(polic
 
 FileFn records the target of each uploaded or imported version. The file keeps its original policy even if a replacement used a different target. Downloads, processing, object reuse, and deletion use the version's recorded target.
 
-Versions stored before [schema version 3](../reference/schema#upgrade-to-schema-version-3) keep following the file policy while their target is null. See [Using a different store for new uploads](../reference/schema#using-a-different-store-for-new-uploads). Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
+Versions stored before [schema version 3](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/reference/schema.md#upgrade-to-schema-version-3) keep following the file policy while their target is null. See [Using a different store for new uploads](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/reference/schema.md#using-a-different-store-for-new-uploads). Leave a named target configured as long as versions still use it. If a routed adapter no longer has the recorded target, downloads and file deletion fail with `FILEFN_STORAGE_TARGET_NOT_CONFIGURED` until the target is restored.
 
-New multipart sessions also record the target name where the upload started. Keep that name mapped to its original bucket until FileFn finishes cleaning up the sessions that recorded it. See [expiry cleanup](../sdk/server#expired-upload-sessions).
+New multipart sessions also record the target name where the upload started. Keep that name mapped to its original bucket until FileFn finishes cleaning up the sessions that recorded it. See [expiry cleanup](https://filefn.com/docs/sdk/server#expired-upload-sessions).
 
 ## How the adapter sees it
 

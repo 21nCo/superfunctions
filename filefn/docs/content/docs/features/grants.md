@@ -5,11 +5,11 @@ description: Per-user / per-tenant permission grants — read, write, delete, sh
 
 # Grants
 
-See [Core Concepts › Grants](../core-concepts/grants) for the conceptual overview. This page is the operator-facing reference.
+See [Core Concepts › Grants](https://filefn.com/docs/core-concepts/grants) for the conceptual overview. This page is the operator-facing reference.
 
 ## Enabling
 
-Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](/docs/core-concepts/visibility#listing).
+Grants are available by default. With `authorizer` omitted, the TypeScript server uses the built-in rules for ownership, tenant-shared files, public files and read grants that name the caller's user or tenant, with bounded file listing. Role grants are not matched by the built-in rules; use `createDefaultAuthorizer` (below) for them. Passing any `authorizer`, including `createDefaultAuthorizer`, selects the custom list path and requires `listCursorKey`. See [Listing](https://github.com/21nCo/superfunctions/blob/dev/filefn/docs/content/docs/core-concepts/visibility.md#listing).
 
 To use the grants-aware default authorizer explicitly (for example, for role grants or to compose it with your own rules), pass it in:
 
@@ -93,4 +93,4 @@ const authorizer = composeAuthorizers([
 
 ## See also
 
-- [Recipes › Tenant isolation](../recipes/tenant-isolation).
+- [Recipes › Tenant isolation](https://filefn.com/docs/recipes/tenant-isolation).

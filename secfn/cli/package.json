@@ -1,10 +1,13 @@
 {
   "name": "@secfn/cli",
-  "version": "0.0.2",
+  "version": "0.0.6",
   "description": "SecFn CLI for security scanning and runtime env workflows",
   "type": "module",
   "bin": {
     "secfn": "./dist/cli.js"
+  },
+  "frontDoorCli": {
+    "checksExpectedVersion": true
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -25,8 +28,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@secfn/core": "0.0.5",
-    "@secfn/runtime": "0.0.2"
+    "@secfn/core": "0.0.6",
+    "@secfn/runtime": "0.0.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

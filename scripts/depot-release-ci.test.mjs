@@ -264,7 +264,7 @@ test('ci.yml stops its copies exactly for the pull requests Depot CI checks, and
   // While they are stopped, Plan runs no check: only its setup and the package selection.
   const steps = jobBlock(source, 'plan').split(/^ {6}- name: /m).slice(1);
   const always = steps.filter(step => !step.includes("\n        if: env.SELECT_ONLY != 'true'\n")).map(step => step.split('\n')[0]);
-  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Refresh common target branches', 'Decide whether this push was already tested', 'Set the completion report ID', 'Build CI plan']);
+  assert.deepEqual(always, ['Checkout', 'Setup Node.js', 'Install the locked YAML reader', 'Refresh common target branches', 'Decide whether this push was already tested', 'Set the completion report ID', 'Build CI plan']);
 });
 
 test('GitHub and Depot route required checks for pull requests and queue commits during the overlap', () => {
@@ -601,6 +601,17 @@ test('each check of the JavaScript job runs in exactly one part of a long run, a
     assert.ok(runs(step, one[0]), name);
   }
   assert.match(stepOf(job, 'Test'), /turbo run test --concurrency="\$TEST_CONCURRENCY" --summarize \$\{\{ matrix\.part\.test_filters \}\}/);
+});
+
+test('Chromium is installed for a filter that selects dependents, not for exact filters without ProbeFn', () => {
+  const step = stepOf(jobBlock(source, 'javascript'), 'Install Chromium for ProbeFn tests');
+  const installs = test_filters => stepRuns(step, {
+    github: { event_name: 'merge_group' }, env: { CI_TURBO_CONTINUE: '' }, steps: {}, status: 'success',
+    needs: { plan: { outputs: { has_js_test: 'true' } } }, matrix: { part: { tests: true, test_filters } },
+  });
+  // The root package.json depends on BillFn, and Turbo counts every workspace, ProbeFn too, as a dependent of the root.
+  assert.equal(installs('--filter=..../billfn/core --filter=..../billfn/client --filter=!./devfn/core'), true);
+  assert.equal(installs('--filter=./billfn/core --filter=./billfn/client'), false);
 });
 
 test('the parts have report and cache names of their own, and a run with one part cannot restore the cache of a part', t => {

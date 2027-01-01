@@ -73,6 +73,8 @@ interface DatafnSignalCacheOptions {
   idleTtlMs?: number;
   /** Keep the signal cached indefinitely even with zero subscribers. */
   keepAlive?: boolean;
+  /** Serve a returning reader from cache for this long (ms) after a read. Default: 0. */
+  staleTimeMs?: number;
 }
 ```
 

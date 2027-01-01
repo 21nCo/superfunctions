@@ -45,6 +45,7 @@
       ".gitattributes",
       ".gitignore",
       ".jscpd.json",
+      ".pnpmfile.cjs",
       ".sonarcloud.properties",
       "AGENTS.md",
       "LICENSE",
@@ -52,13 +53,15 @@
       "README.md",
       "cubic.yaml",
       "package.json",
+      "pnpm-workspace.yaml",
       "release-packages.json",
       "superfunctions.owners.json",
       "turbo.json"
     ],
     "generated": [
+      "Package.resolved",
       "package-lock.json",
-      "Package.resolved"
+      "pnpm-lock.yaml"
     ]
   },
   "releases": {
@@ -195,8 +198,9 @@
     "reviewfn-harness-codex": "public",
     "reviewfn-testing": "public",
     "runfn-core": "public",
+    "runfn-e2b": "public",
+    "runfn-instabox": "public",
     "runfn-ssh": "public",
-    "runfn": "public",
     "searchfn": "public",
     "searchfn-adapter-contracts": "public",
     "searchfn-adapter-elasticsearch": "public",
@@ -212,7 +216,10 @@
     "searchfn-core-wasm": "public",
     "searchfn-datafn-provider": "public",
     "searchfn-server": "public",
+    "secfn": "public",
+    "secfn-cli": "public",
     "secfn-core": "public",
+    "secfn-keychain": "public",
     "secfn-keys": "public",
     "secfn-runtime": "public",
     "secfn-server": "public",
