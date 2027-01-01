@@ -10,12 +10,14 @@ BillFn needs three things to start: a `@superfunctions/db` adapter, a billing ca
 adapter.
 
 ```bash
-npm install @billfn/core@0.9.1 @billfn/provider-dodo@0.10.0 @superfunctions/db@^0.3.1
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.6.0
 ```
 
-BillFn also accepts DB `0.4.x`. If you use `@superfunctions/queue@0.2.0` for
-reconciliation, install `@superfunctions/db@^0.3.1` as a direct dependency.
-Add it when upgrading if npm previously installed DB automatically.
+BillFn 0.9.4 also works with published DB 0.2.x, 0.3.x and 0.4.x releases.
+For queue-backed reconciliation, queue 0.3.1 works with DB 0.6.x. If you use
+queue 0.2.0, install DB `^0.3.1` directly. See
+[database and queue compatibility](https://billfn.com/docs/getting-started#database-and-queue-compatibility)
+for the peer ranges.
 <!-- endregion:install -->
 
 ## Usage

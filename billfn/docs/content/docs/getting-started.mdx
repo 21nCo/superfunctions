@@ -12,15 +12,13 @@ BillFn needs three things to start:
 ## Install the Packages You Need
 
 ```bash
-npm install @billfn/core @billfn/provider-dodo @superfunctions/db
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.6.0
 ```
 
-`@superfunctions/db` is a peer dependency: `@billfn/core` accepts `^0.2.0`, `^0.3.0` or `^0.4.0`.
-If you drive reconciliation from a queue, also install `@superfunctions/queue` (`^0.2.0`), and install
-`@superfunctions/db@^0.3.1` rather than the latest DB, because the queue package accepts only DB 0.3.x:
+For [queue-backed reconciliation](/docs/server/reconciliation#worker), add the optional queue package:
 
 ```bash
-npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.3.1 @superfunctions/queue@^0.2.0
+npm install @billfn/core @billfn/provider-dodo @superfunctions/db@^0.6.0 @superfunctions/queue@^0.3.1
 ```
 
 Add the client surfaces as needed:
@@ -30,6 +28,15 @@ npm install @billfn/core @billfn/client @billfn/svelte
 ```
 
 Python consumers use the separate SDK documented in [Python](/docs/clients/python).
+
+### Database and queue compatibility
+
+`@billfn/core@0.9.4` declares DB peers `^0.2.0`, `^0.3.0`, `^0.4.0`, `^0.5.0` and `^0.6.0`, and optional
+queue peers `^0.2.0` and `^0.3.0`. There is no published DB 0.5.x on npm.
+
+With queue 0.2.0, install DB `^0.3.1` directly. Queue 0.3.1 also works with the published DB 0.4.x and 0.6.x releases.
+When choosing other versions, check the peer dependencies for the BillFn and queue releases you plan to install and
+pick a published DB version that satisfies both.
 
 ## Minimal Server Setup
 
