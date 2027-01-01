@@ -21,7 +21,7 @@ npm install billfn @billfn/provider-dodo @superfunctions/db@^0.6.0
 BillFn 0.9.4 also works with published DB 0.2.x, 0.3.x and 0.4.x releases.
 For queue-backed reconciliation, queue 0.3.1 works with DB 0.6.x. If you use
 queue 0.2.0, install DB `^0.3.1` directly. See
-[database and queue compatibility](https://billfn.com/docs/getting-started#database-and-queue-compatibility)
+[database and queue compatibility](https://github.com/21nCo/superfunctions/blob/dev/billfn/docs/content/docs/getting-started.mdx#database-and-queue-compatibility)
 for the peer ranges.
 
 `import ... from "billfn"` gives `@billfn/core` at the same version. Add a provider adapter (`@billfn/provider-dodo`,

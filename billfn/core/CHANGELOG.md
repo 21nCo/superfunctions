@@ -152,4 +152,8 @@
 - BillFn needs no change and no migration of its own.
 - If you also move `@superfunctions/queue` from 0.2 to 0.3 and use its `DatabaseQueueAdapter`, upgrade the queue's own
   jobs table before you deploy: run the adapter's `migrate()`, or apply the queue package's
-  `0002_queue_delivery_id.sql`. It adds one nullable column, `delivery_id`.
+  `0002_queue_delivery_id.sql`. It adds one nullable column, `delivery_id`. The shipped SQL file fits only the default
+  table, `queue_jobs`. If you set your own `tableName`, apply the SQL from
+  `queueDeliveryIdMigrationSql(dialect, tableName)` instead.
+- `@superfunctions/queue` 0.3 needs global Web Crypto (`globalThis.crypto`). Node 20 and later have it; start Node 18
+  with `--experimental-global-webcrypto`.
