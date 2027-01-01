@@ -547,10 +547,12 @@ describe('paid time of a subscription that renews', () => {
   });
 
   it.each([
-    ['a new recurring charge', 'price-monthly', false, undefined],
-    ['the original one-time price', 'price-yearly', false, nov1],
-    ['a charge with a price record', 'price-yearly', true, nov1]
-  ] as const)('uses the legacy paid time for the correct refund charge (%s)', async (_label, priceId, recordsChargePrice, expected) => {
+    ['a new recurring charge', 'price-monthly', undefined, undefined],
+    ['a new recurring charge and an in-order plan change', 'price-monthly', 'in order', undefined],
+    ['a new recurring charge and a late plan change', 'price-monthly', 'late', undefined],
+    ['the original one-time price', 'price-yearly', undefined, nov1],
+    ['a charge with a price record', 'price-yearly', 'activation', nov1]
+  ] as const)('uses the legacy paid time for the correct refund charge (%s)', async (_label, priceId, update, expected) => {
     const { checkout, verify, event, row, olderCoreStores, storeLegacyDate, refundTime } = setup();
     const purchase = await verify(await checkout('year'), {
       ...active, paymentConfirmed: true, providerSubscriptionId: 'sub-year', autoRenew: false
@@ -559,18 +561,32 @@ describe('paid time of a subscription that renews', () => {
     await storeLegacyDate(purchase, nov1);
     const { metadata } = await row(purchase.id);
     const charge = 'charge-after-payment';
+    const planChanged = update === 'in order' || update === 'late';
+    const updatedAt = update === 'late' ? nov4 : nov2;
     await olderCoreStores(purchase.id, {
-      priceId, providerChargeId: charge, updatedAt: nov2,
-      metadata: { ...metadata, billfnPriceKind: priceId === 'price-monthly' ? 'subscription' : 'one_time' }
+      priceId, providerChargeId: charge, updatedAt,
+      metadata: {
+        ...metadata, billfnPriceKind: priceId === 'price-monthly' ? 'subscription' : 'one_time',
+        ...(planChanged ? { billfnPlanOccurredAt: nov2, billfnProviderEventOccurredAt: updatedAt } : {})
+      }
     });
-    if (recordsChargePrice) {
+    if (update === 'activation') {
       await event(purchase, nov3, {
         ...active, providerChargeId: charge, raw: { product_id: 'product-monthly' }
       }, { type: 'subscription.active' });
+    } else if (planChanged) {
+      await event(purchase, update === 'late' ? dec1 : nov3, {
+        ...unpaid, raw: { product_id: 'product-larger' }
+      }, { type: 'subscription.plan_changed', occurredAt: nov3 });
     }
     const current = await row(purchase.id);
-    expect(current).toMatchObject({ priceId: recordsChargePrice ? 'price-monthly' : priceId, providerSubscriptionId: 'sub-year' });
-    expect(current.metadata?.billfnChargePrice).toEqual(recordsChargePrice ? expect.objectContaining({ providerChargeId: charge }) : undefined);
+    const updatedPrice = update === 'activation' ? 'price-monthly' : 'price-larger';
+    expect(current).toMatchObject({ priceId: update ? updatedPrice : priceId, providerSubscriptionId: 'sub-year', providerChargeId: charge });
+    expect(current.metadata?.billfnChargePrice).toEqual(update ? expect.objectContaining({ providerChargeId: charge }) : undefined);
+    if (planChanged) {
+      expect(current.metadata?.billfnChargePrice).not.toHaveProperty('priceKind');
+      expect(current.metadata?.billfnProviderEventOccurredAt).toBe(update === 'late' ? nov4 : nov3);
+    }
     expect(await refundTime(charge)).toBe(expected);
   });
 
