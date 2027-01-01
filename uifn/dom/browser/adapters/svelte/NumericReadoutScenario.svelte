@@ -8,7 +8,7 @@
 <label>Sample <input type="number" bind:value /></label>
 
 <div id="readouts">
-  <Slider.Root value={[value]} locale="en">
+  <Slider.Root value={[value]} max={Math.max(100, value)} locale="en">
     <Slider.Label>Volume</Slider.Label>
     <Slider.ValueText value={0} />
     <Slider.Control>
