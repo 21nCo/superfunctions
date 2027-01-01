@@ -267,6 +267,32 @@ export const page = <main title="cn('hidden')">
     );
   });
 
+  it('reads configured helpers in Vue template expressions with original offsets', () => {
+    const source = String.raw`<SearchBox
+  :input-class="combine(&quot;p-&lsqb;12px&rsqb;\ntext-red-500&quot;)"
+  v-bind:label="combine('p-2')"
+  :compact=combine(&apos;p-3&apos;)
+  :class="['p-4', combine('p-5')]"
+  :style="{ color: combine('p-6') }"
+  @click="active = combine('p-7')"
+  v-on:focus="active = combine('p-8')"
+  title="combine('ignore')"
+  :other="cn('ignore')"
+  style="width: 4px"
+>{{ combine('p-9') }}</SearchBox>`;
+    const { classes, styles } = extract('fixture.vue', source, { classHelpers: ['combine'] });
+    const expected = ['p-[12px]\ntext-red-500', 'p-2', 'p-3', 'p-4', 'p-5', 'p-6', 'p-7', 'p-8', 'p-9'];
+    expect(classes.map(({ value }) => value)).toEqual(expected);
+    expect(classes).toMatchObject([
+      { index: source.indexOf('p-&lsqb;'), line: 2, column: 31 },
+      ...expected.slice(1).map(value => ({ index: source.indexOf(value) })),
+    ]);
+    expect(classes[0].offsets?.[2]).toBe(source.indexOf('&lsqb;'));
+    expect(classes[0].offsets?.[classes[0].value.indexOf('text-')]).toBe(source.indexOf('text-'));
+    expect(styles).toHaveLength(1);
+    expect(styles[0]).toMatchObject({ kind: 'declaration', property: 'width', literal: true });
+  });
+
   it.each(['svelte', 'vue', 'astro'])('reads children of capitalized components in .%s', extension => {
     const source = '<Title><span class="p-2" /></Title><title><span class="ignore" /></title>';
     expect(values(`fixture.${extension}`, source).classes).toEqual(['p-2']);
@@ -359,6 +385,23 @@ describe('style sites', () => {
       { kind: 'declaration', property: 'opacity', literal, valueIndex: source.indexOf('{') + 1 },
     ]);
   });
+
+  it.each(['.5', '5.', '1e3', '1E-3', '1_000', '0xff', '0b1', '0o7', '1n', '0Xf_fn', '.5_0e+1_0'])(
+    'classifies the JavaScript number %s in inline styles with either sign',
+    number => {
+      for (const sign of ['', '+', '-']) {
+        const expression = sign + number;
+        const object = `<p style={{ opacity: ${expression}, width: a.b, ...rest }} />`;
+        const directive = `<p style:opacity={${expression}} style:width={a.b} />`;
+        for (const [path, source] of [['fixture.tsx', object], ['fixture.svelte', directive]]) {
+          expect(values(path, source).styles).toMatchObject([
+            { kind: 'declaration', property: 'opacity', literal: true, valueIndex: source.indexOf(expression) },
+            { kind: 'declaration', property: 'width', literal: false, valueIndex: source.indexOf('a.b') },
+          ]);
+        }
+      }
+    },
+  );
 
   it('reads variables in unquoted Svelte style directives', () => {
     const source = '<p style:color=var(--uifn-text)/>';
