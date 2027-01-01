@@ -71,6 +71,8 @@ test('catalog build emits identical bytes and metadata for every canonical primi
     // These compositions join the fixture parents, which stay listed.
     ['select', 'root', 'trigger'],
     ['select', 'control', 'trigger'],
+    ['combobox', 'root', 'input'],
+    ['combobox', 'control', 'input'],
     ...['combobox', 'menu', 'context-menu'].flatMap((id) => [[id, 'root', 'content'], [id, 'positioner', 'content']]),
   ]) {
     assert.ok(slot(id, parent).allowedChildren.includes(child), `${id}.${parent} accepts ${child}`);

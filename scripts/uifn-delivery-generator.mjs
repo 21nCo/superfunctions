@@ -14,7 +14,7 @@ const COMPONENT_VARIANTS = ['default', 'primary', 'secondary', 'outline', 'ghost
 const BADGE_VARIANTS = ['default', 'secondary', 'outline', 'destructive', 'success'];
 // Fixture composition picks one parent. These additional compound paths are supported by the adapters.
 const ADDITIONAL_CANVAS_PARENTS = {
-  combobox: { content: ['root'] },
+  combobox: { content: ['root'], input: ['root'] },
   command: { item: ['list'] },
   'context-menu': { content: ['root'], item: ['group', 'submenuContent'] },
   dialog: { content: ['root'] },
