@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.57
+
+- Refresh the version of the shared UIfn component styles.
+
 ## 0.0.56
 
 - Use the updated UIfn package versions for preset and component installation.

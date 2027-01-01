@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- Reserve space for the Slider’s generated percentage through 100%.
+
 ## 0.0.36
 
 - Update the UIfn dependency pins for stricter theme validation.
