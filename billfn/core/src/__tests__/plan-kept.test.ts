@@ -450,8 +450,9 @@ describe('a refund or dispute that carries the product of the payment it takes b
   });
 
   it.each([
-    ['REFUND_DECLINED', 'active'], ['REFUND_REVERSED', 'active'], ['CONSUMPTION_REQUEST', 'active'], ['REFUND', 'canceled']
-  ] as const)('keeps the newer charge and its paid price after an in-order Apple %s', async (type, status) => {
+    ['REFUND_DECLINED', 'active', 'pay_first', 'basic'], ['REFUND_REVERSED', 'active', 'pay_first', 'basic'],
+    ['CONSUMPTION_REQUEST', 'active', 'pay_first', 'basic'], ['REFUND', 'canceled', 'pay_renewal', 'plus']
+  ] as const)('authorizes the applicable charge and its own price after an in-order Apple %s', async (type, status, charge, paidPlan) => {
     const env = await subscriber(false, true, undefined, undefined, 'apple');
     env.now = at('03.200');
     await env.deliver({ ...state('plus'), providerChargeId: 'pay_renewal', ...(status === 'active' && { currentPeriodStart: at('03') }) }, at('03'), 'DID_RENEW');
@@ -469,10 +470,9 @@ describe('a refund or dispute that carries the product of the payment it takes b
     await env.deliver({ ...state('basic', status), providerChargeId: 'pay_first', ...(status === 'active' && { currentPeriodStart: at('01') }) }, at('08'), type);
 
     const after = await env.stored();
-    expect.soft(after).toMatchObject({ planKey: 'max', priceId: 'price_max', status: 'active', providerChargeId: 'pay_renewal' });
-    expect.soft(after.metadata?.billfnChargePrice).toEqual(before.metadata?.billfnChargePrice);
-    expect.soft(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
-    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: 'pay_renewal', planKey: 'plus', priceId: 'price_plus' });
+    expect.soft(after).toMatchObject({ planKey: 'max', priceId: 'price_max', status: 'active', providerChargeId: charge });
+    expect.soft(await refund(env)).toEqual({ status: 200, charge });
+    expect(env.approvals.at(-1)).toMatchObject({ providerChargeId: charge, planKey: paidPlan, priceId: `price_${paidPlan}` });
   });
 
   it('links a missing charge from an in-order Apple refund notice', async () => {
@@ -525,6 +525,7 @@ describe('Apple renewal and refund notice ordering', () => {
     env.now = at('07.200');
     await env.deliver(renewal, at('05'), 'DID_RENEW');
     expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(env.approvals.at(-1)).toMatchObject({ planKey: 'basic', priceId: 'price_basic' });
   }
 
   it.each(notices)('authorizes the renewal after its %s arrives first', async (type) => {
@@ -537,7 +538,7 @@ describe('Apple renewal and refund notice ordering', () => {
     await noticeBeforeRenewal(env, 'CONSUMPTION_REQUEST');
   });
 
-  it('keeps the renewal through two refund notices about the first charge', async () => {
+  it('authorizes the first charge after two refund notices about it', async () => {
     const env = await signedAppleSubscriber();
     env.now = at('05.200');
     await env.deliver(renewal, at('05'), 'DID_RENEW');
@@ -546,21 +547,18 @@ describe('Apple renewal and refund notice ordering', () => {
       await env.deliver(first, at(second), type);
     }
 
-    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
+    expect(await refund(env)).toEqual({ status: 200, charge: 'pay_first' });
+    expect(env.approvals.at(-1)).toMatchObject({ planKey: 'basic', priceId: 'price_basic' });
   });
 
-  it('authorizes the renewal without the first price when it changed the plan', async () => {
+  it('authorizes the renewal with its own price when it changed the plan', async () => {
     const env = await signedAppleSubscriber();
     const upgraded = { ...renewal, ...state('plus'), providerProductId: 'pdt_plus' };
     env.now = at('06.200');
     await env.deliver(upgraded, at('06'), 'CONSUMPTION_REQUEST');
     expect.soft(await refund(env)).toEqual({ status: 200, charge: 'pay_renewal' });
-    const approval = env.approvals.at(-1);
-    if (approval?.priceId === undefined) {
-      expect.soft(approval?.planKey).toBeUndefined();
-    } else {
-      expect.soft(approval).toMatchObject({ planKey: 'plus', priceId: 'price_plus' });
-    }
+    expect.soft(env.approvals.at(-1)).toMatchObject({ planKey: 'plus', priceId: 'price_plus' });
+    expect.soft(await env.customer()).toMatchObject({ plan: 'basic', priceId: 'price_basic', providerChargeId: 'pay_renewal' });
 
     env.now = at('07.200');
     await env.deliver(upgraded, at('05'), 'DID_RENEW');

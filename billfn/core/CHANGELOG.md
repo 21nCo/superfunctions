@@ -6,9 +6,8 @@
   or refund that crosses the change no longer writes the old plan back, and a
   plan event that arrives late still changes the plan and the price. A late
   `payment.succeeded` can still link its charge when it wins charge ordering.
-  An Apple refund notice can link a new renewal's charge before the renewal
-  notice arrives, and keeps the existing charge when both period starts show
-  the notice concerns a payment from the same or an earlier period. A
+  When an Apple refund notice links a different charge, the notice's product
+  supplies that charge's price if the catalog identifies it. A
   refund or dispute event never changes the plan, also when it carries the
   product of the payment it takes back, as Apple's `REFUND` does.
   When BillFn cannot establish which price the charge paid,
