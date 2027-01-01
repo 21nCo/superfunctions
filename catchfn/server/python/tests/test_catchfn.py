@@ -31,21 +31,20 @@ class MemoryAdapter:
         return next((row for row in rows if row[clause.field] == clause.value), None)
 
     async def find_many(self, params):
-        (order,) = params.order_by
-        rows = sorted(
-            self.tables.get(params.model, []),
-            key=lambda row: row[order.field],
-            reverse=order.direction == "desc",
-        )
+        rows = list(self.tables.get(params.model, []))
+        for order in reversed(params.order_by):
+            rows.sort(key=lambda row: row[order.field], reverse=order.direction == "desc")
         return rows[params.offset : params.offset + params.limit]
 
 
 class JsonRequest:
+    headers = {}
+
     def __init__(self, body):
         self._body = body
 
-    async def json(self):
-        return self._body
+    async def body(self):
+        return json.dumps(self._body).encode()
 
 
 @pytest.fixture
@@ -57,7 +56,9 @@ def adapter():
 def call(adapter):
     routes = {
         (route.method, route.path): route
-        for route in create_catchfn_router(CatchFnService(adapter))
+        for route in create_catchfn_router(
+            CatchFnService(adapter), authorize=lambda request: True
+        )
     }
     assert all(isinstance(route, Route) for route in routes.values())
     assert set(routes) == {
