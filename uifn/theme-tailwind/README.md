@@ -2,6 +2,10 @@
 
 Tailwind preset and plugin generation for `uifn` semantic tokens, runtime themes, and typed recipes.
 
+## Utility manifest
+
+`createUtilityManifest()` describes the utilities available for a UIfn theme. Tools that also read app-authored Tailwind themes can accept the shared, read-only `VersionedUtilityManifest` and use `VersionedUtilityManifestEntry` for individual entries. An entry carries a `cssVariable` when its source declares one.
+
 ## Tailwind v4 token utilities
 
 Generate a top-level `@theme inline` block with `themeToTailwind4Css` during your CSS build:

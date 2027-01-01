@@ -31,6 +31,8 @@ process.stdout.write(formatText(findings));
 
 Each rule can use a declarative `match`, a `check(file, ctx)` callback, or both. Combine matchers with `any`, `all` and `not`. Use `appliesWhen` to gate a rule on a declared package version and pack-level `facets` to expose custom source data to callbacks. Give custom facets names that are unique across the packs in a run.
 
+A rule's `check` can pass `defaultSeverity` to `ctx.report()` for an individual finding. A rule override, adoption decision or scope, allow entry, exception, or inline disable takes precedence. The baseline uses the resolved finding.
+
 Rule IDs must be unique across all packs in a run because fingerprints use the rule ID.
 
 The engine scans `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.sql` files, plus Svelte, Vue and Astro scripts. Use `formatJson(findings)` for schema-versioned output with a fingerprint that stays stable when a finding moves within a file.
