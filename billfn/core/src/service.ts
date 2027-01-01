@@ -4485,7 +4485,7 @@ async function describeChargePrice(
   const mark = await readPurchaseMark(deps, subscription);
   // An unbound BILL-109 mark survives the read only when no replacement is recorded since payment.
   const chargeId = mark?.providerChargeId ?? (mark?.legacy &&
-    (charged?.priceKind ?? mark.priceKind) === 'one_time' ? subscription.providerChargeId : undefined);
+    (charged ? charged.priceKind ?? mark.priceKind : knownPriceKind(deps, subscription)) === 'one_time' ? subscription.providerChargeId : undefined);
   const paidTime = mark?.purchasedAt && chargeId && chargeId === subscription.providerChargeId
     ? { purchasedAt: mark.purchasedAt }
     : {};
