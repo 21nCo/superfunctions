@@ -313,6 +313,55 @@ describe('paid time of a subscription that renews', () => {
     expect(await paidTime(subscription.id)).toBe(nov3);
   });
 
+  describe.each<[string, State]>([
+    ['pending', { subscriptionStatus: 'pending', checkoutStatus: 'pending', paymentConfirmed: false }],
+    ['failed', { subscriptionStatus: 'failed', checkoutStatus: 'failed', paymentConfirmed: false }],
+    ['failed with a declined charge', { subscriptionStatus: 'failed', checkoutStatus: 'failed', paymentConfirmed: 'nothing_charged' }]
+  ])('for a subscription first stored as %s', (_name, state) => {
+    const first = { ...state, providerChargeId: 'charge-first' };
+
+    it.each([
+      ['says that nothing is paid yet', unpaid],
+      ['does not speak of a payment', active]
+    ])('comes with the paid charge after an active notice that %s', async (_notice, notice) => {
+      const { start, event, row, paidTime } = setup();
+      const { id, ...subscription } = await start(first);
+      const before = (await row(id)).metadata?.[RECURRING_PURCHASE_KEY];
+      expect(before).toMatchObject({ purchasedAt: null, providerChargeId: 'charge-first', waiting: true });
+      await event({ id, ...subscription }, nov2, notice, { type: 'subscription.active' });
+      expect((await row(id)).metadata?.[RECURRING_PURCHASE_KEY]).toEqual({ ...before as object, waiting: false });
+      expect(await paidTime(id)).toBeUndefined();
+      await event({ id, ...subscription }, nov3, paid('charge-first'));
+      await event({ id, ...subscription }, dec1, paid('charge-renewal'));
+      expect(await paidTime(id)).toBe(nov3);
+    });
+
+    it('comes with the paid charge before the active notice', async () => {
+      const { start, event, paidTime } = setup();
+      const subscription = await start(first);
+      await event(subscription, nov2, paid('charge-first'));
+      await event(subscription, nov3, unpaid, { type: 'subscription.active' });
+      expect(await paidTime(subscription.id)).toBe(nov2);
+    });
+
+    it('stays unknown when an older version of core stored the active notice', async () => {
+      const { start, event, olderCoreStores, row, paidTime } = setup();
+      const subscription = await start(first);
+      await olderCoreStores(subscription.id, { status: 'active', updatedAt: nov2 });
+      expect((await row(subscription.id)).metadata?.[RECURRING_PURCHASE_KEY]).toMatchObject({ waiting: true });
+      await event(subscription, nov3, paid('charge-first'));
+      expect(await paidTime(subscription.id)).toBeUndefined();
+    });
+  });
+
+  it('stays unknown when another charge than the open one is paid after the active notice', async () => {
+    const { start, event, paidTime } = setup();
+    const subscription = await start({ ...unpaid, subscriptionStatus: 'pending', checkoutStatus: 'pending', providerChargeId: 'charge-first' });
+    await event(subscription, nov2, unpaid, { type: 'subscription.active' });
+    await event(subscription, dec1, paid('charge-renewal'));
+    expect(await paidTime(subscription.id)).toBeUndefined();
+  });
+
   it('is set at once when the first payment is proven at checkout, also for one that already ended', async () => {
     const { start, paidTime } = setup();
     for (const subscriptionStatus of ['active', 'canceled', 'expired'] as const) {

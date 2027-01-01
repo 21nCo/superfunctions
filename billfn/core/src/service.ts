@@ -5905,33 +5905,39 @@ async function recurringPurchaseForWrite(
   const nextCharge = next.providerChargeId ?? undefined;
   const nextSubscription = next.providerSubscriptionId ?? undefined;
   const keepsCharge = nextCharge === currentCharge;
-  const preserved = keepsCharge && nextSubscription === (current?.providerSubscriptionId ?? undefined) ? stored : undefined;
+  const store = async (mark: RecurringPurchase) => {
+    const facts = recurringPurchaseFacts(mark);
+    const previousFacts = previous && recurringPurchaseFacts(previous);
+    if (previousFacts && facts.every((value, index) => value === previousFacts[index])) return stored;
+    await attestSubscriptionFact(deps, current ?? identity, RECURRING_PURCHASE_ATTESTATION, facts, now);
+    return mark;
+  };
+  // The kept record follows a status this write stores, so that only an older core leaves a paid status marked as waiting.
+  const preserve = () => {
+    if (!keepsCharge || nextSubscription !== (current?.providerSubscriptionId ?? undefined)) return undefined;
+    return previous && next.status !== current?.status ? store({ ...previous, waiting: awaitsPayment(next.status) }) : stored;
+  };
   // A notice can name the next charge before its payment event: only the proof of exactly that charge then gives the date.
   const namesNextCharge = paymentConfirmed === undefined && previous && !previous.chargeOpen && !keepsCharge &&
     providerSubscriptionId && providerChargeId;
   if ((paymentConfirmed === undefined && !namesNextCharge) ||
       (paymentProviderCheckoutId && paymentProviderCheckoutId !== next.providerCheckoutId) ||
       (providerSubscriptionId && providerSubscriptionId !== nextSubscription) ||
-      !paymentAccountMatches(identity.billingAccountId, state)) return preserved;
+      !paymentAccountMatches(identity.billingAccountId, state)) return preserve();
   // Only the charge this write will hold can give the date, including on an overtaken read.
   if (providerChargeId !== nextCharge || (current?.providerSubscriptionId && nextSubscription !== current.providerSubscriptionId) ||
-      (previous?.chargeOpen && !keepsCharge && replacedUnpaidChargeId !== currentCharge)) return preserved;
+      (previous?.chargeOpen && !keepsCharge && replacedUnpaidChargeId !== currentCharge)) return preserve();
   if (paymentConfirmed === true && (!providerChargeId || !providerSubscriptionId ||
       awaitsPayment(state.subscriptionStatus) || state.subscriptionStatus === 'trialing')) {
-    return preserved;
+    return preserve();
   }
-  const mark: RecurringPurchase = {
+  return store({
     purchasedAt: paymentConfirmed === true ? toIsoString(now) : null,
     providerSubscriptionId: nextSubscription,
     providerChargeId: nextCharge,
     chargeOpen: (paymentConfirmed ?? false) === false && Boolean(nextCharge) && (!keepsCharge || previous?.chargeOpen === true),
     waiting: awaitsPayment(next.status)
-  };
-  const facts = recurringPurchaseFacts(mark);
-  const previousFacts = previous && recurringPurchaseFacts(previous);
-  if (previousFacts && facts.every((value, index) => value === previousFacts[index])) return stored;
-  await attestSubscriptionFact(deps, current ?? identity, RECURRING_PURCHASE_ATTESTATION, facts, now);
-  return mark;
+  });
 }
 
 /** Attach proof to the same ordered write that leaves the charge on the row. */
