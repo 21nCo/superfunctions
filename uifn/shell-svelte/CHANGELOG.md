@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.13
+
+- Update the exact `@uifn/shell` dependency to 0.1.0-experimental.19 and refresh the exact framework and theme pins.
+
 ## 0.1.0-experimental.12
 
 - Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
