@@ -8,6 +8,7 @@ interface RequestOptions {
   path: string;
   body?: unknown;
   csrf?: boolean;
+  oauthConsent?: boolean;
   /**
    * The body carries one-time secrets (a handoff code and verifier). The
    * body is serialized once, before anything is awaited, and its strings
@@ -145,6 +146,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       if (request.body !== undefined) {
         headers.set('content-type', 'application/json');
       }
+      if (request.oauthConsent) headers.set('accept', 'application/json');
 
       let response: Response;
       try {
@@ -173,7 +175,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           body: serializeBody(),
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
-          ...(request.sensitiveBody ? { redirect: 'manual' as const } : {}),
+          ...(request.sensitiveBody || request.oauthConsent ? { redirect: 'manual' as const } : {}),
           ...(request.signal ? { signal: request.signal } : {})
         }), request.signal, releaseBody);
       } catch (error) {
@@ -232,7 +234,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             retryable: false,
             details: {
               status: response.status,
-              ...(location ? { redirectTo: location } : {})
+              ...(request.oauthConsent && request.method === 'GET'
+                ? { authorizationUrl: absoluteUrl(url) ?? url } : {}),
+              ...(!request.oauthConsent && location ? { redirectTo: location } : {})
             }
           },
           requestId: response.headers.get('x-request-id') ?? 'authfn-redirect'
@@ -269,6 +273,20 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       try {
         const parsed = JSON.parse(raw) as unknown;
         if (!isAuthFnEnvelope(parsed)) {
+          if (request.oauthConsent && parsed && typeof parsed === 'object' &&
+              'error' in parsed && typeof parsed.error === 'string') {
+            return {
+              ok: false,
+              error: {
+                code: parsed.error,
+                message: 'error_description' in parsed && typeof parsed.error_description === 'string'
+                  ? parsed.error_description : 'OAuth consent request failed',
+                retryable: response.status === 429 || response.status >= 500 || parsed.error === 'temporarily_unavailable',
+                details: { status: response.status, retryAfter: response.headers.get('retry-after') ?? undefined }
+              },
+              requestId: response.headers.get('x-request-id') ?? 'authfn-oauth-error'
+            };
+          }
           return {
             ok: false,
             error: {
@@ -360,7 +378,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       );
       // A cancellable request settles as a transport error also when the
       // signal aborts after the headers, while the body is read.
-      return request.signal ? sent.catch((error: unknown) => buildTransportError(error)) : sent;
+      return request.signal || request.oauthConsent ? sent.catch(buildTransportError) : sent;
     }
   };
 }
@@ -566,7 +584,7 @@ function isAbsoluteHttpUrl(value: string): boolean {
  * base: a reference with no scheme and no authority cannot leave whatever
  * origin the host resolves it against, nor add credentials.
  */
-function isNavigationTarget(value: string, requestUrl?: string): boolean {
+export function isNavigationTarget(value: string, requestUrl?: string): boolean {
   if (isAbsoluteHttpUrl(value)) {
     return true;
   }

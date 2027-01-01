@@ -136,14 +136,13 @@ describe('OAuth consent store with an app source', () => {
   });
 
   it('marks a decision that can no longer be accepted as expired', async () => {
-    const { store, onRedirect } = setup();
+    const onRedirect = vi.fn();
     const source = { load: async () => success(request), decide: async () => error('invalid_request') };
     const consent = createAuthFnOAuthConsentStore(source, { onRedirect, onSignedOut: vi.fn() });
     await consent.load();
     await consent.deny();
     expect(get(consent)).toEqual({ kind: 'expired' });
     expect(onRedirect).not.toHaveBeenCalled();
-    expect(get(store)).toEqual({ kind: 'loading' });
   });
 
   it('reports a missing session and calls the signed-out handler', async () => {
@@ -158,9 +157,9 @@ describe('OAuth consent store with an app source', () => {
   });
 });
 
-it('opens the authorization request when a browser hides the redirect', async () => {
-  const redirect = Response.error();
-  Object.defineProperty(redirect, 'type', { value: 'opaqueredirect' });
+it.each(['visible', 'opaque'])('opens the authorization request after a %s redirect', async (type) => {
+  const redirect = type === 'visible' ? Response.redirect('https://login.example.com/') : Response.error();
+  if (type === 'opaque') Object.defineProperty(redirect, 'type', { value: 'opaqueredirect' });
   const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(redirect);
   const client = createAuthFnClient({ baseUrl: 'https://auth.example.com/auth', fetch: fetchImpl });
   const onRedirect = vi.fn();

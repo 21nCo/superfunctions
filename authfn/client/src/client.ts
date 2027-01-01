@@ -1,4 +1,5 @@
 import { createAuthFnHttpClient } from './http-client.js';
+import type { AuthFnOAuthConsentClient } from './oauth-consent-model.js';
 import { createSessionReuse, createSessionSource, type SessionReuse } from './session-reuse.js';
 import { createAuthFnSessionTransportAuth } from './transport-auth-internal.js';
 import type {
@@ -9,9 +10,13 @@ import type {
   AuthFnSocialHandoffClient
 } from './types.js';
 
+type BuiltInAuthFnClient = AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient &
+  AuthFnSessionReuseClient & AuthFnOAuthConsentClient;
+const AUTHORIZE_PATH = '/oauth/authorize';
+
 export function createAuthFnClient(
   options: AuthFnClientOptions = {}
-): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
+): BuiltInAuthFnClient {
   return createAuthFnClientWithReuse(options, createSessionReuse(options.sessionReuse));
 }
 
@@ -22,12 +27,18 @@ export function createAuthFnClient(
 export function createAuthFnClientWithReuse(
   options: AuthFnClientOptions,
   reuse: SessionReuse | undefined
-): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
+): BuiltInAuthFnClient {
   const plainHttp = createAuthFnHttpClient(options);
   const http = reuse ? reuse.guard(plainHttp) : plainHttp;
   const sessionSource = reuse ? createSessionSource(options) : undefined;
 
   return {
+    loadOAuthConsent: (query) => http.requestJson({
+      method: 'GET', path: `${AUTHORIZE_PATH}?${query}`, oauthConsent: true
+    }),
+    decideOAuthConsent: (params, decision) => http.requestJson({
+      method: 'POST', path: AUTHORIZE_PATH, oauthConsent: true, csrf: true, body: { ...params, decision }
+    }),
     createTransportAuth: (input) =>
       createAuthFnSessionTransportAuth({
         credentials: options.credentials,

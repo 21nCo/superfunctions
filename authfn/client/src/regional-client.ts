@@ -1,4 +1,5 @@
 import { createAuthFnClient, createAuthFnClientWithReuse } from './client.js';
+import type { AuthFnOAuthConsentClient } from './oauth-consent-model.js';
 import { createSessionReuse } from './session-reuse.js';
 import type {
   AuthFnCachedRegion,
@@ -26,18 +27,21 @@ export function bindRegionalChallengeCompletion(response: AuthFnErrorEnvelope, c
   return challengeRoutes.get(response)?.(complete) ?? complete;
 }
 
+type BuiltInRegionalClient = AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient &
+  AuthFnSessionReuseClient & AuthFnOAuthConsentClient;
+
 export function createAuthFnRegionalClient(
   options: AuthFnRegionalClientOptions
-): AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient {
+): BuiltInRegionalClient {
   const storage = options.storage ?? createLocalStorageRegionStorage();
   const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-  const clients = new Map<string, AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient>();
+  const clients = new Map<string, ReturnType<typeof createAuthFnClientWithReuse>>();
   const activeChallenges = new Set<{ challengeId: string; regionId: string }>();
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
 
-  const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
+  const clientFor = (regionId: string): ReturnType<typeof createAuthFnClientWithReuse> => {
     const existing = clients.get(regionId);
     if (existing) {
       return existing;
@@ -248,7 +252,9 @@ export function createAuthFnRegionalClient(
     return request(regionId);
   };
 
-  const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
+  const regionalClient: BuiltInRegionalClient = {
+    loadOAuthConsent: (query) => clientFor(currentRegionId).loadOAuthConsent(query),
+    decideOAuthConsent: (params, decision) => clientFor(currentRegionId).decideOAuthConsent(params, decision),
     createTransportAuth: (input) =>
       createAuthFnClient(options.clientOptions ?? {}).createTransportAuth(input),
     getSession: (input) => clientFor(currentRegionId).getSession(input),
