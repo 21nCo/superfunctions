@@ -148,6 +148,21 @@ describe('redaction', () => {
     expect((await rows())[0].app).toBe('shop');
   });
 
+  it('keeps a field named __proto__ as redacted data, wherever it is', async () => {
+    const extra = `"__proto__":{"note":"kept","apiKey":"${HIDDEN}"}`;
+    const { get, post } = client();
+    const created = await post(`{${JSON.stringify(report).slice(1, -1)},${extra},"metadata":{${extra}},"app":{"name":"shop",${extra}},
+      "networkRequests":[{"url":"/a","method":"GET","timestamp":1,"requestHeaders":{"__proto__":"kept","Cookie":"${HIDDEN}"}}]}`);
+    expect(created.status).toBe(201);
+    const own = (value: object) => Object.getOwnPropertyDescriptor(value, '__proto__')?.value;
+    for (const { body } of [created, await get('/bugs/one')]) {
+      for (const part of [body, body.metadata, body.app]) expect(own(part)).toEqual({ note: 'kept', apiKey: '[REDACTED]' });
+      const { requestHeaders } = body.networkRequests[0];
+      expect([own(requestHeaders), requestHeaders.Cookie]).toEqual(['kept', '[REDACTED]']);
+    }
+    expect((await post(`{${JSON.stringify(report).slice(1, -1)},"integration":{"__proto__":1}}`)).status).toBe(400);
+  });
+
   it('judges a name longer than the SDK serializes by its words', async () => {
     const plain = 'n'.repeat(11000);
     const sensitive = [`${plain}password`, `${'n'.repeat(995)}password${plain}`];
@@ -173,6 +188,9 @@ describe('redaction', () => {
     `https:${USER_INFO}@catchfn.invalid/`,
     `https:/${USER_INFO}@catchfn.invalid/`,
     `postgres://${USER_INFO}@example.test/db`,
+    `ws:\\\\${USER_INFO}@example.test/`,
+    `wss:${USER_INFO}@example.test/`,
+    `ftp:/${USER_INFO}@example.test/`,
   ])('redacts the URL %j', async (url) => {
     const saved = await new CatchFnService({ db }).createBug({ ...report, metadata: { url } });
     expect(saved.metadata?.url).not.toContain(HIDDEN);
@@ -250,6 +268,11 @@ function withoutCase(adapter: Adapter): Adapter {
       const all = (await adapter.findMany<Record<string, unknown>>(rest)).filter((row) => matches(row, app));
       return all.slice(offset, limit === undefined ? undefined : offset + limit) as never;
     },
+    deleteMany: async (params) => {
+      const { app, rest } = fold(params);
+      const all = (await adapter.findMany<Record<string, unknown>>(rest)).filter((row) => matches(row, app));
+      return adapter.deleteMany({ model: params.model, where: [{ field: 'id', operator: 'in', value: all.map(({ id }) => id) }] });
+    },
   } as Adapter;
 }
 
@@ -289,6 +312,30 @@ describe('app scope', () => {
     expect(await rows()).toMatchObject([{ id: report.id, app }]);
   });
 
+  it('deletes no old report of another application that takes an id while cleanup deletes it', async () => {
+    const old = withoutCase(db);
+    await new CatchFnService({ db: old, app: 'shop', now: () => 0 }).createBug(report);
+    const reused = {
+      ...old,
+      deleteMany: async (params) => {
+        await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
+        // The same receipt time, from a server whose clock is behind.
+        await new CatchFnService({ db, app: 'SHOP', now: () => 0 }).createBug(report);
+        return old.deleteMany(params);
+      },
+    } as Adapter;
+    expect(await new CatchFnService({ db: reused, app: 'shop', now: () => 3 * 86400000 }).cleanup(1)).toBe(0);
+    expect(await rows()).toMatchObject([{ id: report.id, app: 'SHOP' }]);
+  });
+
+  it('cleans up rows written without an app key in a case-insensitive database', async () => {
+    for (const app of ['shop', 'SHOP']) {
+      await db.create({ model: 'catchfn_bugs', data: { ...report, id: app, app, receivedAt: 0, tags: '' } });
+    }
+    expect(await new CatchFnService({ db: withoutCase(db), app: 'shop' }).cleanup(1)).toBe(1);
+    expect((await rows()).map(({ id }) => id)).toEqual(['SHOP']);
+  });
+
   it('refuses a scope that the app column cannot hold', () => {
     for (const app of ['x'.repeat(201), 'a\0']) expect(() => new CatchFnService({ db, app })).toThrow(/Invalid app scope/);
   });
@@ -304,6 +351,14 @@ describe('app scope', () => {
     expect(answer.status).toBe(400);
     expect(await rows()).toEqual([]);
   });
+});
+
+it('lists one report past the longest page to the service and not over HTTP', async () => {
+  const service = new CatchFnService({ db });
+  for (let index = 0; index < 201; index += 1) await service.createBug({ ...report, id: `bug_${index}` });
+  expect(await service.listBugs(201)).toHaveLength(201);
+  expect((await client().get('/bugs?limit=200')).body).toHaveLength(200);
+  expect((await client().get('/bugs?limit=201')).status).toBe(400);
 });
 
 it.each([

@@ -54,9 +54,9 @@ def _redact_url(value: str) -> str:
         parsed = urlsplit(stripped)
         # Browsers read the authority of "https:///user@host", "https:\\user@host"
         # and "///user@host" after any run of slashes or backslashes, and end it at a
-        # backslash; urlsplit does neither. Userinfo in such an ambiguous authority is
-        # not safe to echo.
-        lead = re.match(r"^(?:(https?):)?([/\\]*)", stripped, re.IGNORECASE)
+        # backslash; urlsplit does neither. They read ws:, wss: and ftp: the same way.
+        # Userinfo in such an ambiguous authority is not safe to echo.
+        lead = re.match(r"^(?:(https?|wss?|ftp):)?([/\\]*)", stripped, re.IGNORECASE)
         authority = None
         if lead and (lead.group(1) or len(lead.group(2)) >= 2):
             authority = re.split(r"[/\\?#]", stripped[lead.end() :], maxsplit=1)[0]

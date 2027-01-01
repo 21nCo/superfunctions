@@ -15,6 +15,8 @@ export interface CatchFnRouterConfig {
   maxBodyBytes?: number;
 }
 
+const MAX_PAGE = 200;
+
 const failure = (error: string, status: number) => Response.json({ error }, { status });
 const answer = ({ report, receivedAt }: ReceivedBug) => ({ ...report, receivedAt });
 
@@ -91,6 +93,8 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
         path: '/bugs',
         handler: (_request, context) => answered(async () => {
           const query = context.query;
+          const limit = wholeNumber(query, 'limit', 50);
+          if (limit > MAX_PAGE) throw new CatchFnValidationError('Invalid pagination');
           const filters: BugFilters = { tags: query.getAll('tag') };
           for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
             const value = query.get(field);
@@ -99,7 +103,7 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
           for (const field of ['from', 'to'] as const) {
             if (query.has(field)) filters[field] = Number(query.get(field) || NaN);
           }
-          const bugs = await service.readBugs(wholeNumber(query, 'limit', 50), wholeNumber(query, 'offset', 0), filters);
+          const bugs = await service.readBugs(limit, wholeNumber(query, 'offset', 0), filters);
           return Response.json(bugs.map(answer));
         }),
       },

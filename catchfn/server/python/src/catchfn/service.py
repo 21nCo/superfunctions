@@ -109,6 +109,12 @@ def _tag(value: str) -> str:
     return "|" + value.encode().hex() + "|"
 
 
+def _app_key(app: str) -> str:
+    """Starts the `tags` column of every new row: the app name, exact under every
+    collation, as the TypeScript server writes it. No tag filter matches it."""
+    return f"|app:{app.encode().hex()}|"
+
+
 def _stored_report(row: dict[str, Any]) -> BugReportEvent:
     report = _read_row(row)
     received_at = row.get("receivedAt")
@@ -264,7 +270,8 @@ class CatchFnService:
                         "timestamp": int(canonical.timestamp),
                         "receivedAt": canonical.receivedAt,
                         "severity": canonical.severity.value,
-                        "tags": "".join(_tag(tag) for tag in canonical.tags or []),
+                        "tags": _app_key(app)
+                        + "".join(_tag(tag) for tag in canonical.tags or []),
                         "sessionId": canonical.sessionId,
                         "replayId": canonical.replayId,
                         "issueId": (canonical.integration or {}).get("issueId"),
@@ -391,22 +398,27 @@ class CatchFnService:
             return await self.db.delete_many(
                 DeleteManyParams(model=self.table_name, where=where)
             )
-        ids: list[str] = []
+        found: dict[str, list[str]] = {}
         offset = 0
         while True:
             page = await self._find(
-                where, select=["id", "app"], limit=_SCAN_PAGE, offset=offset
+                where, select=["id", "app", "tags"], limit=_SCAN_PAGE, offset=offset
             )
-            ids.extend(row["id"] for row in page if self._owns(row))
+            for row in page:
+                if self._owns(row):
+                    found.setdefault(row["tags"], []).append(row["id"])
             offset += _SCAN_PAGE
             if len(page) < _SCAN_PAGE:
                 break
         deleted = 0
-        for start in range(0, len(ids), _SCAN_PAGE):
-            batch = ids[start : start + _SCAN_PAGE]
-            # Still scoped and still old: an id can be freed and taken by a new report.
-            clause = WhereClause(field="id", operator=Operator.IN, value=batch)
-            deleted += await self.db.delete_many(
-                DeleteManyParams(model=self.table_name, where=[*where, clause])
-            )
+        for tags, ids in found.items():
+            # An id can be freed and taken by a new report. The delete itself checks that
+            # the row is still old and, through the app key in `tags`, still this app's.
+            same = [*where, WhereClause(field="tags", value=tags)]
+            for start in range(0, len(ids), _SCAN_PAGE):
+                batch = ids[start : start + _SCAN_PAGE]
+                clause = WhereClause(field="id", operator=Operator.IN, value=batch)
+                deleted += await self.db.delete_many(
+                    DeleteManyParams(model=self.table_name, where=[*same, clause])
+                )
         return deleted

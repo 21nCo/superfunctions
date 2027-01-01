@@ -2,6 +2,7 @@ import json
 
 import pytest
 from sqlalchemy import MetaData, create_engine, text
+from superfunctions.db import CreateParams, FindManyParams
 from superfunctions.http import RouteContext
 from superfunctions_sqlalchemy import SQLAlchemyAdapter
 
@@ -410,6 +411,47 @@ async def test_cleanup_keeps_a_new_report_that_takes_a_freed_id(
     assert await later.cleanup(1) == 0
     kept = await CatchFnService(caseless, app=app).get_bug("one")
     assert kept is not None and kept.receivedAt == later.now()
+
+
+async def test_cleanup_keeps_an_old_report_of_another_app_that_takes_a_freed_id(
+    caseless, monkeypatch
+):
+    await CatchFnService(caseless, app="shop", now=lambda: 0).create_bug(report())
+    later = CatchFnService(caseless, app="shop", now=lambda: 3 * 86400000)
+    delete_many = caseless.delete_many
+
+    async def reused(params):
+        monkeypatch.setattr(caseless, "delete_many", delete_many)
+        assert await later.cleanup(1) == 1
+        # The same receipt time, from a server whose clock is behind.
+        behind = CatchFnService(caseless, app="SHOP", now=lambda: 0)
+        await behind.create_bug(report())
+        return await delete_many(params)
+
+    monkeypatch.setattr(caseless, "delete_many", reused)
+    assert await later.cleanup(1) == 0
+    assert await CatchFnService(caseless, app="SHOP").get_bug("one") is not None
+
+
+async def test_cleanup_deletes_rows_written_without_an_app_key(caseless):
+    for app in ("shop", "SHOP"):
+        row = {"id": app, "app": app, "timestamp": 1, "receivedAt": 0, "tags": ""}
+        await caseless.create(CreateParams(model="catchfn_bugs", data=row))
+    later = CatchFnService(caseless, app="shop")
+    assert await later.cleanup(1) == 1
+    rest = await caseless.find_many(FindManyParams(model="catchfn_bugs"))
+    assert [row["id"] for row in rest] == ["SHOP"]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https", "ws", "wss", "ftp", "WSS"])
+@pytest.mark.parametrize("slashes", ["", "/", "//", "///", "\\\\", "/\\"])
+async def test_user_information_is_removed_as_browsers_read_it(
+    adapter, scheme, slashes
+):
+    url = f"{scheme}:{slashes}{USER_INFO}@example.test/a"
+    saved = await CatchFnService(adapter).create_bug(report(metadata={"url": url}))
+    assert saved.metadata is not None
+    assert HIDDEN not in saved.metadata["url"]
 
 
 class FailingAdapter:

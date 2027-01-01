@@ -36,7 +36,8 @@ describe("CatchFn persistence and HTTP contracts", () => {
     const service = new CatchFnService({db:memoryAdapter()});
     await expect(service.createBug({...report(),title:" "})).rejects.toThrow(/Invalid/);
     await expect(service.listBugs(-1)).rejects.toThrow(/pagination/);
-    await expect(service.listBugs(201)).rejects.toThrow(/pagination/);
+    // 201 is allowed: the admin package reads one row past its longest page of 200.
+    await expect(service.listBugs(202)).rejects.toThrow(/pagination/);
     await expect(service.cleanup(-1)).rejects.toThrow(/retentionDays/);
   });
   it("accepts explicit null description and tags, as the Python writer does", async () => {

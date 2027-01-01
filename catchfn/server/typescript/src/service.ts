@@ -5,6 +5,8 @@ import type { BugReportEvent, BugSeverity } from './types.js';
 import { columnText, reportSchema } from './validation.js';
 
 const SCAN_PAGE = 500;
+/** One more than the longest page of 200, so that a caller can see whether another page follows. */
+const MAX_LIST = 201;
 
 export class CatchFnValidationError extends Error {
   /** `field` names the report field at fault; it is never text from the caller. */
@@ -45,11 +47,18 @@ export interface ReceivedBug {
 
 interface StoredBug extends Record<string, unknown> {
   app: unknown;
+  tags?: unknown;
   payload?: BugReportEvent | null;
 }
 
 // Lowercase hex: no LIKE wildcards and no case-insensitive collisions on any SQL backend.
-const tagKey = (tag: string) => `|${Buffer.from(tag).toString('hex')}|`;
+const hex = (value: string) => Buffer.from(value).toString('hex');
+const tagKey = (tag: string) => `|${hex(tag)}|`;
+/**
+ * Starts the `tags` column of every new row: the app name, exact under every
+ * collation, as the Python server writes it. No tag filter matches it.
+ */
+const appKey = (app: string) => `|app:${hex(app)}|`;
 
 /** Rows written before the payload column existed hold the report's fields directly. */
 function legacyReport(row: StoredBug): BugReportEvent {
@@ -84,6 +93,19 @@ const stable = (value: unknown): string =>
       ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1)))
       : item);
 
+/**
+ * zod leaves out a field named `__proto__`, which JSON can carry like any other.
+ * This puts it back, as plain data, into every object that zod copied.
+ */
+function withProtoFields<T>(parsed: T, input: unknown): T {
+  if (parsed === input || typeof parsed !== 'object' || parsed === null) return parsed;
+  const source = input as Record<string, unknown>;
+  for (const [key, value] of Object.entries(parsed)) withProtoFields(value, source[key]);
+  const field = Object.getOwnPropertyDescriptor(source, '__proto__');
+  if (field) Object.defineProperty(parsed, '__proto__', { ...field, configurable: true });
+  return parsed;
+}
+
 /** The report as it is stored: validated, then redacted. */
 function parseReport(input: unknown): BugReportEvent {
   const parsed = reportSchema.safeParse(input);
@@ -91,7 +113,7 @@ function parseReport(input: unknown): BugReportEvent {
     const field = String(parsed.error.issues[0].path[0]);
     throw new CatchFnValidationError('Invalid bug report', field in reportSchema.shape ? field : undefined);
   }
-  const { receivedAt: _receivedAt, ...report } = parsed.data;
+  const { receivedAt: _receivedAt, ...report } = withProtoFields(parsed.data, input);
   let redacted: unknown;
   try {
     redacted = redactReport(report);
@@ -174,7 +196,7 @@ export class CatchFnService {
           timestamp: report.timestamp,
           receivedAt,
           severity: report.severity,
-          tags: (report.tags ?? []).map(tagKey).join(''),
+          tags: appKey(app) + (report.tags ?? []).map(tagKey).join(''),
           sessionId: report.sessionId ?? null,
           replayId: report.replayId ?? null,
           issueId: report.integration?.issueId ?? null,
@@ -204,7 +226,7 @@ export class CatchFnService {
 
   /** `listBugs` with the receipt times. */
   async readBugs(limit = 50, offset = 0, filters: BugFilters = {}): Promise<ReceivedBug[]> {
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST || !Number.isSafeInteger(offset) || offset < 0) {
       throw new CatchFnValidationError('Invalid pagination');
     }
     if (this.app !== undefined && filters.app && filters.app !== this.app) {
@@ -233,17 +255,25 @@ export class CatchFnService {
     const before = Math.floor(this.now() - retentionDays * 86400000);
     const where = this.scope([{ field: 'receivedAt', operator: 'lt', value: before }]);
     if (this.scopeIsExact()) return this.db.deleteMany({ model, where });
-    const ids: unknown[] = [];
+    const found = new Map<unknown, unknown[]>();
     for (let offset = 0, more = true; more; offset += SCAN_PAGE) {
-      const rows = await this.find({ where, select: ['id', 'app'], limit: SCAN_PAGE, offset });
-      ids.push(...rows.filter((row) => this.owns(row)).map(({ id }) => id));
+      const rows = await this.find({ where, select: ['id', 'app', 'tags'], limit: SCAN_PAGE, offset });
+      for (const { id, tags } of rows.filter((row) => this.owns(row))) {
+        const ids = found.get(tags);
+        if (ids) ids.push(id);
+        else found.set(tags, [id]);
+      }
       more = rows.length === SCAN_PAGE;
     }
     let deleted = 0;
-    for (let start = 0; start < ids.length; start += SCAN_PAGE) {
-      const value = ids.slice(start, start + SCAN_PAGE);
-      // Still scoped and still old: an id can be freed and taken by a new report in between.
-      deleted += await this.db.deleteMany({ model, where: [...where, { field: 'id', operator: 'in', value }] });
+    for (const [tags, ids] of found) {
+      // An id can be freed and taken by a new report in between. The delete itself checks that
+      // the row is still old and, through the app key in `tags`, still this application's.
+      const same: WhereClause[] = [...where, { field: 'tags', operator: 'eq', value: tags }];
+      for (let start = 0; start < ids.length; start += SCAN_PAGE) {
+        const value = ids.slice(start, start + SCAN_PAGE);
+        deleted += await this.db.deleteMany({ model, where: [...same, { field: 'id', operator: 'in', value }] });
+      }
     }
     return deleted;
   }

@@ -68,7 +68,7 @@ function redactValue(value: unknown, field: string, depth: number): unknown {
   if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return value;
   if (Array.isArray(value)) return value.map((entry) => redactValue(entry, field, depth + 1));
   if (typeof value === 'object' && isPlainObject(value)) {
-    const headers = HEADER_FIELDS.has(field) ? redactHeaders(value as Record<string, string>) : value;
+    const headers = HEADER_FIELDS.has(field) ? { ...value, ...redactHeaders(value as Record<string, string>) } : value;
     return redactRecord(headers, depth + 1);
   }
   // No JSON value (a Date, an Error, NaN): store the form the collectors give it.
