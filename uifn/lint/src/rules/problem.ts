@@ -4,7 +4,10 @@ import type { ClassToken } from '../tokenize';
 export interface Problem {
   message: string;
   example?: Example;
-  /** Present only when the same declarations can be emitted for this utility. */
+  /**
+   * Sets the same CSS property to the same value in the manifest's theme.
+   * exact compares the value of this class alone. Another class beside it can still win, so look at the whole list before you change it.
+   */
   replacement?: string;
 }
 

@@ -51,21 +51,6 @@ export function valueKind({ property, typeHint, value = '' }: ClassToken, utilit
   return typeHint === undefined || typeHint === 'length' ? utilityKind(utility) : undefined;
 }
 
-/** Utilities in a group can compete in the cascade, including when their variants differ. */
-export function cascadeGroup({ property, utility }: ClassToken): string | undefined {
-  if (property !== undefined) return '*';
-  if (/^p[belrstxy]?(?:-|$)/.test(utility)) return 'padding';
-  if (/^m[belrstxy]?(?:-|$)/.test(utility)) return 'margin';
-  if (/^(?:[wh]|size|(?:min|max)-[wh])(?:-|$)/.test(utility)) return 'size';
-  if (/^gap(?:-|$)/.test(utility)) return 'gap';
-  if (/^(?:space-[xy]|divide)(?:-|$)/.test(utility)) return 'spacing-between-children';
-  if (/^rounded(?:-|$)/.test(utility)) return 'radius';
-  if (/^(?:text|font|leading|line-clamp)(?:-|$)/.test(utility)) return 'text';
-  if (/^(?:bg|from|via|to)(?:-|$)/.test(utility)) return 'background';
-  if (/^(?:shadow|drop-shadow|filter|ring|inset-(?:ring|shadow))(?:-|$)/.test(utility)) return 'shadow';
-  return /^(?:border|outline|fill|stroke|accent|caret|decoration|placeholder)(?:-|$)/.exec(utility)?.[0].replace(/-$/, '');
-}
-
 const NOT_COLOR = /'[^']*'|"[^"]*"|url\([^()]*\)/g;
 const COLOR_FUNCTION = '(?:rgba?|hsla?|oklch|oklab|color)\\(';
 const COLOR_LITERAL = new RegExp(`(?<![\\w-])(?:#(?:[\\da-f]{8}|[\\da-f]{6}|[\\da-f]{3,4})(?![\\w-])|${COLOR_FUNCTION})`);

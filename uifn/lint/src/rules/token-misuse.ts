@@ -35,9 +35,10 @@ export const tokenMisuse: ClassRule = (token, catalog) => {
     const entry = entries[0];
     const kind = COLOR_UTILITY.test(utility) && entryKind(entry) === 'color' ? 'color' : utilityKind(utility);
     const example = catalog.example(utility, kind, entry.value);
-    if (!example && !entry.decorativeOnly) return undefined;
+    const decorativeText = utility === 'text' && entry.decorativeOnly;
+    if (!example && !decorativeText) return undefined;
     return {
-      message: entry.decorativeOnly && utility === 'text' ? `${entry.name} is for decoration only and has too little contrast for text.` :
+      message: decorativeText ? `${entry.name} is for decoration only and has too little contrast for text.` :
         `${entry.name} is not a token for ${utility} utilities.`,
       example,
     };

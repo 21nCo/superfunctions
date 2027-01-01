@@ -6,7 +6,7 @@ import { noRawColor } from './rules/raw-color';
 import { requireStaticClasses } from './rules/static-classes';
 import { tokenMisuse } from './rules/token-misuse';
 import { tokenize } from './tokenize';
-import { cascadeGroup, pixels } from './value';
+import { pixels } from './value';
 
 export type { UtilityEntry, UtilityManifest } from './catalog';
 export { LAYOUT_UTILITIES } from './rules/arbitrary';
@@ -30,7 +30,7 @@ export interface UifnPackOptions {
 export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTILITIES, knownVariables = [] }: UifnPackOptions): Pack {
   const catalog = new Catalog(manifest, knownVariables);
   const arbitrary = noArbitraryValue(allowArbitrary);
-  // Share classification across rules. Dynamic fragments and arbitrary properties can set unknown properties.
+  // Share classification across rules.
   const read = new WeakMap<LintFile, Map<string, { entry: Entry; offset: number; match: string; problem: Problem }[]>>();
 
   function findingsOf(file: LintFile) {
@@ -41,24 +41,16 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
       const tokens = tokenize(entry.value);
       const dynamic = [...requireStaticClasses(entry.value, catalog, tokens)];
       const offsets = new Set(dynamic.map(({ offset }) => offset));
-      const groups = tokens.map(cascadeGroup);
-      const seen = new Set<string | undefined>();
-      const competing = new Set<string | undefined>();
-      for (const group of groups) {
-        if (seen.has(group)) competing.add(group);
-        seen.add(group);
-      }
       for (const { offset, match, ...problem } of dynamic) add('require-static-classes', entry, offset, match, problem);
-      tokens.forEach((token, index) => {
-        if (offsets.has(token.offset)) return;
+      for (const token of tokens) {
+        if (offsets.has(token.offset)) continue;
         for (const [id, rule] of classRules) {
           const problem = rule(token, catalog);
           if (!problem) continue;
-          if (dynamic.length > 0 || seen.has('*') || competing.has(groups[index])) problem.replacement = undefined;
           add(id, entry, token.offset, token.raw, problem);
           break;
         }
-      });
+      }
     }
     read.set(file, findings);
     return findings;
@@ -76,9 +68,11 @@ export function createUifnPack({ manifest, classes, allowArbitrary = LAYOUT_UTIL
     const source = end === undefined ? undefined : file.source.slice(index, end);
     const replacement = source === match ? problem.replacement : undefined;
     const example = problem.example;
-    const length = example && pixels(example.value);
+    const value = example?.value;
+    const length = value === undefined ? undefined : pixels(value);
+    const shown = value === undefined || value === 'initial' ? '' : `, ${length === undefined ? value : `${length}px`}`;
     const message = replacement ? `${problem.message} Use ${replacement}.` :
-      example ? `${problem.message} Prefer a utility such as ${example.className}, ${length === undefined ? example.value : `${length}px`}.` : problem.message;
+      example ? `${problem.message} Prefer a utility such as ${example.className}${shown}.` : problem.message;
     ctx.report({ match: source || match, index, message, ...(replacement && { suggestion: { replacement, exact: true } }) });
   }
 

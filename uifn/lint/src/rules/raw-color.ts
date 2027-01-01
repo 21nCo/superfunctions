@@ -14,8 +14,8 @@ export const noRawColor: ClassRule = (token, catalog) => {
     const [, utility, neutral, hue, shade] = PALETTE.exec(token.utility) ?? [];
     if (utility === undefined || !COLOR_UTILITY.test(utility) || catalog.find(token.utility)) return undefined;
     const scrim = utility === 'bg' && neutral === 'black' && token.modifier !== undefined;
-    const example = catalog.color(utility, scrim ? undefined : neutral, scrim ? 'overlay.scrim' :
-      ROLES[hue] && `${ROLES[hue]}.${utility === 'bg' && Number(shade) <= 200 ? 'subtle' : 'solid'}`);
+    const role = scrim ? 'overlay.scrim' : ROLES[hue] && `${ROLES[hue]}.${utility === 'bg' && Number(shade) <= 200 ? 'subtle' : 'solid'}`;
+    const example = catalog.color(utility, scrim ? undefined : neutral, { role, preferRole: true });
     return { message, example };
   }
 
@@ -24,6 +24,6 @@ export const noRawColor: ClassRule = (token, catalog) => {
   const utility = utilityOf(token);
   const kind = valueKind(token, utility);
   if (kind !== 'color') return { message, example: catalog.example(utility, kind, token.value) };
-  const example = catalog.color(utility, found === 'whole' ? token.value : undefined);
+  const example = catalog.color(utility, found === 'whole' ? token.value : undefined, { preferRole: true });
   return { message, example, replacement: found === 'whole' ? catalog.exact(token, 'color', example) : undefined };
 };

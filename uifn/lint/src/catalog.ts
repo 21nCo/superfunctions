@@ -132,26 +132,31 @@ export class Catalog {
 
   accepts(utility: string, entry: UtilityEntry): boolean {
     if (!entry.tokenPath.startsWith('color.')) return entry.prefixes.includes(prefixOf(utility));
-    return COLOR_UTILITY.test(utility) && (entry.prefixes.includes(colorPrefix(utility)) ||
+    return (utility !== 'text' || !entry.decorativeOnly) && COLOR_UTILITY.test(utility) && (entry.prefixes.includes(colorPrefix(utility)) ||
       GRADIENT_STOP.test(utility) || /^(?:drop-)?shadow$/.test(utility));
   }
 
-  color(utility: string, value?: string, role = DEFAULT_COLORS[colorPrefix(utility)]): Example | undefined {
+  color(utility: string, value?: string, { role = DEFAULT_COLORS[colorPrefix(utility)], preferRole = false }: {
+    role?: string; preferRole?: boolean;
+  } = {}): Example | undefined {
     const text = value === undefined ? undefined : normalize(value);
     const point = text === undefined ? undefined : colorPoint(text);
+    const preferredGroup = preferRole && role ? `color.${role.split('.')[0]}.` : undefined;
+    let preferred: UtilityEntry | undefined;
     let fallback: UtilityEntry | undefined;
     let nearest: UtilityEntry | undefined;
     let distance = Infinity;
     for (const [index, entry] of this.colors.entries()) {
-      if (!this.accepts(utility, entry) || (utility === 'text' && entry.decorativeOnly)) continue;
+      if (!this.accepts(utility, entry)) continue;
       if (text !== undefined && normalize(entry.value) === text) return exampleOf(utility, entry);
       if (!fallback || entry.tokenPath === `color.${role}`) fallback = entry;
+      if (preferredGroup && entry.tokenPath.startsWith(preferredGroup)) preferred ??= entry;
       const other = this.colorPoints[index];
       if (!point || !other) continue;
       const delta = point.reduce((sum, component, axis) => sum + (component - other[axis]) ** 2, 0);
       if (delta < distance) [nearest, distance] = [entry, delta];
     }
-    const entry = nearest ?? fallback;
+    const entry = preferRole && fallback?.tokenPath === `color.${role}` ? fallback : preferred ?? nearest ?? fallback;
     return entry && exampleOf(utility, entry);
   }
 

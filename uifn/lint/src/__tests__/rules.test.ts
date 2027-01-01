@@ -51,6 +51,11 @@ describe('uifn/no-arbitrary-value', () => {
     expect(findings[0].message).toContain(`such as ${example}`);
   });
 
+  it('names the focus ring example without displaying its fallback marker', () => {
+    const [finding] = check('ring-[var(--brand)]');
+    expect(finding.message).toBe('Arbitrary value in ring-[var(--brand)]. Prefer a utility such as ring-uifn-focus-ring.');
+  });
+
   it.each([
     'bg-[url(/hero.png)]', 'bg-[linear-gradient(to_right,#fff,#000)]', 'bg-[image-set(url(/a.png)_1x)]',
     'bg-[length:var(--s)]', 'bg-[position:center]', 'border-[length:var(--w)]', 'border-[3px]',
@@ -101,6 +106,20 @@ describe('uifn/no-raw-color', () => {
   it('names the scrim token for a translucent black background', () => {
     expect(check('bg-black/50')[0]).toMatchObject({ message: expect.stringContaining('such as bg-uifn-overlay-scrim, ') });
     expect(check('bg-black/50')[0].suggestion).toBeUndefined();
+  });
+
+  it.each([
+    ['bg-white', 'bg-uifn-surface-canvas'], ['bg-[#fff]', 'bg-uifn-surface-canvas'],
+    ['text-[#fff]', 'text-uifn-text-primary'], ['border-[#fff]', 'border-uifn-border-default'],
+  ])('prefers the utility role for %s', (value, example) => {
+    expect(check(value)[0].message).toContain(`such as ${example}, `);
+  });
+
+  it('uses another example in the same role when the default token is missing', () => {
+    const { surface, ...color } = manifest.utilities.color;
+    const raised = surface.filter(({ tokenPath }) => tokenPath === 'color.surface.raised');
+    const options = { manifest: { utilities: { ...manifest.utilities, color: { ...color, surface: raised } } } };
+    expect(check('bg-white', undefined, options)[0].message).toContain('such as bg-uifn-surface-raised, ');
   });
 
   it.each([
@@ -171,9 +190,6 @@ describe('uifn/token-misuse', () => {
       const named = `${utility}-uifn-${name}`;
       expect(check(named)).toEqual([]);
       expect(only(value)).toEqual(['token-misuse', named, true]);
-      const [withSibling] = check(`${utility}-black ${value}`, 'token-misuse');
-      expect(withSibling.suggestion).toBeUndefined();
-      expect(withSibling.message).toContain(`such as ${named}, `);
     });
 
   it('skips comparisons for an oversized variable and an oversized known name', () => {
@@ -185,7 +201,12 @@ describe('uifn/token-misuse', () => {
 
   it.each(['text-uifn-sm', 'text-uifn-text-primary', 'border-uifn-accent-emphasis', 'rounded-uifn-lg', 'uifn-button uifn-button--primary',
     'from-uifn-accent-solid', 'shadow-uifn-accent-solid/20', 'shadow-uifn-border-strong', 'top-[var(--uifn-space-2)]',
+    'accent-uifn-accent-emphasis', 'accent-uifn-danger-border', 'inset-ring-uifn-accent-border',
     'before:content-["--uifn-brand"]', 'before:content-["var(--uifn-brand)"]'])('leaves %s alone', (value) => expect(check(value)).toEqual([]));
+
+  it('refuses a decorative colour on text', () => {
+    expect(check('text-uifn-accent-emphasis')[0].message).toContain('is for decoration only');
+  });
 
   it('knows every variable that a theme sets and those the caller names', () => {
     const variables = flattenTokens((lightTheme as unknown as DesignTokenTheme).tokens).map(({ path }) => cssVariableName(path));
@@ -199,21 +220,6 @@ describe('uifn/token-misuse', () => {
 });
 
 describe('the pack', () => {
-  it.each([
-    ['p-4 [padding:12px]', '[padding:12px]', 'p-uifn-3, 12px'],
-    ['p-[12px] ${classes}', 'p-[12px]', 'p-uifn-3, 12px'],
-    ['p-4 p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
-    ['p-[16px] p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
-    ['hover:w-10 size-[16px]', 'size-[16px]', 'size-uifn-4, 16px'],
-    ['[grid-gap:16px] gap-[12px]', 'gap-[12px]', 'gap-uifn-3, 12px'],
-    ['px-4 [padding-inline:16px] p-[12px]', 'p-[12px]', 'p-uifn-3, 12px'],
-  ])('gives advice only in a competing class list %s', (value, match, example) => {
-    const found = check(value);
-    const finding = found.find((report) => report.match === match);
-    expect(finding?.message).toContain(`such as ${example}`);
-    expect(found.every(({ suggestion }) => suggestion === undefined)).toBe(true);
-  });
-
   it('offers a replacement alongside an unrelated utility', () => {
     expect(only('flex p-[12px]')).toEqual(['no-arbitrary-value', 'p-uifn-3', true]);
   });
