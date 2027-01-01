@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.55
+
+- Update the UIfn dependency pins for stricter theme validation.
+
 ## 0.0.54
 
 - Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.
