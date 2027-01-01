@@ -87,7 +87,7 @@ source.revoke?.();
 resolver.dispose();
 ```
 
-Pass the supplied `validate` and `shouldCache` policy to the cache and use `wrapLoader` to check the descriptor against the requested file, pinned version and intent before storage. Return plain data fields, including the descriptor and verified scope. For reuse, supply an authoritative `expiresAt` or `ttlMs` in the loader result, or configure a host lifetime bound tied to the signer. Call `dispose()` when tearing down the viewer or replacing its resolver to clear the dedicated cache and invalidate pending results.
+Pass the supplied `validate` and `shouldCache` policy to the cache and use `wrapLoader` to check the descriptor against the requested file, pinned version and intent before storage. Return plain data fields, including the descriptor and verified scope. If `descriptor` is a getter, the wrapper rejects the response without calling the getter, even if its first read would match the request. The rejected response creates no cache entry, so a retry can call the loader again. For reuse, supply an authoritative `expiresAt` or `ttlMs` in the loader result, or configure a host lifetime bound tied to the signer. Call `dispose()` when tearing down the viewer or replacing its resolver to clear the dedicated cache and invalidate pending results.
 
 ## `resolveViewerSource`
 
