@@ -239,34 +239,36 @@ describe('generic resource list ordering', () => {
 
 describe('resource list addresses', () => {
   const records = registry.modules[0]!.resources![0]!;
-  const listRegistry: RegistryViewModel = {
-    modules: [{
-      ...registry.modules[0]!,
-      resources: [{
-        ...records,
-        listApiHref: `${records.listApiHref}/:parentId/children?fixed=a%20b`,
-        listInputSchema: {
-          type: 'object',
-          properties: {
-            parentId: { type: 'string' },
-            cursor: { type: 'string' },
-            search: { type: 'string' },
-            filter: { type: 'object', properties: { active: { type: 'boolean' } } },
-          },
-        },
-        presentation: { query: { filters: [{ field: 'active', inputPath: 'filter.active' }] } },
-      }],
-    }],
-  };
 
-  function loadList(query: string, contextual = true) {
+  function loadList(
+    query: string,
+    listApiHref = `${records.listApiHref}/:parentId/children?fixed=a%20b`,
+    parentType: 'string' | 'integer' | 'number' = 'string',
+  ) {
     const fetcher = vi.fn(async (_url: RequestInfo | URL) => Response.json({ ok: true, data: { items: [] } }));
-    const resource = listRegistry.modules[0]!.resources![0]!;
-    const selected = contextual ? resource : { ...resource, listApiHref: `${records.listApiHref}?fixed=a%20b` };
+    const listRegistry: RegistryViewModel = {
+      modules: [{
+        ...registry.modules[0]!,
+        resources: [{
+          ...records,
+          listApiHref,
+          listInputSchema: {
+            type: 'object',
+            properties: {
+              parentId: { type: parentType },
+              cursor: { type: 'string' },
+              search: { type: 'string' },
+              filter: { type: 'object', properties: { active: { type: 'boolean' } } },
+            },
+          },
+          presentation: { query: { filters: [{ field: 'active', inputPath: 'filter.active' }] } },
+        }],
+      }],
+    };
     const result = loadResourceList({
       fetcher,
       url: new URL(`https://console.example.test/modules/examplefn/records?${query}`),
-      registry: { modules: [{ ...listRegistry.modules[0]!, resources: [selected] }] },
+      registry: listRegistry,
       moduleId: 'examplefn',
       resourceId: 'records',
     });
@@ -281,16 +283,29 @@ describe('resource list addresses', () => {
     ]);
   });
 
-  it.each(['', 'parentId='])('reports a missing parent and sends nothing (%j)', async (query) => {
-    const { fetcher, result } = loadList(query);
+  it.each([
+    ['', 'string'], ['parentId=', 'string'], ['parentId=.', 'string'], ['parentId=..', 'string'],
+    ['parentId=', 'integer'], ['parentId=', 'number'],
+  ] as const)('reports missing or invalid parent context and sends nothing (%j, %s)', async (query, parentType) => {
+    const { fetcher, result } = loadList(query, undefined, parentType);
     expect((await result).loadError).toMatchObject({
       status: 400, code: 'RESOURCE_CONTEXT_REQUIRED', message: 'parentId is required to browse Records.',
     });
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it.each(['status_v1:latest', 'status_v1{latest}'])('keeps a literal segment (%s)', async (segment) => {
+    const href = `/api/admin/v1/modules/examplefn/resources/${segment}`;
+    const { fetcher, result } = loadList('parentId=', href, 'integer');
+    expect((await result).loadError).toBeUndefined();
+    expect(fetcher.mock.calls.map(([requested]) => requested)).toEqual([`${href}?parentId=0`]);
+  });
+
   it('keeps the exact query for a list without path parameters', async () => {
-    const { fetcher, result } = loadList('parentId=a%2Fb+%25&cursor=next&q=hello+world&active=false&environmentId=dev', false);
+    const { fetcher, result } = loadList(
+      'parentId=a%2Fb+%25&cursor=next&q=hello+world&active=false&environmentId=dev',
+      `${records.listApiHref}?fixed=a%20b`,
+    );
     expect((await result).loadError).toBeUndefined();
     expect(fetcher.mock.calls.map(([href]) => href)).toEqual([
       `${records.listApiHref}?fixed=a+b&parentId=a%2Fb+%25&cursor=next&search=hello+world&filter=%7B%22active%22%3Afalse%7D&environmentId=dev`,

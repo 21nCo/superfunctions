@@ -1,4 +1,4 @@
-import { ADMIN_API_PREFIX, fetchAdmin, materializeAdminActionHref, scopedConsoleHref, withAdminScope, type AdminFetch } from './admin-api';
+import { ADMIN_API_PREFIX, adminApiPathInputNames, fetchAdmin, materializeAdminActionHref, scopedConsoleHref, withAdminScope, type AdminFetch } from './admin-api';
 import {
   inferAdminResourceColumns,
   inferAdminResourceFields,
@@ -100,10 +100,11 @@ function listRequestHref(
   onMissing: (name: string) => void,
 ): string | undefined {
   const schema = resource.listInputSchema;
+  const pathInputs = adminApiPathInputNames(apiHref);
   const input: Record<string, unknown> = {};
   for (const [key, raw] of searchParams) {
     const property = schema?.type === 'object' ? schema.properties?.[key] : undefined;
-    if (property) input[key] = parseQueryValue(raw, property);
+    if (property) input[key] = raw === '' && pathInputs.has(key) ? raw : parseQueryValue(raw, property);
   }
   const searchPath = resource.presentation?.query?.searchInputPath
     ?? (schema?.type === 'object' && schema.properties?.search ? 'search' : undefined);

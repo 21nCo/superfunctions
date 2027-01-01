@@ -177,6 +177,13 @@ export function safeConsoleNavigationHref(
   return `${candidate.pathname}${candidate.search}${candidate.hash}`;
 }
 
+const ADMIN_PATH_PARAMETER = /(^|\/)(?::([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})(?=\/|$)/g;
+
+export function adminApiPathInputNames(href: string): Set<string> {
+  const path = href.split(/[?#]/, 1)[0]!;
+  return new Set(Array.from(path.matchAll(ADMIN_PATH_PARAMETER), ([, , colonName, braceName]) => (colonName ?? braceName)!));
+}
+
 /** Materialize declared route parameters without guessing resource identity names. */
 export function materializeAdminApiHref(
   href: string | undefined,
@@ -184,20 +191,21 @@ export function materializeAdminApiHref(
 ): string | undefined {
   if (!href) return undefined;
   let complete = true;
-  const materialized = href.replace(
-    /:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-    (_match, colonName: string | undefined, braceName: string | undefined) => {
+  const path = href.split(/[?#]/, 1)[0]!;
+  const materialized = path.replace(
+    ADMIN_PATH_PARAMETER,
+    (_match, separator: string, colonName: string | undefined, braceName: string | undefined) => {
       const name = colonName ?? braceName ?? '';
       const value = input[name];
-      if (value === '' || !['string', 'number', 'boolean'].includes(typeof value)) {
+      if (value === '' || value === '.' || value === '..' || !['string', 'number', 'boolean'].includes(typeof value)) {
         onMissing?.(name);
         complete = false;
         return '';
       }
-      return encodeURIComponent(String(value));
+      return separator + encodeURIComponent(String(value));
     }
   );
-  return complete ? materialized : undefined;
+  return complete ? materialized + href.slice(path.length) : undefined;
 }
 
 /**
@@ -210,18 +218,12 @@ export function materializeAdminActionHref(
   input: Record<string, unknown>,
   method = 'POST', onMissing?: (name: string) => void,
 ): string | undefined {
+  if (!href) return undefined;
   const materialized = materializeAdminApiHref(href, input, onMissing);
   if (!materialized) return undefined;
   if (!['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase())) return materialized;
 
-  const pathInputs = new Set<string>();
-  href?.replace(
-    /:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-    (_match, colonName: string | undefined, braceName: string | undefined) => {
-      pathInputs.add(colonName ?? braceName ?? '');
-      return '';
-    }
-  );
+  const pathInputs = adminApiPathInputNames(href);
   const url = new URL(materialized, 'http://superconsole.local');
   for (const [key, value] of Object.entries(input)) {
     if (pathInputs.has(key) || value === undefined) continue;
