@@ -52,7 +52,10 @@
       <Table.Table style={{ tableLayout: layout }}>
         <colgroup><col style:width={layout === 'fixed' ? '96px' : undefined} /><col /></colgroup>
         <Table.Body>
-          <Table.Row><Table.Cell data-numeric>{value}</Table.Cell><Table.Cell>Balance</Table.Cell></Table.Row>
+          <Table.Row value="summary">
+            <Table.Cell value="amount" data-numeric>{value}</Table.Cell>
+            <Table.Cell value="label">Balance</Table.Cell>
+          </Table.Row>
         </Table.Body>
       </Table.Table>
     </Table.Root>
