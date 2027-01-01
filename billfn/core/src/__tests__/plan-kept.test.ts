@@ -86,6 +86,97 @@ function setPriceOrder(plan: ReturnType<typeof catalogOf>['plans'][number], firs
   plan.prices = ownPrice.provider === first ? [ownPrice, otherPrice] : [otherPrice, ownPrice];
 }
 
+describe('the provider that sent the update', () => {
+  it('uses the Apple checkout provider after the first verification stores Dodo', async () => {
+    const catalog = catalogOf('apple');
+    setPriceOrder(catalog.plans[0]!, 'dodo');
+    const env = await subscriber(false, false, undefined, catalog, 'apple');
+    env.now = at('01.000');
+    await env.verifyCheckout();
+    expect(await env.stored()).toMatchObject({ provider: 'dodo', providerChargeId: 'pay_first' });
+
+    env.now = at('12.000');
+    env.verify = async () => ({ ...state('basic'), providerChargeId: 'pay_second' });
+    const checked = await env.verifyCheckout();
+
+    expect(checked).toMatchObject({ ok: true, data: { subscription: { provider: 'dodo', providerChargeId: 'pay_second' } } });
+    await refund(env);
+    expect(env.approvals.at(-1)?.providerChargeId).toBe('pay_second');
+  });
+
+  it('uses the Dodo payment provider after the first verification stores Apple', async () => {
+    const catalog = catalogOf();
+    setPriceOrder(catalog.plans[0]!, 'apple');
+    const env = await subscriber(false, false, undefined, catalog);
+    env.now = at('01.000');
+    await env.verifyCheckout();
+    expect(await env.stored()).toMatchObject({ provider: 'apple', providerChargeId: 'pay_first' });
+    env.now = at('12.000');
+    await env.verifyCheckout();
+
+    env.now = at('12.200');
+    await env.pay('pay_second', at('11'), fromCheckout);
+
+    expect(await env.stored()).toMatchObject({ provider: 'apple', planKey: 'basic', status: 'active', providerChargeId: 'pay_second' });
+  });
+
+  it.each([
+    ['a Plus renewal', 'plus', '04.000', '06.000', '07.000'],
+    ['a Basic renewal', 'basic', '03.000', '03.500', '04.000']
+  ])('uses Apple for %s that loses its write to a cancellation', async (_name, plan, started, committed, renewed) => {
+    const catalog = catalogOf('apple');
+    const env = await subscriber(false, true, undefined, catalog, 'apple');
+    for (const entry of catalog.plans) setPriceOrder(entry, 'dodo');
+    const entered = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    env.now = at(started);
+    env.operation = async () => {
+      entered.resolve();
+      await returned.promise;
+      env.now = at(committed);
+      return state(undefined, 'canceled');
+    };
+    const cancellation = env.mutate('cancel');
+    await Promise.race([entered.promise, cancellation.then(() => { throw new Error('cancel never reached Apple'); })]);
+    env.beforeWrite(async () => {
+      returned.resolve();
+      expect((await cancellation).ok).toBe(true);
+      expect(await env.stored()).toMatchObject({ provider: 'dodo', planKey: 'basic', status: 'canceled' });
+      env.now = at(renewed);
+    });
+    try {
+      env.now = at(renewed);
+      await env.deliver({ ...state(plan), providerProductId: `pdt_${plan}`, providerChargeId: 'pay_second' }, at(renewed), 'DID_RENEW');
+    } finally {
+      returned.resolve();
+      await cancellation;
+    }
+
+    expect(await env.stored()).toMatchObject({ provider: 'apple', planKey: plan, status: 'active', providerChargeId: 'pay_second' });
+    expect(await env.customer()).toMatchObject({ plan, access: 'active' });
+  });
+
+  it('uses Dodo for a productless payment that loses its write to a renewal', async () => {
+    const catalog = catalogOf();
+    const env = await subscriber(false, true, undefined, catalog);
+    env.now = at('02.000');
+    env.change = async () => ({ operationStatus: 'applied' });
+    expect((await env.billfn.changeSubscription({ subject, targetPriceId: 'price_plus', effectiveAt: 'next_renewal' })).ok).toBe(true);
+    catalog.plans[2]!.prices[0]!.providerProductId = 'pdt_plus';
+    setPriceOrder(catalog.plans[1]!, 'apple');
+    env.beforeWrite(async () => {
+      env.now = at('11.400');
+      await env.deliver(state('plus'), at('10'), 'subscription.renewed');
+      expect(await env.stored()).toMatchObject({ provider: 'apple', planKey: 'plus' });
+    });
+
+    await pay(env, 'pay_second', '11');
+
+    expect(await env.stored()).toMatchObject({ provider: 'apple', planKey: 'plus', providerChargeId: 'pay_second' });
+    expect(await env.customer()).toMatchObject({ plan: 'plus', access: 'active' });
+  });
+});
+
 /** Counts the `entitlement.changed` the app was told. */
 async function listening(verified = true) {
   const told: string[] = [];

@@ -5016,7 +5016,10 @@ async function applyVerificationState(
 ): Promise<ProjectionResult | null> {
   if (!input.price && input.chargeUnconfirmed) return null;
   const observing = !input.price && !reducesAccess(input.state);
-  let ordersFacts = false;
+  const ordersFacts = ordersSubscriptionFacts(
+    input.provider ?? input.checkoutSession?.provider ?? input.subscription?.provider ??
+      (input.price ? input.price.provider : input.subscription.provider)
+  );
   let baseSubscription =
     input.subscription ??
     (input.price
@@ -5039,7 +5042,6 @@ async function applyVerificationState(
     input.providerEventId ?? input.committedAt ?? input.liveStateObservedAt ?? input.occurredAt ?? timestamp;
 
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    ordersFacts = ordersSubscriptionFacts(baseSubscription?.provider ?? input.provider ?? input.checkoutSession?.provider ?? (input.price ? input.price.provider : input.subscription.provider));
     if (
       input.requiredReference &&
       (!baseSubscription || baseSubscription.provider !== input.subscription?.provider ||
