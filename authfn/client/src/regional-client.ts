@@ -43,12 +43,6 @@ export function createAuthFnRegionalClient(
     regionSelectionVersion += 1;
   };
 
-  const selectRequestRegion = (regionId: string, startedAt: number, signal?: AbortSignal): void => {
-    // A cancellable request can finish after the app has selected a region of its own.
-    if (signal && (signal.aborted || regionSelectionVersion !== startedAt)) return;
-    selectRegion(regionId);
-  };
-
   const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
     const existing = clients.get(regionId);
     if (existing) {
@@ -231,7 +225,6 @@ export function createAuthFnRegionalClient(
     operation: (client: AuthFnClient) => Promise<T>,
     signal?: AbortSignal
   ): Promise<T> => {
-    const regionAtStart = regionSelectionVersion;
     const request = async (regionId: string): Promise<T> => {
       const response = await operation(clientFor(regionId));
       if (!response.ok && response.error.code === 'AUTHFN_2FA_REQUIRED') {
@@ -254,16 +247,15 @@ export function createAuthFnRegionalClient(
     if (signal?.aborted) return response;
     const nextRegion = regionFromMismatch(normalizeIdentifier(identifier), response, cacheTtlMs);
     if (!nextRegion || response.ok) {
-      selectRequestRegion(regionId, regionAtStart, signal);
+      // The cancellable reset code step targets an address without selecting a session region.
+      if (!signal) selectRegion(regionId);
       return response;
     }
 
     await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId, signal);
     if (signal?.aborted) return response;
     if (!signal) selectRegion(nextRegion.regionId);
-    const retry = await request(nextRegion.regionId);
-    if (signal) selectRequestRegion(nextRegion.regionId, regionAtStart, signal);
-    return retry;
+    return request(nextRegion.regionId);
   };
 
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
@@ -325,7 +317,11 @@ export function createAuthFnRegionalClient(
       const regionId = await regionIdForIdentifier(input.email, signal);
       if (!signal) selectRegion(regionId);
       const response = await clientFor(regionId).completePasswordReset(input, requestOptions);
-      if (signal) selectRequestRegion(regionId, regionAtStart, signal);
+      // Only a confirmed reset can select its region, and an app selection takes precedence.
+      if (signal && !signal.aborted && regionSelectionVersion === regionAtStart
+        && response.ok && response.data?.passwordUpdated === true) {
+        selectRegion(regionId);
+      }
       return response;
     },
     changePassword: (input, requestOptions) => clientFor(currentRegionId).changePassword(input, requestOptions),

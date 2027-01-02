@@ -122,7 +122,8 @@ export function createAuthFnClientWithReuse(
         method: 'POST',
         path: '/password/reset/complete',
         body: input,
-        signal: requestOptions?.signal
+        signal: requestOptions?.signal,
+        finishAfterDispatch: true
       }),
     changePassword: (input, requestOptions) =>
       http.requestJson({
@@ -130,6 +131,7 @@ export function createAuthFnClientWithReuse(
         path: '/password/change',
         body: { currentPassword: input.currentPassword, newPassword: input.newPassword },
         signal: requestOptions?.signal,
+        finishAfterDispatch: true,
         csrf: true,
         sensitiveBody: 'password-change'
       }),

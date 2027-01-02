@@ -37,7 +37,10 @@ interface PasswordModel<State> {
   getState(): State;
   /** Listens for changes. Read the initial snapshot with getState(). */
   subscribe(listener: (state: State) => void): () => void;
-  /** Ends this flow and suppresses any late completion. An already sent request may still apply. */
+  /**
+   * Ends the flow and skips navigation. Once an update is handed to the client,
+   * cancellation reports `update-unconfirmed` because the request may still apply.
+   */
   cancel(): void;
 }
 
@@ -131,7 +134,7 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
   type State = PasswordState<Step>;
   const listeners = new Set<(state: State) => void>();
   let state: State = Object.freeze({ step: initial, pending: false, error: null });
-  let requestController: AbortController | undefined;
+  let activeRequest: { controller: AbortController; cancelError: AuthFnPasswordError | null } | undefined;
 
   function publish(step: State['step'], pending: boolean, error: AuthFnPasswordError | null = null): State {
     const snapshot = Object.freeze({ step, pending, error });
@@ -161,7 +164,7 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
     if (state !== pending) return;
 
     const controller = new AbortController();
-    requestController = controller;
+    activeRequest = { controller, cancelError: fallback === 'update-unconfirmed' ? fallback : null };
     let outcome: ReturnType<typeof resolve>;
     try {
       const response = await request(controller.signal);
@@ -170,7 +173,7 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
     } catch {
       outcome = { error: fallback };
     } finally {
-      requestController = undefined;
+      activeRequest = undefined;
     }
     if (state !== pending) return;
     if ('error' in outcome) return reject(outcome.error);
@@ -199,9 +202,9 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
     cancel() {
       if (state.step === 'complete' || state.step === 'cancelled') return;
       clear?.();
-      const controller = requestController;
-      publish('cancelled', false);
-      controller?.abort();
+      const request = activeRequest;
+      publish('cancelled', false, request?.cancelError);
+      request?.controller.abort();
     }
   };
 
