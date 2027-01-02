@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createProviderApp, ORIGIN, RESOURCES, RFC6749_CLIENT, setupProvider
 } from '../../../oauth-provider/src/__tests__/harness.js';
@@ -120,7 +120,8 @@ it('uses the document base for consent dispatch, handoff and the loaded endpoint
     const fetchImpl = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.redirect('https://auth.example.com/sign-in'))
       .mockResolvedValueOnce(Response.json(success(page)));
-    const client = createAuthFnClient({ baseUrl: 'auth', fetch: fetchImpl });
+    vi.stubGlobal('fetch', fetchImpl);
+    const client = createAuthFnClient({ baseUrl: 'auth' });
     const query = new URLSearchParams({ client_id: 'test-client' });
     const url = `https://auth.example.com/one/auth/oauth/authorize?${query}`;
     expect(await client.loadOAuthConsent(query)).toMatchObject({
@@ -137,6 +138,119 @@ it('uses the document base for consent dispatch, handoff and the loaded endpoint
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('gives an own fetch the relative consent address unchanged', async () => {
+  vi.stubGlobal('location', { href: 'https://app.example.com/page' });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(success(page)))
+      .mockResolvedValueOnce(Response.json(success({ redirectTo: page.params.redirect_uri })))
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: '/sign-in' } }));
+    const client = createAuthFnClient({ fetch: fetchImpl });
+    const query = new URLSearchParams({ client_id: 'test-client' });
+    const loaded = await client.loadOAuthConsent(query);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({ ok: true });
+    expect(await client.loadOAuthConsent(query)).toMatchObject({
+      error: { details: { authorizationUrl: 'https://app.example.com/auth/oauth/authorize?client_id=test-client' } }
+    });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      '/auth/oauth/authorize?client_id=test-client', '/auth/oauth/authorize', '/auth/oauth/authorize?client_id=test-client'
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([['a relative', '/auth'], ['an absolute', 'https://api.example.com/auth']])(
+  'sends the consent authorization header only to the configured origin with an own fetch and %s base address',
+  async (_name, baseUrl) => {
+    vi.stubGlobal('location', { href: 'https://app.example.com/page' });
+    try {
+      const sent: unknown[] = [];
+      const client = createAuthFnClient({
+        baseUrl,
+        bearerToken: 'test-bearer-token',
+        fetch: async (input, init) => {
+          const { origin } = new URL(String(input), 'https://api.example.com');
+          sent.push([init?.method, origin, new Headers(init?.headers).get('authorization')]);
+          return Response.json(success(init?.method === 'POST' ? { redirectTo: page.params.redirect_uri } : page));
+        }
+      });
+      const loaded = await load(client);
+      if (!loaded.ok) throw new Error('Consent did not load');
+      await client.decideOAuthConsent(loaded.data.params, 'approve');
+      expect(sent).toEqual(['GET', 'POST'].map((method) => [method, 'https://api.example.com', 'Bearer test-bearer-token']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+);
+
+describe.each([['off', undefined], ['on', { maxAgeMs: 1000 }]])('regional consent with session reuse %s', (_name, sessionReuse) => {
+  function setup(resolveBaseUrl = (region: string) => `https://${region}.example.com/auth`) {
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => Response.json(success(
+      init?.method === 'POST' ? { redirectTo: page.params.redirect_uri } : page
+    )));
+    const create = () => createAuthFnRegionalClient({
+      defaultRegionId: 'eu',
+      resolveBaseUrl,
+      clientOptions: { fetch: fetchImpl, cookieAccessor: () => 'authfn.csrf=test-csrf', sessionReuse }
+    });
+    return { fetchImpl, client: create(), create };
+  }
+
+  it('asks for a new sign-in when the region and its address change', async () => {
+    const { client, fetchImpl } = setup();
+    const onSignedOut = vi.fn();
+    const model = createAuthFnOAuthConsentModel(createAuthFnOAuthConsentSource(client, new URLSearchParams()), {
+      onRedirect: vi.fn(), onSignedOut
+    });
+    await model.load();
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    client.setCurrentRegionId('us');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({
+      ok: false, error: { code: 'AUTHFN_UNAUTHENTICATED' }
+    });
+    await model.allow();
+    expect(model.getState()).toEqual({ kind: 'signed-out' });
+    expect(onSignedOut).toHaveBeenCalledOnce();
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+  });
+
+  it('accepts a decision after returning to the region that loaded it', async () => {
+    const { client, fetchImpl } = setup();
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    client.setCurrentRegionId('us');
+    await client.getAccountDetails();
+    client.setCurrentRegionId('eu');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({ ok: true });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      'https://eu.example.com/auth/oauth/authorize?', 'https://us.example.com/auth/account', 'https://eu.example.com/auth/oauth/authorize'
+    ]);
+  });
+
+  it('accepts a decision after a region change that keeps the address and cookie', async () => {
+    const { client, fetchImpl } = setup(() => 'https://auth.example.com/auth');
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    client.setCurrentRegionId('us');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses consent parameters loaded by another regional client', async () => {
+    const { client, create, fetchImpl } = setup();
+    const loaded = await load(create());
+    if (!loaded.ok) throw new Error('Consent did not load');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({
+      ok: false, error: { code: 'invalid-request-data', retryable: false }
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
 });
 
 it('retains status and Retry-After after a consent response body fails', async () => {
