@@ -7,6 +7,8 @@ import {
   createBillFn,
   createBillFnError
 } from '../index.js';
+import { resolveDodoOwnershipEvidence } from '../service.js';
+import { looseStore } from './loose-store.js';
 import type {
   BillFnBillingEvent,
   BillFnCatalog,
@@ -380,6 +382,96 @@ function unwrap<T>(response: { ok: true; data: T } | { ok: false }): T {
 }
 
 describe('billfn.services.subscriptions.import', () => {
+  it.each([
+    ['providerSubscriptionId', 'sub_legacy', 'sub_Legacy'],
+    ['providerChargeId', 'pay_legacy', 'pay_Legacy']
+  ] as const)('requires exact %s ownership even when the database ignores case', async (field, stored, incoming) => {
+    const env = setup();
+    const billingAccountId = await env.account('alice');
+    const { subscription } = unwrap(await env.import({ billingAccountId }));
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.id }],
+      data: { providerChargeId: 'pay_legacy' }
+    });
+    const deps = { db: looseStore(env.db, [field]), namespace: 'billfn', catalog, providers: {} };
+    const state = { subscriptionStatus: 'active', checkoutStatus: 'succeeded' } as const;
+    const input = { provider: 'dodo' as const, billingAccountId };
+
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, state: { ...state, [field]: stored } })).resolves.toMatchObject({
+      kind: field === 'providerSubscriptionId' ? 'verified_import' : 'existing_owner', subscription: { id: subscription.id }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, state: { ...state, [field]: incoming } })).resolves.toBeNull();
+  });
+
+  it('uses an accepted audited import as ownership evidence for the exact reference and account', async () => {
+    const env = setup();
+    const billingAccountId = await env.account('alice');
+    const otherAccountId = await env.account('bob');
+    const state = legacyEvent('evt_import_evidence', 'sub_legacy', 'active', '2026-11-10T00:00:00Z').billingState!;
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: {} };
+    const input = { provider: 'dodo' as const, state, billingAccountId };
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+
+    const { subscription } = unwrap(await env.import({ billingAccountId }));
+
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toMatchObject({
+      kind: 'verified_import', billingAccount: { id: billingAccountId }, subscription: { id: subscription.id }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, billingAccountId: otherAccountId })).resolves.toBeNull();
+    await expect(resolveDodoOwnershipEvidence(deps, { ...input, selection: { planKey: 'nucleus', priceId: 'price_nucleus_dodo_month' } })).resolves.toBeNull();
+
+    await env.db.updateMany({
+      model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.id }],
+      data: { metadata: { ...subscription.metadata, [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } }
+    });
+    await expect(resolveDodoOwnershipEvidence(deps, input)).resolves.toBeNull();
+  });
+
+  it.each([
+    { name: 'the same account', importer: 'alice', pending: false, kind: 'verified_import' },
+    { name: 'another account', importer: 'bob', pending: false, kind: null },
+    { name: 'the same account, still pending', importer: 'alice', pending: true, kind: null }
+  ])('reads the stored owner again when an import binds $name while Dodo confirms the checkout', async ({ importer, pending, kind }) => {
+    const env = setup();
+    const billingAccountId = await env.account('alice');
+    const importAccountId = await env.account(importer);
+    const at = '2026-11-10T00:00:00.000Z';
+    await env.db.create({ model: 'checkoutSessions', namespace: 'billfn', data: {
+      id: 'checkout_alice', checkoutSessionId: 'checkout_alice', billingAccountId, planKey: 'nucleus', priceId: 'price_nucleus_dodo_year',
+      provider: 'dodo', providerCheckoutId: 'cks_alice', status: 'requires_action', createdAt: at, updatedAt: at
+    } });
+    let asked!: () => void;
+    let answer!: (confirmed: boolean) => void;
+    const verifierAsked = new Promise<void>((resolve) => { asked = resolve; });
+    const dodoAnswer = new Promise<boolean>((resolve) => { answer = resolve; });
+    const verifyCheckoutBinding = vi.fn(() => {
+      asked();
+      return dodoAnswer;
+    });
+    const deps = { db: env.db, namespace: 'billfn', catalog, providers: { dodo: { ...createProvider().adapter, verifyCheckoutBinding } } };
+    const { billingState } = legacyEvent('evt_import_race', 'sub_legacy', 'active', at);
+
+    // 1. Nothing is stored, so the resolver asks Dodo. 2. The import binds the subscription. 3. Dodo confirms the checkout.
+    const resolving = resolveDodoOwnershipEvidence(deps, {
+      provider: 'dodo', state: { ...billingState!, raw: { checkout_session_id: 'cks_alice' } }
+    });
+    await verifierAsked;
+    const { subscription } = unwrap(await env.import({ billingAccountId: importAccountId }));
+    expect(subscription.providerChargeId ?? null).toBeNull();
+    if (pending) {
+      await env.db.updateMany({
+        model: 'subscriptions', namespace: 'billfn', where: [{ field: 'id', operator: 'eq', value: subscription.id }],
+        data: { metadata: { ...subscription.metadata, [BILLFN_IMPORT_PENDING_METADATA_KEY]: true } }
+      });
+    }
+    answer(true);
+
+    const evidence = await resolving;
+    expect(evidence?.kind ?? null).toBe(kind);
+    if (kind) expect(evidence).toMatchObject({ billingAccount: { id: billingAccountId }, subscription: { id: subscription.id } });
+    expect(verifyCheckoutBinding).toHaveBeenCalledTimes(1);
+  });
+
   it('binds a legacy provider subscription without BillFn metadata, syncs it and records the operator', async () => {
     const env = setup();
     const billingAccountId = await env.account('alice');

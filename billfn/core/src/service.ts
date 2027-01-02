@@ -297,6 +297,7 @@ type ServiceDeps = {
   /** Records the missing events of grant changes flagged pending (`repairPendingGrantEvents`), for the `lifecycle-events` job. */
   repairPendingGrantEvents?: (beforeWrite?: () => Promise<void>) => Promise<void>;
 };
+type OwnershipEvidenceDeps = Pick<ServiceDeps, 'db' | 'namespace' | 'catalog' | 'providers'>;
 type CatalogSelection = { plan: ReturnType<typeof requirePlan>; price: BillFnPriceDefinition };
 type ProviderStateReference = 'providerSubscriptionId' | 'providerChargeId';
 /** The event's lifecycle key, catalog selection and reference required for revocation. */
@@ -3963,7 +3964,7 @@ function importPendingConflict() {
  * and holds again, or one a write that lost its race on it recorded, is held.
  */
 async function isReplacedProviderReference(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   reference: string,
   holderId?: string
@@ -4362,7 +4363,7 @@ async function getCheckoutSession(deps: ServiceDeps, checkoutSessionId: string) 
   });
 }
 
-async function getBillingAccountById(deps: ServiceDeps, id: string) {
+async function getBillingAccountById(deps: Pick<ServiceDeps, 'db' | 'namespace'>, id: string) {
   const account = await deps.db.findOne<BillFnBillingAccount>({
     model: TABLES.billingAccounts,
     where: [{ field: 'id', operator: 'eq', value: id }],
@@ -4532,7 +4533,7 @@ async function findChargeSubscription(deps: ServiceDeps, billingAccountId: strin
 }
 
 async function findSubscriptionByProviderRef(
-  deps: ServiceDeps,
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
   provider: BillingProviderName,
   providerSubscriptionId?: string,
   providerChargeId?: string,
@@ -4667,6 +4668,21 @@ async function findCheckoutSessionByProviderRef(
   }
 
   return null;
+}
+
+function findCheckoutSessionByProviderCheckoutId(
+  deps: Pick<ServiceDeps, 'db' | 'namespace'>,
+  provider: BillingProviderName,
+  providerCheckoutId: string
+) {
+  return deps.db.findOne<BillFnCheckoutSession>({
+    model: TABLES.checkoutSessions,
+    where: [
+      { field: 'provider', operator: 'eq', value: provider },
+      { field: 'providerCheckoutId', operator: 'eq', value: providerCheckoutId }
+    ],
+    namespace: deps.namespace
+  });
 }
 
 async function findEntitlementSnapshot(deps: ServiceDeps, billingAccountId: string): Promise<BillFnEntitlementSnapshot | null> {
@@ -8522,6 +8538,206 @@ async function resolveProjectionContextForProviderState(
   };
 }
 
+type DodoOwnershipEvidence =
+  | { kind: 'checkout'; billingAccount: BillFnBillingAccount; checkoutSession: BillFnCheckoutSession }
+  | { kind: 'verified_import' | 'existing_owner'; billingAccount: BillFnBillingAccount; subscription: BillFnSubscription };
+
+/** The owner a stored subscription gives: null when it contradicts the purchase, undefined when none is stored. */
+async function findStoredDodoOwner(
+  deps: OwnershipEvidenceDeps,
+  input: {
+    provider: BillingProviderName;
+    state: VerifiedBillingState;
+    billingAccountId?: string;
+    checkoutReferenceId?: string;
+    selection?: { planKey: string; priceId: string };
+  }
+): Promise<DodoOwnershipEvidence | null | undefined> {
+  const { provider, state, billingAccountId, selection } = input;
+  const { providerSubscriptionId, providerChargeId } = state;
+  if (provider !== 'dodo' || (!providerSubscriptionId && !providerChargeId)) {
+    return null;
+  }
+
+  // Read both typed references independently so a conflicting charge cannot be hidden by the subscription lookup.
+  const [bySubscription, byCharge] = await Promise.all([
+    findSubscriptionByProviderRef(deps, provider, providerSubscriptionId),
+    findSubscriptionByProviderRef(deps, provider, undefined, providerChargeId)
+  ]);
+  if (
+    (bySubscription && (bySubscription.provider !== provider || bySubscription.providerSubscriptionId !== providerSubscriptionId)) ||
+    (byCharge && (byCharge.provider !== provider || byCharge.providerChargeId !== providerChargeId)) ||
+    isImportPending(bySubscription) || isImportPending(byCharge) ||
+    (byCharge?.providerSubscriptionId && providerSubscriptionId && byCharge.providerSubscriptionId !== providerSubscriptionId) ||
+    (bySubscription && byCharge && bySubscription.id !== byCharge.id)
+  ) {
+    return null;
+  }
+  const subscription = bySubscription ?? byCharge;
+  if (subscription) {
+    if (billingAccountId !== undefined && billingAccountId !== subscription.billingAccountId) {
+      return null;
+    }
+    const billingAccount = await getBillingAccountById(deps, subscription.billingAccountId);
+    if (!billingAccount) {
+      return null;
+    }
+    const imported = bySubscription && await hasVerifiedImport(deps, bySubscription);
+    if (imported && selection && (selection.planKey !== subscription.planKey || selection.priceId !== subscription.priceId)) {
+      return null;
+    }
+    return { kind: imported ? 'verified_import' : 'existing_owner', billingAccount, subscription };
+  }
+  return undefined;
+}
+
+/**
+ * Resolves ownership for a state from an authenticated provider read or a verified webhook. The account, when
+ * supplied, is the caller's resolved account. A checkout reference is only a lookup hint. This performs no writes
+ * and does not select entitlements or approve any price change on an existing binding.
+ * Callers omit `selection` for renewals of a bound purchase. It is an expected first-binding selection.
+ */
+export async function resolveDodoOwnershipEvidence(
+  deps: OwnershipEvidenceDeps,
+  input: Parameters<typeof findStoredDodoOwner>[1]
+): Promise<DodoOwnershipEvidence | null> {
+  const { provider, state, billingAccountId, selection } = input;
+  const { providerSubscriptionId, providerChargeId } = state;
+  const storedOwner = await findStoredDodoOwner(deps, input);
+  if (storedOwner !== undefined) return storedOwner;
+
+  const adapter = deps.providers.dodo;
+  if (adapter?.provider !== provider || !adapter.verifyCheckoutBinding) {
+    return null;
+  }
+  const raw = state.raw ?? {};
+  // The adapter can learn the ID from Dodo while it reads a notice that omits it. It finds the checkout and proves nothing.
+  const nativeCheckoutId = readString(raw, 'checkout_session_id') ?? state.paymentProviderCheckoutId ?? null;
+  if (state.paymentProviderCheckoutId && state.paymentProviderCheckoutId !== nativeCheckoutId) return null;
+  const recordedCheckout = await findRecordedDodoCheckout(deps, state, nativeCheckoutId);
+  const checkoutSession = recordedCheckout ?? (nativeCheckoutId ? null : await findHintedDodoCheckout(deps, [
+    input.checkoutReferenceId,
+    readString(asRecord(raw.metadata) ?? {}, 'billfn_checkout_session_id')
+  ]));
+  if (
+    !checkoutSession || checkoutSession.provider !== provider ||
+    (billingAccountId !== undefined && billingAccountId !== checkoutSession.billingAccountId) ||
+    (checkoutSession.providerSubscriptionId && checkoutSession.providerSubscriptionId !== providerSubscriptionId) ||
+    (selection && (selection.planKey !== checkoutSession.planKey || selection.priceId !== checkoutSession.priceId))
+  ) {
+    return null;
+  }
+  const { providerCheckoutId, providerSubscriptionId: storedSubscriptionId } = checkoutSession;
+  // The old Dodo payment-link flow could create a checkout with only a subscription ID. Only the
+  // create response writes requires_action; later billing states can also write the subscription ID.
+  const legacySubscriptionId = recordedCheckout && checkoutSession.status === 'requires_action' &&
+    storedSubscriptionId === providerSubscriptionId ? storedSubscriptionId : undefined;
+  const recordedReference = providerCheckoutId ? { providerCheckoutId }
+    : legacySubscriptionId ? { recordedProviderSubscriptionId: legacySubscriptionId }
+    : null;
+  if (!recordedReference) {
+    return null;
+  }
+  const price = checkoutCatalogPrice(deps.catalog, provider, checkoutSession);
+  const billingAccount = price && await getBillingAccountById(deps, checkoutSession.billingAccountId);
+  if (!price || !billingAccount) {
+    return null;
+  }
+  const verified = await adapter.verifyCheckoutBinding({
+    ...recordedReference,
+    providerProductId: checkoutSession.providerProductId || price.providerProductId,
+    kind: price.kind,
+    providerSubscriptionId,
+    providerChargeId, ...(adapter.capabilities.checkoutBindingProofPayment && { includeProofPayment: true })
+  });
+  // An import can bind the subscription while Dodo answers.
+  const boundOwner = await findStoredDodoOwner(deps, { ...input, billingAccountId: billingAccount.id });
+  if (boundOwner !== undefined) return boundOwner;
+  if (!verified || (providerSubscriptionId && await isReplacedProviderReference(deps, provider, providerSubscriptionId))) return null;
+  for (const payment of new Set([
+    providerChargeId, checkoutSession.providerChargeId,
+    providerCheckoutId?.startsWith('pay_') ? providerCheckoutId : undefined,
+    typeof verified === 'object' ? verified.providerChargeId : undefined
+  ])) {
+    if (!payment) continue;
+    if (await isReplacedProviderReference(deps, provider, payment)) return null;
+    const holder = await findSubscriptionByProviderRef(deps, provider, undefined, payment);
+    if (holder && (holder.provider !== provider || holder.providerChargeId !== payment || isImportPending(holder) ||
+        holder.billingAccountId !== billingAccount.id ||
+        (holder.providerSubscriptionId && holder.providerSubscriptionId !== providerSubscriptionId))) return null;
+    for (const field of ['providerChargeId', 'providerCheckoutId'] as const) {
+      const checkouts = await deps.db.findMany<BillFnCheckoutSession>({ model: TABLES.checkoutSessions, namespace: deps.namespace,
+        where: [{ field: 'provider', operator: 'eq', value: provider }, { field, operator: 'eq', value: payment }] });
+      if (checkouts.some((row) => row.provider === provider && row[field] === payment &&
+        row.checkoutSessionId !== checkoutSession.checkoutSessionId)) return null;
+    }
+  }
+  return { kind: 'checkout', billingAccount, checkoutSession };
+}
+
+/**
+ * The checkout whose stored provider reference is exactly one the purchase names. Payment links created before
+ * checkout sessions stored their payment as the checkout ID, while Dodo may still name a session for that payment.
+ */
+async function findRecordedDodoCheckout(
+  deps: OwnershipEvidenceDeps,
+  { providerSubscriptionId, providerChargeId }: VerifiedBillingState,
+  nativeCheckoutId: string | null
+) {
+  for (const id of [nativeCheckoutId, providerChargeId]) {
+    const found = id ? await findCheckoutSessionByProviderCheckoutId(deps, 'dodo', id) : null;
+    if (found && found.providerCheckoutId === id) {
+      return found;
+    }
+  }
+  const found = await findCheckoutSessionByProviderRef(deps, 'dodo', providerSubscriptionId, providerChargeId);
+  if (
+    !found ||
+    !((providerSubscriptionId && found.providerSubscriptionId === providerSubscriptionId) ||
+      (providerChargeId && found.providerChargeId === providerChargeId))
+  ) {
+    return null;
+  }
+  // A checkout stored under another session contradicts the session Dodo names. Only a payment link has none.
+  const { providerCheckoutId } = found;
+  return nativeCheckoutId && providerCheckoutId && !providerCheckoutId.startsWith('pay_') ? null : found;
+}
+
+/**
+ * The first checkout a lookup hint names exactly. A restore supplies its purchase reference, which can be a
+ * subscription ID that names no checkout, so the hint in the provider's record is tried after it. Neither is proof.
+ */
+async function findHintedDodoCheckout(deps: OwnershipEvidenceDeps, hints: Array<string | null | undefined>) {
+  for (const hint of hints) {
+    const found = hint ? await findCheckoutSessionByProviderRef(deps, 'dodo', undefined, undefined, hint) : null;
+    if (found && (found.checkoutSessionId === hint || found.providerCheckoutId === hint)) {
+      return found;
+    }
+  }
+  return null;
+}
+
+async function hasVerifiedImport(deps: OwnershipEvidenceDeps, subscription: BillFnSubscription) {
+  // The operator import records its audit before making the binding usable. Subscription metadata alone is no proof.
+  if (!subscription.metadata?.[BILLFN_IMPORTED_AT_METADATA_KEY]) {
+    return false;
+  }
+  const audits = await deps.db.findMany<BillFnBillingEvent>({
+    model: TABLES.billingEvents,
+    where: [
+      { field: 'billingAccountId', operator: 'eq', value: subscription.billingAccountId },
+      { field: 'type', operator: 'eq', value: 'billfn.subscription.imported' }
+    ],
+    namespace: deps.namespace
+  });
+  return audits.some(({ billingAccountId, type, payload }) =>
+    billingAccountId === subscription.billingAccountId && type === 'billfn.subscription.imported' &&
+    payload.subscriptionId === subscription.id && payload.provider === subscription.provider &&
+    payload.providerReference === subscription.providerSubscriptionId &&
+    payload.planKey === subscription.planKey && payload.priceId === subscription.priceId
+  );
+}
+
 /** A price that left the catalog fails the delivery, but the event's record can still prove the trial of its checkout. */
 async function failWithTrialRecorded(deps: ServiceDeps, provider: BillingProviderName, event: ParsedProviderEvent,
   state: VerifiedBillingState, error: unknown, account?: string): Promise<never> {
@@ -9829,14 +10045,7 @@ async function withTrustedCheckoutReference<T extends ParsedProviderEvent>(
   const source =
     event.checkoutReferenceSource ??
     (readString(rawData ?? event.raw, 'checkout_session_id') === reference ? 'provider' : undefined);
-  const byProviderId = await deps.db.findOne<BillFnCheckoutSession>({
-    model: TABLES.checkoutSessions,
-    where: [
-      { field: 'provider', operator: 'eq', value: provider },
-      { field: 'providerCheckoutId', operator: 'eq', value: reference }
-    ],
-    namespace: deps.namespace
-  });
+  const byProviderId = await findCheckoutSessionByProviderCheckoutId(deps, provider, reference);
   // Only a reference the adapter says it read from the provider's own record is trusted as the provider's; one
   // without a source (an adapter that does not say, or an event stored before sources were recorded) is checked.
   if (byProviderId && source === 'provider') {
@@ -9879,10 +10088,7 @@ async function checkoutReferenceMatchesSession(
   if (metadataBillingAccountId && metadataBillingAccountId !== session.billingAccountId) {
     return false;
   }
-  // The session's own price, looked up in its plan (a price id may repeat across plans).
-  const sessionPrice = resolvePlan(deps.catalog, session.planKey)?.prices.find(
-    (price) => price.priceId === session.priceId && price.provider === provider
-  );
+  const sessionPrice = checkoutCatalogPrice(deps.catalog, provider, session);
   if (!sessionPrice) {
     return false;
   }
@@ -9899,6 +10105,11 @@ async function checkoutReferenceMatchesSession(
   // The checkout records what was sold. If the notice also resolves a catalog plan, it must agree.
   const eventPrice = matchesProduct ? await resolveProviderEventPriceReference(deps, provider, event, null) : null;
   return matchesProduct && (!eventPrice || eventPrice.plan.planKey === session.planKey);
+}
+
+/** The session's own price, looked up in its plan because a price id may repeat across plans. */
+function checkoutCatalogPrice(catalog: BillFnCatalog, provider: BillingProviderName, session: BillFnCheckoutSession) {
+  return resolvePlan(catalog, session.planKey)?.prices.find((price) => price.priceId === session.priceId && price.provider === provider);
 }
 
 /**

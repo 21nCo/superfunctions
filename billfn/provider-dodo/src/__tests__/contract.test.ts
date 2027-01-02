@@ -1381,6 +1381,145 @@ describe('parseWebhook with recorded Dodo payloads', () => {
   }
 
   it.each([
+    { name: 'a completed checkout', paymentPatch: {}, matches: true },
+    { name: 'a checkout that also sold a one-time item', paymentPatch: { product_cart: [{ product_id: 'test-one-time-item', quantity: 1 }] }, matches: true },
+    { name: 'a different subscription', paymentPatch: { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }, matches: false },
+    { name: 'a different checkout', paymentPatch: { checkout_session_id: 'cks_other' }, matches: false },
+    { name: 'conflicting subscription references', paymentPatch: { subscription_ids: ['sub_other'] }, matches: false },
+    { name: 'a failed payment', paymentPatch: { status: 'failed' }, matches: false }
+  ])('checks the payment of $name independently of a signed notice’s metadata', async ({ paymentPatch, matches }) => {
+    const event = await parse(recorded.webhooks.subscriptionPastDue);
+    expect(event).toMatchObject({ signatureVerified: true, checkoutReferenceSource: 'metadata' });
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getSubscriptionPayment.response, ...paymentPatch },
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: recorded.getSubscription.response
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: monthPrice.providerProductId,
+      kind: 'subscription',
+      providerSubscriptionId: event.billingState?.providerSubscriptionId
+    })).resolves.toBe(matches);
+    expect(paths(api.calls)).toEqual([
+      `GET /checkouts/${SESSION_ID}`, `GET /payments/${PAYMENT_ID}`,
+      ...(matches ? [`GET /subscriptions/${SUBSCRIPTION_ID}`] : [])
+    ]);
+  });
+
+  it('requires a modern checkout payment to name its checkout session', async () => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: { ...recorded.getOneTimePayment.response, checkout_session_id: null }
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: lifetimePrice.providerProductId,
+      kind: 'one_time',
+      providerChargeId: PAYMENT_ID
+    })).resolves.toBe(false);
+  });
+
+  it.each([
+    { name: 'the recorded subscription', subscriptionPatch: {}, matches: true },
+    { name: 'a different subscription', subscriptionPatch: { subscription_id: 'sub_other' }, matches: false },
+    { name: 'a different product', subscriptionPatch: { product_id: 'pdt_other' }, matches: false },
+    { name: 'an unrelated charge', subscriptionPatch: {}, chargeId: PAYMENT_ID, matches: false }
+  ])('authenticates $name for a subscription-only checkout', async ({ subscriptionPatch, chargeId, matches }) => {
+    const event = await parse(recorded.webhooks.subscriptionPastDue);
+    const api = dodoApi({
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getOneTimePayment.response,
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: { ...recorded.getSubscription.response, ...subscriptionPatch }
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      recordedProviderSubscriptionId: SUBSCRIPTION_ID,
+      providerProductId: monthPrice.providerProductId,
+      kind: 'subscription',
+      providerSubscriptionId: event.billingState?.providerSubscriptionId,
+      providerChargeId: chargeId
+    })).resolves.toBe(matches);
+    expect(paths(api.calls)).toEqual([chargeId ? `GET /payments/${chargeId}` : `GET /subscriptions/${SUBSCRIPTION_ID}`]);
+  });
+
+  it.each([SESSION_ID, PAYMENT_ID])('checks a one-time purchase against the checkout’s product and charge (%s)', async (checkoutId) => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getOneTimePayment.response
+    });
+    const binding = {
+      providerCheckoutId: checkoutId,
+      providerProductId: lifetimePrice.providerProductId,
+      kind: 'one_time' as const,
+      providerChargeId: PAYMENT_ID
+    };
+    const dodo = provider(api.fetchMock);
+
+    await expect(dodo.verifyCheckoutBinding(binding)).resolves.toBe(true);
+    await expect(dodo.verifyCheckoutBinding({ ...binding, providerProductId: monthPrice.providerProductId })).resolves.toBe(false);
+    await expect(dodo.verifyCheckoutBinding({ ...binding, providerChargeId: 'pay_other' })).resolves.toBe(false);
+  });
+
+  it.each([
+    { name: 'accepts a renewal charge', chargePatch: {}, matches: true },
+    { name: 'rejects another subscription’s charge', chargePatch: { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }, matches: false },
+    { name: 'rejects a failed charge', chargePatch: { status: 'failed' }, matches: false }
+  ])('$name of a subscription the checkout’s payment proves', async ({ chargePatch, matches }) => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      'GET /payments/pay_renewal': { ...recorded.getSubscriptionPayment.response, payment_id: 'pay_renewal', checkout_session_id: null, ...chargePatch },
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: recorded.getSubscription.response
+    });
+    const dodo = provider(api.fetchMock);
+
+    for (const providerCheckoutId of [SESSION_ID, PAYMENT_ID]) {
+      await expect(dodo.verifyCheckoutBinding({
+        providerCheckoutId,
+        providerProductId: monthPrice.providerProductId,
+        kind: 'subscription',
+        providerSubscriptionId: SUBSCRIPTION_ID,
+        providerChargeId: 'pay_renewal'
+      })).resolves.toBe(matches);
+    }
+  });
+
+  it('reports the original payment from the native checkout when verifying a renewal', async () => {
+    const api = dodoApi({
+      [`GET /checkouts/${SESSION_ID}`]: recorded.getCheckoutSession.response,
+      [`GET /payments/${PAYMENT_ID}`]: recorded.getSubscriptionPayment.response,
+      'GET /payments/pay_renewal': { ...recorded.getSubscriptionPayment.response, payment_id: 'pay_renewal', checkout_session_id: null },
+      [`GET /subscriptions/${SUBSCRIPTION_ID}`]: recorded.getSubscription.response
+    });
+
+    await expect(provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: monthPrice.providerProductId,
+      kind: 'subscription',
+      providerSubscriptionId: SUBSCRIPTION_ID,
+      providerChargeId: 'pay_renewal',
+      includeProofPayment: true
+    })).resolves.toEqual({ providerChargeId: PAYMENT_ID });
+  });
+
+  it.each([404, 503])('distinguishes a missing checkout from a retryable provider failure (%i)', async (status) => {
+    const api = dodoApi({ [`GET /checkouts/${SESSION_ID}`]: () => new Response(null, { status }) });
+    const result = provider(api.fetchMock).verifyCheckoutBinding({
+      providerCheckoutId: SESSION_ID,
+      providerProductId: lifetimePrice.providerProductId,
+      kind: 'one_time',
+      providerChargeId: PAYMENT_ID
+    });
+    if (status === 404) {
+      await expect(result).resolves.toBe(false);
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'BILLFN_PROVIDER_ERROR', retryable: true });
+    }
+  });
+
+  it.each([
     ['charges a subscription', { subscription_id: 'sub_mixed' }],
     ['is flagged multi-subscription', { subscription_id: null, subscription_ids: [], is_multi_subscription: true }]
   ])('names no product from the cart of a payment that %s', async (_name, patch) => {
