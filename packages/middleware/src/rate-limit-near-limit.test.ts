@@ -238,6 +238,10 @@ it('refuses a ratio outside 0 to 1 and an algorithm without a fixed window', () 
   }
 });
 
+it.each([true, '0.8', null])('refuses a nonnumeric ratio (%j) at creation', (ratio: unknown) => {
+  expect(() => setup({ nearLimit: { ratio: ratio as number } })).toThrow('RATE_LIMIT_NEAR_LIMIT_INVALID');
+});
+
 it('works with a persistence store', async () => {
   const { limiter, counts } = setup({ persistence: createInMemoryKVStore(() => 0) });
   for (let request = 0; request < 12; request += 1) await limiter.check({ key: 'user' });

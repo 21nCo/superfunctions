@@ -385,10 +385,13 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   if (!isCost(maxCost, MAX_COST_CEILING)) {
     throw new Error('RATE_LIMIT_MAX_COST_INVALID');
   }
-  const nearLimitRatio = nearLimit ? nearLimit.ratio ?? DEFAULT_NEAR_LIMIT_RATIO : undefined;
+  const { ratio = DEFAULT_NEAR_LIMIT_RATIO } = nearLimit || {};
+  const nearLimitRatio = nearLimit ? ratio : undefined;
   if (nearLimitRatio !== undefined) {
     if (algorithm !== 'fixed-window') throw new Error('RATE_LIMIT_NEAR_LIMIT_REQUIRES_FIXED_WINDOW');
-    if (!(nearLimitRatio > 0 && nearLimitRatio <= 1)) throw new Error('RATE_LIMIT_NEAR_LIMIT_INVALID');
+    if (typeof nearLimitRatio !== 'number' || !(nearLimitRatio > 0 && nearLimitRatio <= 1)) {
+      throw new Error('RATE_LIMIT_NEAR_LIMIT_INVALID');
+    }
   }
   const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
     ? algorithm
