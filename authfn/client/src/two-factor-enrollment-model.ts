@@ -43,7 +43,11 @@ export interface AuthFnTwoFactorEnrollmentModel {
   subscribe(listener: (state: AuthFnTwoFactorEnrollmentState) => void): () => void;
   /**
    * Requests a new secret and new recovery codes. They replace earlier unconfirmed ones on the server, also
-   * those another tab still shows.
+   * those another tab still shows. The secret is kept only if the same account is signed in before and after the
+   * request.
+   *
+   * What stays open: if the account changes to another one and back during that request, the model cannot notice
+   * and shows the other account's secret, and with the Python server it can later show its recovery codes too.
    */
   start(): Promise<void>;
   /** The secret to show. Null outside the `confirm` step. */
@@ -98,11 +102,25 @@ export function createAuthFnTwoFactorEnrollmentModel(
   });
   let enrollment: Enrollment | null = null;
 
-  /** Whether a confirmed enrollment is this one, or null when that cannot be told now. */
-  async function isConfirmed({ id, owner }: Enrollment, confirmedId: unknown): Promise<boolean | null> {
-    if (confirmedId !== undefined && confirmedId !== null) return confirmedId === id;
+  // The secret and the codes are referenced only by `enrollment`, never across a request, so dropping it drops them.
+
+  async function readAccount(): Promise<string | undefined> {
     const session = await client.getSession({ fresh: true });
-    const account = session.ok ? session.data?.session?.actorId : undefined;
+    return session.ok ? session.data?.session?.actorId : undefined;
+  }
+
+  async function requestSecret(owner: string): Promise<AuthFnTwoFactorEnrollmentError | null> {
+    const result = await client.enableTwoFactor();
+    if (!result.ok) return enrollmentError(result.error.code);
+    const created = readEnrollment(result.data, owner);
+    if (getState().step !== 'abandoned') enrollment = created;
+    return created ? null : 'request-failed';
+  }
+
+  /** Whether a confirmed enrollment is this one, or null when that cannot be told now. */
+  async function isConfirmed(id: string, owner: string, confirmedId: unknown): Promise<boolean | null> {
+    if (confirmedId !== undefined && confirmedId !== null) return confirmedId === id;
+    const account = await readAccount();
     return account ? account === owner : null;
   }
 
@@ -113,36 +131,35 @@ export function createAuthFnTwoFactorEnrollmentModel(
       const { step, pending } = getState();
       if (pending || (step !== 'start' && step !== 'abandoned')) return;
       publish({ step: 'start', pending: true, error: null });
-      let created: Enrollment | null = null;
-      let error: AuthFnTwoFactorEnrollmentError = 'request-failed';
+      let error: AuthFnTwoFactorEnrollmentError | null = 'request-failed';
       try {
-        // Read before the request: if the account changes in between, the codes are refused and not shown.
         const session = await client.getSession({ fresh: true });
         const owner = session.ok ? session.data?.session?.actorId : undefined;
         if (!session.ok) error = enrollmentError(session.error.code);
         else if (!owner) error = 'signed-out';
         else if (getState().step !== 'abandoned') {
-          const result = await client.enableTwoFactor();
-          if (result.ok) created = readEnrollment(result.data, owner);
-          else error = enrollmentError(result.error.code);
+          error = await requestSecret(owner);
+          // The account can change after it was read, and the secret then belongs to another one.
+          if (!error && getState().step !== 'abandoned' && await readAccount() !== owner) error = 'request-failed';
         }
       } catch {
         // Custom clients can throw. Snapshots only expose the errors defined here.
+        error = 'request-failed';
       }
+      if (error) enrollment = null;
       // Both answers settle an earlier confirmation, also when this start was abandoned.
-      const settled = (created || error === 'already-enabled') && { mayBeEnabled: false };
+      const settled = (!error || error === 'already-enabled') && { mayBeEnabled: false };
       if (getState().step === 'abandoned') {
         return publish({ pending: false, ...settled, ...(error === 'already-enabled' && { error }) });
       }
-      enrollment = created;
-      if (created) publish({ pending: false, ...settled, step: 'confirm' });
-      else publish({ pending: false, ...settled, error });
+      if (error) publish({ pending: false, ...settled, error });
+      else publish({ pending: false, ...settled, step: 'confirm' });
     },
     getSetup: () => (getState().step === 'confirm' && enrollment?.setup) || null,
     async confirm(code) {
       const { step, pending, mayBeEnabled } = getState();
-      const checked = enrollment;
-      if (pending || step !== 'confirm' || !checked) return;
+      if (pending || step !== 'confirm' || !enrollment) return;
+      const { id, owner } = enrollment;
       const value = code.trim();
       if (!value) return publish({ error: 'missing-code' });
       publish({ pending: true, error: null });
@@ -152,11 +169,11 @@ export function createAuthFnTwoFactorEnrollmentModel(
         const result = await client.confirmTwoFactor({ code: value });
         if (!result.ok) {
           update = confirmationFailure(result.error, mayBeEnabled);
-        } else if (result.data?.enabled === true) {
-          const confirmed = await isConfirmed(checked, result.data.enrollmentId);
+        } else if (result.data?.enabled === true && getState().step !== 'abandoned') {
+          const confirmed = await isConfirmed(id, owner, result.data.enrollmentId);
           if (confirmed) {
             // A server can be set up to issue no recovery codes.
-            update = { step: checked.recoveryCodes.length > 0 ? 'recovery-codes' : 'enabled', mayBeEnabled: false };
+            update = { step: enrollment?.recoveryCodes.length ? 'recovery-codes' : 'enabled', mayBeEnabled: false };
           } else if (confirmed === false) {
             // Another account, or a newer enrollment: these codes are not for whoever is signed in now.
             update = { step: 'start', error: 'enrollment-not-found', mayBeEnabled: true };
