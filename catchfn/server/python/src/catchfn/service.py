@@ -323,6 +323,8 @@ class CatchFnService:
     async def get_bug(self, bug_id: str) -> BugReportEvent | None:
         # A row from before redaction can hold the id as it was sent, and lists show it so.
         for value in dict.fromkeys([bug_id, redact_id(bug_id)]):
+            if not _fits_column(value):
+                continue
             row = await self.db.find_one(
                 FindOneParams(
                     model=self.table_name,
@@ -396,8 +398,12 @@ class CatchFnService:
             raise CatchFnValidationError("Application does not match service scope")
         where = self._where()
         for field in ("app", "severity", "sessionId", "replayId", "issueId"):
-            if filters.get(field) is not None:
-                where.append(WhereClause(field=field, value=filters[field]))
+            value = filters.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not _fits_column(value):
+                raise CatchFnValidationError("Invalid filter")
+            where.append(WhereClause(field=field, value=value))
         for field, operator, whole in (
             ("from_time", Operator.GTE, math.ceil),
             ("to_time", Operator.LTE, math.floor),

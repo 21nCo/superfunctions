@@ -586,6 +586,65 @@ async def test_an_empty_filter_value_is_a_filter(adapter):
         assert [bug["id"] for bug in body] == ["one"]
 
 
+COLUMN_FILTERS = ["app", "severity", "sessionId", "replayId", "issueId"]
+
+
+def asked(adapter, monkeypatch):
+    """The values of every read that reaches the database, in order."""
+    values = []
+    for name in ("find_many", "find_one"):
+
+        def spy(params, read=getattr(adapter, name)):
+            values.extend(clause.value for clause in params.where)
+            return read(params)
+
+        monkeypatch.setattr(adapter, name, spy)
+    return values
+
+
+@pytest.mark.parametrize("value", ["a\x00", "shop\ud800", "x" * 201])
+async def test_a_value_no_column_holds_never_reaches_the_database(
+    adapter, monkeypatch, value
+):
+    values = asked(adapter, monkeypatch)
+    service = CatchFnService(adapter)
+    for field in COLUMN_FILTERS:
+        with pytest.raises(CatchFnValidationError):
+            await service.list_bugs(**{field: value})
+    assert await service.get_bug(value) is None
+    assert values == []
+
+
+async def test_a_nul_answers_400_in_a_filter_and_as_an_unknown_id(adapter):
+    call = caller(CatchFnService(adapter))
+    for field in COLUMN_FILTERS:
+        answer = await call("GET", "/bugs", query={field: "a\x00"})
+        assert answer == (400, {"error": "Invalid request"})
+    unknown = await call("GET", "/bugs/:id", params={"id": "unknown"})
+    assert unknown == (404, {"error": "Bug not found"})
+    assert await call("GET", "/bugs/:id", params={"id": "a\x00"}) == unknown
+
+
+async def test_an_id_that_redaction_makes_too_long_is_looked_up_as_sent(
+    adapter, monkeypatch
+):
+    values = asked(adapter, monkeypatch)
+    assert await CatchFnService(adapter).get_bug(GROWING) is None
+    assert values == [GROWING]
+
+
+async def test_a_tag_with_a_nul_is_a_filter_because_the_column_holds_hex(
+    adapter, monkeypatch
+):
+    service = CatchFnService(adapter)
+    await service.create_bug(report(tags=["a\x00"]))
+    await service.create_bug(report(id="two", tags=["a"]))
+    values = asked(adapter, monkeypatch)
+    _, body = await caller(service)("GET", "/bugs", query={"tag": "a\x00"})
+    assert [bug["id"] for bug in body] == ["one"]
+    assert values == ["|6100|"]
+
+
 async def test_time_filters_reach_the_database_as_whole_milliseconds(
     adapter, monkeypatch
 ):

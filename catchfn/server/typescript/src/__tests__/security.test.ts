@@ -9,6 +9,7 @@ import {
   createCatchFnServer,
   getCatchFnSchema,
   CatchFnService,
+  CatchFnValidationError,
   type CatchFnRouterConfig,
   type CatchFnServiceConfig,
 } from '../index.js';
@@ -175,6 +176,44 @@ it('filters by an empty value that is sent', async () => {
   for (const field of ['sessionId', 'replayId', 'issueId']) {
     expect((await client().get(`/bugs?${field}=`)).body.map(({ id }: { id: string }) => id)).toEqual(['one']);
   }
+});
+
+const COLUMN_FILTERS = ['app', 'severity', 'sessionId', 'replayId', 'issueId'];
+
+it.each([['a NUL', 'a\0'], ['half of a surrogate pair', 'shop\ud800'], ['201 characters', 'x'.repeat(201)]])(
+  'asks the database for no filter and no id with %s', async (_name, value) => {
+    const reads = [vi.spyOn(db, 'findMany'), vi.spyOn(db, 'findOne')];
+    const service = new CatchFnService({ db });
+    for (const field of COLUMN_FILTERS) {
+      await expect(service.listBugs(50, 0, { [field]: value })).rejects.toThrow(CatchFnValidationError);
+    }
+    expect(await service.getBug(value)).toBeNull();
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
+it('answers a NUL in a filter with 400 and in an id as an unknown id', async () => {
+  const { get } = client();
+  for (const field of COLUMN_FILTERS) {
+    expect(await get(`/bugs?${field}=a%00`)).toEqual({ status: 400, body: { error: 'Invalid request' } });
+  }
+  const unknown = await get('/bugs/unknown');
+  expect(unknown).toEqual({ status: 404, body: { error: 'Bug not found' } });
+  expect(await get('/bugs/a%00')).toEqual(unknown);
+});
+
+it('looks up an id as it was sent when redaction makes it too long for the column', async () => {
+  const findOne = vi.spyOn(db, 'findOne');
+  expect(await new CatchFnService({ db }).getBug(GROWING)).toBeNull();
+  expect(findOne.mock.calls.map(([{ where }]) => where[0].value)).toEqual([GROWING]);
+});
+
+it('filters by a tag with a NUL, which the column holds as hex', async () => {
+  const service = new CatchFnService({ db });
+  await service.createBug({ ...report, tags: ['a\0'] });
+  await service.createBug({ ...report, id: 'two', tags: ['a'] });
+  const findMany = vi.spyOn(db, 'findMany');
+  expect((await client().get('/bugs?tag=a%00')).body.map(({ id }: { id: string }) => id)).toEqual(['one']);
+  expect(findMany.mock.calls[0][0].where).toMatchObject([{ field: 'tags', value: '|6100|' }]);
 });
 
 it('asks the database for whole milliseconds only', async () => {

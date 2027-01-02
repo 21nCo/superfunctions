@@ -234,6 +234,7 @@ export class CatchFnService {
   async readBug(id: string): Promise<ReceivedBug | null> {
     // A row from before redaction can hold the id as it was sent, and lists show it so.
     for (const value of new Set([id, redactId(id)])) {
+      if (!columnText.safeParse(value).success) continue;
       const row = await this.db.findOne<StoredBug>({
         model: this.tableName,
         where: this.scope([{ field: 'id', operator: 'eq', value }]),
@@ -253,7 +254,10 @@ export class CatchFnService {
     }
     const where = this.scope();
     for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
-      if (filters[field] != null) where.push({ field, operator: 'eq', value: filters[field] });
+      const value = filters[field];
+      if (value == null) continue;
+      if (!columnText.safeParse(value).success) throw new CatchFnValidationError('Invalid filter');
+      where.push({ field, operator: 'eq', value });
     }
     for (const [field, operator] of [['from', 'gte'], ['to', 'lte']] as const) {
       const time = filters[field];
