@@ -8542,13 +8542,8 @@ type DodoOwnershipEvidence =
   | { kind: 'checkout'; billingAccount: BillFnBillingAccount; checkoutSession: BillFnCheckoutSession }
   | { kind: 'verified_import' | 'existing_owner'; billingAccount: BillFnBillingAccount; subscription: BillFnSubscription };
 
-/**
- * Resolves ownership for a state from an authenticated provider read or a verified webhook. The account, when
- * supplied, is the caller's resolved account. A checkout reference is only a lookup hint. This performs no writes
- * and does not select entitlements or approve any price change on an existing binding.
- * Callers omit `selection` for renewals of a bound purchase. It is an expected first-binding selection.
- */
-export async function resolveDodoOwnershipEvidence(
+/** The owner a stored subscription gives: null when it contradicts the purchase, undefined when none is stored. */
+async function findStoredDodoOwner(
   deps: OwnershipEvidenceDeps,
   input: {
     provider: BillingProviderName;
@@ -8557,7 +8552,7 @@ export async function resolveDodoOwnershipEvidence(
     checkoutReferenceId?: string;
     selection?: { planKey: string; priceId: string };
   }
-): Promise<DodoOwnershipEvidence | null> {
+): Promise<DodoOwnershipEvidence | null | undefined> {
   const { provider, state, billingAccountId, selection } = input;
   const { providerSubscriptionId, providerChargeId } = state;
   if (provider !== 'dodo' || (!providerSubscriptionId && !providerChargeId)) {
@@ -8593,6 +8588,23 @@ export async function resolveDodoOwnershipEvidence(
     }
     return { kind: imported ? 'verified_import' : 'existing_owner', billingAccount, subscription };
   }
+  return undefined;
+}
+
+/**
+ * Resolves ownership for a state from an authenticated provider read or a verified webhook. The account, when
+ * supplied, is the caller's resolved account. A checkout reference is only a lookup hint. This performs no writes
+ * and does not select entitlements or approve any price change on an existing binding.
+ * Callers omit `selection` for renewals of a bound purchase. It is an expected first-binding selection.
+ */
+export async function resolveDodoOwnershipEvidence(
+  deps: OwnershipEvidenceDeps,
+  input: Parameters<typeof findStoredDodoOwner>[1]
+): Promise<DodoOwnershipEvidence | null> {
+  const { provider, state, billingAccountId, selection } = input;
+  const { providerSubscriptionId, providerChargeId } = state;
+  const storedOwner = await findStoredDodoOwner(deps, input);
+  if (storedOwner !== undefined) return storedOwner;
 
   const adapter = deps.providers.dodo;
   if (adapter?.provider !== provider || !adapter.verifyCheckoutBinding) {
@@ -8638,6 +8650,9 @@ export async function resolveDodoOwnershipEvidence(
     providerSubscriptionId,
     providerChargeId, ...(adapter.capabilities.checkoutBindingProofPayment && { includeProofPayment: true })
   });
+  // An import can bind the subscription while Dodo answers.
+  const boundOwner = await findStoredDodoOwner(deps, { ...input, billingAccountId: billingAccount.id });
+  if (boundOwner !== undefined) return boundOwner;
   if (!verified || (providerSubscriptionId && await isReplacedProviderReference(deps, provider, providerSubscriptionId))) return null;
   for (const payment of new Set([
     providerChargeId, checkoutSession.providerChargeId,
