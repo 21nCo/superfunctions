@@ -8599,7 +8599,9 @@ export async function resolveDodoOwnershipEvidence(
     return null;
   }
   const raw = state.raw ?? {};
-  const nativeCheckoutId = readString(raw, 'checkout_session_id');
+  // The adapter can learn the ID from Dodo while it reads a notice that omits it. It finds the checkout and proves nothing.
+  const nativeCheckoutId = readString(raw, 'checkout_session_id') ?? state.paymentProviderCheckoutId ?? null;
+  if (state.paymentProviderCheckoutId && state.paymentProviderCheckoutId !== nativeCheckoutId) return null;
   const recordedCheckout = await findRecordedDodoCheckout(deps, state, nativeCheckoutId);
   const checkoutSession = recordedCheckout ?? (nativeCheckoutId ? null : await findHintedDodoCheckout(deps, [
     input.checkoutReferenceId,

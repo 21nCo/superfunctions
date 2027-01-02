@@ -752,6 +752,36 @@ describe('checkout product record', () => {
     expect(verifyCheckoutBinding).not.toHaveBeenCalled();
   });
 
+  it('finds the checkout by the ID Dodo named for a notice that carries neither a checkout ID nor a hint', async () => {
+    const env = await openProductCheckout(catalog);
+    const session = (await env.session())!;
+    const verifyCheckoutBinding = vi.fn(async () => true);
+    const resolve = (state: Partial<BillFnVerifiedBillingState>, checkoutReferenceId?: string) => resolveDodoOwnershipEvidence({
+      db: env.db, namespace: 'billfn', catalog, providers: { dodo: { ...env.billfnConfig.providers.dodo!, verifyCheckoutBinding } }
+    }, { provider: 'dodo', checkoutReferenceId, state: { ...paidEvent('', SOLD).billingState, ...state } });
+    const paymentProviderCheckoutId = session.providerCheckoutId!;
+
+    await expect(resolve({ paymentProviderCheckoutId })).resolves.toMatchObject({
+      kind: 'checkout', billingAccount: { id: session.billingAccountId }, checkoutSession: { checkoutSessionId: session.checkoutSessionId }
+    });
+    expect(verifyCheckoutBinding).toHaveBeenCalledExactlyOnceWith({
+      providerCheckoutId: paymentProviderCheckoutId, providerProductId: SOLD, kind: 'subscription',
+      providerSubscriptionId: 'sub_paid', providerChargeId: 'pay_paid'
+    });
+    // The ID only finds the checkout. Dodo still has to confirm it.
+    verifyCheckoutBinding.mockResolvedValue(false);
+    await expect(resolve({ paymentProviderCheckoutId })).resolves.toBeNull();
+
+    // A notice that names another checkout than Dodo did contradicts it, whichever of the two BillFn recorded.
+    verifyCheckoutBinding.mockClear().mockResolvedValue(true);
+    for (const [named, verified] of [[paymentProviderCheckoutId, 'cks_other'], ['cks_other', paymentProviderCheckoutId]]) {
+      await expect(resolve({
+        raw: { checkout_session_id: named }, paymentProviderCheckoutId: verified
+      }, session.checkoutSessionId)).resolves.toBeNull();
+    }
+    expect(verifyCheckoutBinding).not.toHaveBeenCalled();
+  });
+
   it('finds the checkout a restored subscription names in its record when the purchase reference names none', async () => {
     const env = await openThenMovePrice();
     const session = (await env.session())!;
