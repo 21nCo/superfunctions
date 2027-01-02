@@ -17,7 +17,7 @@ npm install @catchfn/server @superfunctions/http @superfunctions/db
 npm install express @superfunctions/http-express kysely better-sqlite3
 ```
 
-This page needs a version after 0.0.3. Version 0.0.3 has no `catchfn()`, and its `createCatchFnServer()` ignores `http.authorize` and serves every caller.
+The 0.0.3 on npm is older than this page: it has no `catchfn()`, and its `createCatchFnServer()` ignores `http.authorize` and serves every caller. Use a later version, or build this package from the repository.
 
 ## Usage
 
