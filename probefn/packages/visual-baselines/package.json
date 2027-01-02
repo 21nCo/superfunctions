@@ -19,7 +19,7 @@
     "@types/pngjs": "^6.0.5",
     "typescript": "^5.8.0",
     "@types/node": "^22.14.0",
-    "vitest": "3.2.4",
+    "vitest": "3.2.7",
     "@probefn/browser-runner": "0.0.0",
     "@probefn/core": "0.0.0"
   },

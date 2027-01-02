@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-experimental.20
+
+- Update the exact pins for `@uifn/core`.
+
 ## 0.1.0-experimental.19
 
 - Update exact dependencies to `@uifn/core` 0.0.56 and `@uifn/theme` 0.0.17.

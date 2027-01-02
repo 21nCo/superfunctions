@@ -1004,7 +1004,14 @@
   }
 
   :where([data-uifn-component="slider"][data-uifn-part="valueText"])::after {
+    /* The second line sets the preferred width. Paint and announce only the first. */
     content: attr(data-value) "%";
+    content: attr(data-value) "%\A 100%" / attr(data-value) "%";
+    display: inline-grid;
+    grid-template-rows: 1lh;
+    overflow: clip;
+    white-space: pre;
+    text-align: end;
     color: var(--uifn-component-fg-muted);
     font-size: .8125rem;
     font-weight: 650;

@@ -42,6 +42,7 @@ import {
   ensurePermissionDirectoryOutbox,
   markPermissionDirectorySyncReady,
 } from "./mutation/permission-directory-outbox.js";
+import { lookForOlderTable } from "./migration/spv2.js";
 
 export interface TransactStep {
   query?: any;
@@ -204,6 +205,8 @@ export async function executeTransaction(
       },
     };
   }
+
+  for (const { mutation } of steps) if (mutation) await lookForOlderTable(db, schema, mutation, namespace);
 
   // SRV-012: Step limit check moved to route handler; skip duplicate check here
   // (createTransactHandler validates before calling executeTransaction)

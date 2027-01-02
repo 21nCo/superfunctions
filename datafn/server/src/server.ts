@@ -1686,10 +1686,12 @@ export async function createDatafnServer<TContext = any>(
     validatedSchema,
     extractNamespace,
     extractActorId,
+    queryHandler.resolveShareableAccessIds,
     db,
     plugins,
-    config.searchProvider,
+    config.searchProvider !== undefined,
     logger,
+    { allowUnknownResources, debug: debugMode },
   );
 
   // Initialize search provider if configured

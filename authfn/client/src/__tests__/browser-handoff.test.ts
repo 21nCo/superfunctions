@@ -774,6 +774,28 @@ describe('createBrowserHandoff', () => {
     expect(server.exchange).not.toHaveBeenCalled();
   });
 
+  it.each(['completed', 'two-factor-required'] as const)('honors a caller abort from the %s event', async (eventType) => {
+    const controller = new AbortController();
+    const { make, server } = setup({
+      onEvent: ({ type }) => {
+        if (type === eventType) controller.abort();
+      }
+    });
+    const handoff = make();
+    const begun = await handoff.begin({ returnTo: RETURN_TO });
+    const callback = new URL(eventType === 'completed' ? server.callbackFor(begun) : begun.start.returnTo);
+    if (eventType === 'two-factor-required') {
+      callback.searchParams.set('authfnCode', 'AUTHFN_2FA_REQUIRED');
+      callback.searchParams.set('challengeId', 'signin_2fa_test-challenge');
+      callback.searchParams.set('primaryMethod', 'oauth-google');
+    }
+
+    expect(await handoff.complete(callback, begun.handoffId, controller.signal)).toEqual({
+      status: 'failed', reason: 'exchange-canceled', handoffId: begun.handoffId, cleanUrl: RETURN_TO
+    });
+    expect(failed(await handoff.complete(callback)).reason).toBe('already-used');
+  });
+
   it.each([
     ['without a challenge id', (url: URL) => url.searchParams.delete('challengeId')],
     ['with another code', (url: URL) => url.searchParams.set('authfnCode', 'AUTHFN_OTHER')],

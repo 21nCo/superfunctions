@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10
+
+- Update the exact pins for `@uifn/components-solid`.
+
 ## 0.1.9
 
 - Update the exact `@uifn/components-solid` dependency for stricter theme validation.

@@ -49,7 +49,11 @@ function stateFor(checkout: BillFnCheckoutSession): BillFnVerifiedBillingState {
     providerSubscriptionId: recurring ? `subscription-${checkout.checkoutSessionId}` : undefined,
     providerChargeId: `charge-${checkout.checkoutSessionId}`,
     paymentConfirmed: true,
-    autoRenew: recurring
+    autoRenew: recurring,
+    // As at Dodo, a subscription names its product and repeats the metadata of the checkout that created it.
+    ...(recurring ? { raw: {
+      product_id: checkout.providerProductId, metadata: { billfn_checkout_session_id: checkout.checkoutSessionId }
+    } } : {})
   };
 }
 
@@ -263,6 +267,19 @@ describe('one open checkout per billing account', () => {
       await s.verify(first.checkoutSessionId);
     }));
     expect(s.createCheckout.mock.calls.map(([input]) => input.applyTrial)).toEqual([true, false]);
+  });
+
+  it.each(['product', 'checkout name'])('records no trial from a paid state without its %s', async (missing) => {
+    const s = setup({ price: trialPrice });
+    const first = await opened(s.checkout());
+    const paid = stateFor(first);
+    s.verifyCheckout.mockResolvedValue({
+      ...paid, raw: missing === 'product' ? { metadata: paid.raw?.metadata } : { product_id: paid.raw?.product_id }
+    });
+    await s.verify(first.checkoutSessionId);
+    await opened(s.checkout());
+    expect(s.createCheckout.mock.calls.map(([input]) => input.applyTrial)).toEqual([true, true]);
+    expect(await s.rows('billingEvents')).not.toContainEqual(expect.objectContaining({ type: 'subscription.trial_consumed' }));
   });
 
   it('checks restricted price eligibility under the reservation and frees it on refusal', async () => {

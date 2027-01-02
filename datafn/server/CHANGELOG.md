@@ -126,6 +126,112 @@ Requires `@datafn/core` 0.3.0. Pairs with `@datafn/client` 0.2.1.
     returns 400 `DFQL_INVALID`. If middleware parses such a body first, the
     response is still 500.
 
+## 0.10.3
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1 or later in 0.2.x. No schema change and no
+re-indexing. We recommend this update to every app with `shareable` types that
+lets its users delete records through sync.
+
+### Fixed
+
+- Deleting a record through sync removes the shares given on that record. Until
+  now these shares stayed, and a record that came back under the same ID was open
+  to the same people. The shares are removed right after the delete, also in the
+  older permission tables while they are in use. A delete through sync that finds
+  no record ends the shares that are left under the ID as well, but not those in
+  an older permission table.
+- Unsharing a parent through sync ends the access that its records inherit from
+  it, as an unshare by mutation does. Through sync, the access stays while
+  another share of the person still covers the parent.
+- Unsharing a parent also ends the access inherited further down, from a record
+  below it that no other share opens to the person. A folder that the person
+  made stays theirs, but the access they inherited through it to records of
+  others ends with the parent. While the server reads the older permission
+  tables, this reaches records below parents of the same type only.
+- Unsharing a parent ends the inherited access also when the ID of the parent
+  holds a colon, as the IDs that the client creates do.
+- Unsharing a record, or a whole type, for a person who has no share on it ends
+  what is left: a share in the older permission table, and the access inherited
+  from the record, from an earlier one with that ID or from the records of the
+  type. Access from a record that another share of the person still covers stays.
+- Unsharing also ends the person's shares in the older permission table when the
+  server reads that table but no longer writes to it, and those that the app
+  stored there under IDs of its own. When the server sees that the older table
+  exists but cannot read or clear it, the unshare fails instead of answering that
+  it is done. It also fails when the database does not let the server find out
+  whether that table exists, for example when rights are given table by table. A
+  database adapter without transactions can have ended the current share by then.
+- Unsharing a parent ends the inherited access of exactly this person, also in a
+  database that does not tell upper and lower case apart.
+- Where the inherited access is ended, the server gives the person nothing more
+  from the parent. A device that already has copies of the records inside can
+  keep them, also after a new clone. This is not new in 0.10.3.
+- When a permission table cannot be read or cleared, the delete goes through as
+  before. Shares that could not be removed stay, and the server logs a warning
+  that names the table.
+- The server has to read its permission tables and records from the main
+  database. Behind a read replica or a query cache, such as the one Cloudflare
+  Hyperdrive has on by default, the shares of a deleted record can stay, without
+  a warning.
+
+## 0.10.2
+
+Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs
+with `@datafn/client` 0.2.1. No schema change and no re-indexing. We recommend
+this update to every app that lets its users call `POST /datafn/search` or
+`executor.search`. Read "Changed" first if your app has a search provider.
+
+### Changed
+
+- `POST /datafn/search` and `executor.search` are answered by the database
+  search alone. A configured `searchProvider` is not called for them. It still
+  answers `search` in a query of one type, and `server.search()`.
+  - The database adapter must report text search
+    (`capabilities.operations.fulltext`). Of the adapters in
+    `@superfunctions/db`, the Drizzle adapter does; the Kysely, Prisma and
+    memory adapters do not. Without it, every such search is refused with
+    status 400 and code `DFQL_UNSUPPORTED`; it never returns an empty list. An
+    app with a search provider can search one type at a time instead, with
+    `search` in a query, and the message says so.
+  - A record is found when one of its text fields holds the whole query as one
+    piece of text. Upper and lower case may count, depending on the database; on
+    PostgreSQL they count at present.
+  - Search fields that do not hold text are skipped, and a type that has none of
+    the fields named in `fields` is left out.
+  - These searches accept `prefix`, `fuzzy` and `fieldBoosts`, but the options
+    may have no effect there.
+  - The score is 1 when a field begins with the query, and lower the later the
+    query stands in it.
+  - Records shared from another namespace are not found.
+
+### Fixed
+
+- `POST /datafn/search` and `executor.search` return what a query of each type
+  returns to the same caller:
+  - Records follow the type's record access, including `shareable` types with
+    `default: "private"`. A request without an actor gets no record of such a
+    type.
+  - A hit's `data` holds the fields the type names and its read policy allows,
+    and only these fields are searched.
+  - A field in `select`, `fields` or `filters` that the read policy withholds
+    is refused with `FORBIDDEN` (403).
+  - A type without a read policy is left out unless `allowUnknownResources` is
+    set. Named in `resources`, it is refused with `FORBIDDEN` (403).
+  - Trashed records, archived records and records with an inactive ancestor are
+    left out. Set `metadata.includeTrashed`, `metadata.includeArchived` or
+    `metadata.includeAncestorInactive` to `true` to include them. The type of
+    `executor.search` names these options.
+- `limit` and `limitPerResource` count the records the caller may read.
+- A filter over a relation finds the related record among the hits of the same
+  search, also when the caller may not read the relation key.
+- A search whose request is aborted ends with `DFQL_ABORTED`, also when it is
+  aborted during a database read.
+
+Unchanged: `server.search()` is the trusted host search. It returns every
+record of the namespace with all stored fields, trashed and archived ones
+included.
+
 ## 0.10.1
 
 Patch release of `@datafn/server` only. Requires `@datafn/core` 0.3.0 and pairs

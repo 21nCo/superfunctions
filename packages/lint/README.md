@@ -35,7 +35,9 @@ A rule's `check` can pass `info`, `warn`, or `error` as `defaultSeverity` to `ct
 
 Rule IDs must be unique across all packs in a run because fingerprints use the rule ID.
 
-The engine scans `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.sql` files, plus Svelte, Vue and Astro scripts. Use `formatJson(findings)` for schema-versioned output with a fingerprint that stays stable when a finding moves within a file.
+The engine scans `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.sql` files, plus Svelte, Vue and Astro files. A pack can request additional source types with `fileExtensions: ['html', 'css']`. Use lowercase extensions without dots. A pack runs on the default types and the extra types it requests.
+
+Use `formatJson(findings)` for schema-versioned output with a fingerprint that stays stable when a finding moves within a file.
 
 Pass `{ includeCounts: true }` as the second argument to `formatJson` when your consumer expects severity counts on every run. A clean run then includes zero counts.
 

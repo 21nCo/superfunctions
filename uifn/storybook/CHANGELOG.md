@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.58
+
+- Update the exact pins for `@uifn/registry`, `@uifn/components`, `@uifn/components-react`, `@uifn/components-solid`, `@uifn/components-svelte`.
+
 ## 0.0.57
 
 - Update the UIfn dependency pins for stricter theme validation.

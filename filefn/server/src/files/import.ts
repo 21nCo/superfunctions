@@ -5,7 +5,7 @@ import type { Logger } from '../observability/logger.js';
 import { resolveStorageTarget, type PolicyRegistry } from '../policies.js';
 import { isValidClientFileId } from '../upload-sessions/file-id.js';
 import { createFileCommitLock, runFileFnSerialized } from './file-commit-lock.js';
-import { storageRef } from '../storage-references.js';
+import { respelledKey, storageRef } from '../storage-references.js';
 import * as errors from '../errors.js';
 import { isVersionOfFile } from './versions.js';
 import { noteFile } from './handoff.js';
@@ -15,6 +15,9 @@ import type { FileRecord, FileVersionRecord, StoredFileVersionRecord } from './s
 
 type ImportedFileRow = FileRecord & { generationId?: string | null };
 type ImportedVersionRow = StoredFileVersionRecord;
+
+const canonicalStorageKey = Symbol.for('@superfunctions/storage-local/canonical-key');
+type StatWithCanonicalKey = StorageObjectStat & { [canonicalStorageKey]?: { requestedKey: string; key: string } };
 
 /** Policy recorded on an imported file when the caller names none. */
 export const DEFAULT_IMPORT_POLICY = 'default';
@@ -81,6 +84,20 @@ function reservedUploadKey(storageKey: string) {
     { field: 'storageKey' },
   );
 }
+
+function respelledStorageKey(storageKey: string) {
+  return errors.invalidRequest(
+    `storageKey names an object that storage keeps under another spelling of the key; import it as ${JSON.stringify(storageKey)}`,
+    { field: 'storageKey', storageKey },
+  );
+}
+
+type ObjectIdentity = Pick<StorageObjectStat, 'key' | 'lastModifiedAt' | 'etag' | 'size'>;
+
+/** Both a modification time and an ETag are needed to compare object identity. */
+const isSameObject = (first: ObjectIdentity, second: ObjectIdentity) =>
+  Boolean(first.lastModifiedAt && first.etag)
+  && (['key', 'lastModifiedAt', 'etag', 'size'] as const).every((field) => (first[field] ?? null) === (second[field] ?? null));
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -296,6 +313,13 @@ export function createImportObject(deps: ImportObjectDeps) {
     }
   }
 
+  /** Whether this is the unfinished import of the same object by the same owner and tenant. */
+  const isOwnClaim = (row: FileRecord | null, request: ParsedImport, versionId: string) =>
+    row !== null
+    && row.currentVersionId === versionId
+    && row.ownerId === request.principalId
+    && (row.tenantId ?? null) === request.tenantId;
+
   /** Takes back usage this call recorded; false (and logged) when that failed, so the bytes stay counted. */
   async function takeBackUsage(request: ParsedImport, fileId: string): Promise<boolean> {
     try {
@@ -313,24 +337,27 @@ export function createImportObject(deps: ImportObjectDeps) {
   }
 
   /**
-   * Confirm the file generation after inserting a version. Remove only a
-   * version this call is known to have inserted.
+   * Confirm the file generation after inserting a version. If the spelling or
+   * identity check limited this call to resuming its own import, the file must
+   * still point at that import version. Remove only a version this call is
+   * known to have inserted, after a read confirms that the claim is gone.
    */
   async function confirmClaim(
-    request: ParsedImport, fileId: string, versionId: string, generationId: string | null, certain: boolean,
+    request: ParsedImport, fileId: string, versionId: string, generationId: string | null, refusal: errors.FileFnError | undefined, certain: boolean,
   ): Promise<void> {
-    let failure: unknown;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; ; attempt++) {
       try {
         const current = await findFile(fileId);
-        if (current && matchesFileGeneration(generationId, current.generationId)) return;
-        failure = undefined;
+        if (current && matchesFileGeneration(generationId, current.generationId)
+          && (!refusal || isOwnClaim(current, request, versionId))) {
+          return;
+        }
         break;
       } catch (error) {
-        failure = error;
+        if (attempt >= 3) throw error;
       }
     }
-    if (certain && failure === undefined) {
+    if (certain) {
       const removed = await db.deleteMany({
         model: 'fileVersions',
         where: [
@@ -345,13 +372,14 @@ export function createImportObject(deps: ImportObjectDeps) {
       // one that listed it just before this delete takes it back too.
       if (removed > 0) await takeBackUsage(request, fileId);
     }
-    if (failure !== undefined) throw failure;
+    if (refusal) throw refusal;
     throw errors.notFound('File');
   }
 
   /**
    * Claims `fileId` for this import and publishes its version; runs under the
-   * object key and the file ID's commit key.
+   * object key and the file ID's commit key. A spelling or identity refusal
+   * limits it to completing the caller's unfinished import.
    */
   async function claimAndPublish(
     request: ParsedImport,
@@ -359,6 +387,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     versionId: string,
     createdAt: string,
     visibility: FileRecord['visibility'],
+    refusal: errors.FileFnError | undefined,
     target: string,
   ): Promise<ImportObjectResult> {
     const raced = await findVersion(versionId);
@@ -380,6 +409,7 @@ export function createImportObject(deps: ImportObjectDeps) {
     let file = await findFile(fileId);
     if (file) assertResumable(file);
     if (!file) {
+      if (refusal) throw refusal;
       const data: ImportedFileRow = {
         fileId,
         generationId: generateFileGenerationId(),
@@ -417,6 +447,16 @@ export function createImportObject(deps: ImportObjectDeps) {
     // its row (see `afterFailedInsert`); every other doubt keeps the record, so
     // usage is only ever over-counted, never lost.
     await recordUsage(request, request.size);
+    // The file may have been deleted while usage was recorded. No version insert
+    // was tried yet, so the usage is taken back whichever way this fails.
+    if (refusal) {
+      try {
+        if (!isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
+      } catch (error) {
+        await takeBackUsage(request, fileId);
+        throw error;
+      }
+    }
     const generationId = file.generationId ?? null;
     const version: ImportedVersionRow = {
       versionId,
@@ -434,10 +474,10 @@ export function createImportObject(deps: ImportObjectDeps) {
       created = await writeVersion({ ...version, tenantId: request.tenantId }, held);
     } catch (err) {
       const settled = await afterFailedInsert(request, fileId, versionId, err, file, target);
-      if (settled.created) await confirmClaim(request, fileId, versionId, generationId, false);
+      if (settled.created) await confirmClaim(request, fileId, versionId, generationId, refusal, false);
       return settled;
     }
-    await confirmClaim(request, fileId, versionId, generationId, true);
+    await confirmClaim(request, fileId, versionId, generationId, refusal, true);
     return { file, version: created, created: true };
   }
 
@@ -538,7 +578,30 @@ export function createImportObject(deps: ImportObjectDeps) {
     // a delete that found the object unused could still remove it.
     if (isUploadKey(request.storageKey)) throw reservedUploadKey(request.storageKey);
 
-    const stat = await statImported(request, target);
+    let stat = await statImported(request, target);
+    // A different spelling can hide an upload key from the request check.
+    if (isUploadKey(stat.key)) throw reservedUploadKey(stat.key);
+
+    // Copied: the adapter may return one object for every answer and change it.
+    const first: ObjectIdentity = { key: stat.key, lastModifiedAt: stat.lastModifiedAt, etag: stat.etag, size: stat.size };
+    // A wrapper may forward a marker for a private key it passed to the local adapter.
+    const canonical = (stat as StatWithCanonicalKey)[canonicalStorageKey];
+    const respelled = canonical?.requestedKey === request.storageKey && canonical.key === stat.key && canonical.key !== request.storageKey
+      ? canonical.key
+      : await respelledKey(storage, target, request.storageKey, stat.key);
+    let refusal: errors.FileFnError | undefined;
+    if (typeof respelled === 'string') refusal = respelledStorageKey(respelled);
+    if (respelled === null) {
+      // Private to the adapter, or deleted, replaced or put back since the first answer.
+      const again = await statImported(request, target);
+      if (isUploadKey(again.key)) throw reservedUploadKey(again.key);
+      if (!isSameObject(first, again)) {
+        refusal = errors.invalidRequest('storage reports another key for storageKey, and its object may have changed during the import; try again (the adapter must report lastModifiedAt and etag)', { field: 'storageKey' });
+      }
+      stat = again;
+    }
+    // For other keys only, the same owner and tenant can resume a prior claim.
+    if (refusal && !isOwnClaim(await findFile(fileId), request, versionId)) throw refusal;
     if (stat.size !== request.size) {
       throw errors.importSizeMismatch(request.storageKey, request.size, stat.size);
     }
@@ -551,7 +614,7 @@ export function createImportObject(deps: ImportObjectDeps) {
       `import\u0000${lock.scope}\u0000${versionId}`,
       () => runFileFnSerialized(
         lock.fileKey(fileId),
-        () => claimAndPublish(request, fileId, versionId, createdAt, visibility, target),
+        () => claimAndPublish(request, fileId, versionId, createdAt, visibility, refusal, target),
         lock.importOptions(evictableAt),
       ),
       { evictableAt, keepWaiting: true },

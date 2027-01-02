@@ -7,7 +7,7 @@ import type {
   SearchResultItem,
 } from "./cross-resource.js";
 import { DatafnExecutionError } from "../errors.js";
-import { evaluateFilter } from "../query/filters.js";
+import { evaluateFilter, relationKeys } from "../query/filters.js";
 
 export const NO_PROVIDER_NATIVE_UNSUPPORTED_MESSAGE =
   "No search provider configured and DB adapter has no native search support";
@@ -22,7 +22,7 @@ function isIndexConfig(value: unknown): value is IndexConfig {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function assertNotAborted(signal?: AbortSignal): void {
+export function assertNotAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new DatafnExecutionError(
       "DFQL_ABORTED",
@@ -97,7 +97,7 @@ function buildMinimalStore(
     },
     findRecords(resource: string, field: string, value: unknown) {
       const rows = fetchedByResource.get(resource) ?? [];
-      return rows.filter((r) => r[field] === value);
+      return rows.filter((r) => (relationKeys.get(r) ?? r)[field] === value);
     },
   };
 }
@@ -149,6 +149,7 @@ export async function executeDbNativeCrossResourceSearch(
           namespace,
         })) as Record<string, unknown>[];
       } catch (error) {
+        assertNotAborted(params.signal);
         logger?.warn("DB-native search fallback failed", {
           resource: resourceName,
           field,
@@ -162,6 +163,7 @@ export async function executeDbNativeCrossResourceSearch(
         );
       }
 
+      assertNotAborted(params.signal);
       for (const row of rows) {
         const id = String(row.id ?? "");
         if (!id) continue;

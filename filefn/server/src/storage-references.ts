@@ -1,4 +1,5 @@
 import type { Adapter } from '@superfunctions/db';
+import type { StorageAdapter } from '@superfunctions/storage';
 import { deriveImportId, isUploadPartKey } from './ids.js';
 import { resolveArtifactStorageTarget, resolveStorageTarget, type PolicyRegistry } from './policies.js';
 import type { CompletionPublication } from './upload-sessions/service.js';
@@ -20,6 +21,30 @@ export function storageRef(target: string, key: string): string {
 export function parseStorageRef(ref: string): { target: string; key: string } {
   const split = ref.indexOf('\u0000');
   return { target: ref.slice(0, split), key: ref.slice(split + 1) };
+}
+
+type ObjectStat = Pick<StorageAdapter, 'statObject'>;
+
+/**
+ * Returns a confirmed spelling, or undefined when there is none to check or
+ * the adapter cannot use it directly. A missing object or an answer with a
+ * third key (null) requires a new stat of the requested key, since the
+ * original object may have disappeared or been replaced.
+ */
+export async function respelledKey(storage: ObjectStat, target: string, key: string, kept: string): Promise<string | null | undefined> {
+  if (!kept || kept === key) return undefined;
+  try {
+    return (await storage.statObject({ key: kept, target })).key === kept ? kept : null;
+  } catch (error) {
+    const err = error as (StorageAnswer & { statusCode?: unknown }) | null;
+    // A wrapper may report a private key on a miss. Recheck the original
+    // object instead of treating the miss as proof that anything was deleted.
+    if (err?.code === 'STORAGE_NOT_FOUND' || err?.code === 'ENOENT' || err?.name === 'NoSuchKey' || err?.name === 'NotFound') return null;
+    if (err?.statusCode === 404 && err.Key === kept) return null;
+    // The candidate came from storage and may be private to the adapter.
+    if (err?.code === 'STORAGE_INVALID_KEY') return undefined;
+    throw error;
+  }
 }
 
 /**
