@@ -45,7 +45,7 @@ For the S3 API, supply `accountId`, `bucket`, `accessKeyId`, and `secretAccessKe
 - `createR2StorageAdapter(config)` creates the adapter.
 - `R2BucketBinding` and `R2BindingStorageConfig` describe binding access.
 - `R2StorageConfig` describes S3 API access with an optional binding.
-- `R2RequestError` exposes the status code, request metadata, `Key` and `UploadId` from an R2 S3 API error.
+- `R2RequestError` exposes the status code, request metadata, `Key` and `UploadId` from an R2 S3 API error, and `resultUnknown` from a failed `deleteObject`.
 
 ## What an S3 error names
 
@@ -54,5 +54,9 @@ For the S3 API, supply `accountId`, `bucket`, `accessKeyId`, and `secretAccessKe
 - A string: the object key or upload ID the response names. Compare it with the one you asked about.
 - `undefined`: the response names none.
 - `null`: what the response names is not certain. It cannot be read, the response names another bucket, the response names something but its code cannot be read, or it names none and its code is not plain text. Never treat `null` as a confirmation about your object or upload.
+
+## When a delete fails
+
+With S3 credentials, `deleteObject` repeats a request only after R2 refused it with HTTP 429 or a throttling code. Its errors say what you can conclude in the field `resultUnknown`. `true` means that the delete may have happened or may still happen, for example after a network error or an HTTP 500. Network errors and aborts keep their class and message and get the field too, unless the error object takes no new field. `false` means that R2 refused every request of the call. Treat an error without the field as unknown.
 
 See [Cloudflare's R2 documentation](https://developers.cloudflare.com/r2/) for bucket setup and the [storage reference](/docs/packages/data-files/storage) for checking capabilities before a transfer.

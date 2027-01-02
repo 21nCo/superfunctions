@@ -165,7 +165,8 @@ has fewer keys than the limit.
   response body that fails while the adapter reads it), HTTP 5xx and 429,
   S3 throttling and timeout codes (`SlowDown`, `RequestTimeout`, ...), and a
   multipart completion whose 200 response carries such an error. Other 4xx
-  responses are not retried.
+  responses are not retried. `deleteObject` retries less: see
+  [Deletes whose result is unknown](#deletes-whose-result-is-unknown).
 - A multipart completion succeeds only when the response is a
   `CompleteMultipartUploadResult` document; an error document inside a 200
   response (with or without an XML namespace) is a failure.
@@ -176,6 +177,44 @@ has fewer keys than the limit.
 - Keys must be non-empty and must not contain `.` or `..` path segments
   (`STORAGE_KEY_INVALID`), because `fetch` would resolve them to another key.
 
+### Deletes whose result is unknown
+
+A delete that got no answer may still reach R2 later, and would then remove an
+object stored under the same key in the meantime. `deleteObject` therefore
+sends another request only after R2 refused the one before it. Its errors say
+in `resultUnknown` what you can conclude:
+
+| Answer to the delete | Repeated | `resultUnknown` |
+| --- | --- | --- |
+| HTTP 429, or a throttling code (`SlowDown`, `Throttling`, `TooManyRequests`, ...) | yes, up to `maxAttempts` | `false` |
+| Network error, timeout, abort, or an error response that breaks off | no | `true` |
+| HTTP 408, a 5xx without a readable throttling code, or the codes `RequestTimeout`, `InternalError` and `ServiceUnavailable` | no | `true` |
+| Any other error response, such as 403 `AccessDenied` | no | `false` |
+
+- `true`: the object may be there or gone, and the delete may still happen.
+  Before you store a new object under that key, allow for a late delete.
+- `false`: R2 refused every request of the call. None is still under way.
+- No field: the error says nothing about the delete. For example, the key was
+  invalid and nothing was sent, or a custom `fetch` threw an error that takes no
+  new field. Treat it as unknown unless you can rule that out.
+- When the call succeeds, none of its requests is still under way.
+
+```ts
+try {
+  await storage.deleteObject({ key });
+} catch (error) {
+  const refused = (error as { resultUnknown?: boolean } | undefined)?.resultUnknown === false;
+  // Unless `refused`, the delete may still happen.
+}
+```
+
+Network errors and aborts stay the error `fetch` raised, with the field added.
+Read the field only on an error of `deleteObject`. The adapter counts its own
+requests: a custom `fetch` must not repeat a delete by itself.
+`abortMultipartUpload` keeps its retries, because its upload ID is never used
+again. With a Workers binding, `deleteObject` makes one call and its errors
+carry no `resultUnknown`.
+
 ## S3 API options
 
 | Option | Purpose |
@@ -183,7 +222,7 @@ has fewer keys than the limit.
 | `endpoint` | Override the API endpoint, e.g. a local S3-compatible server for tests. |
 | `region` | SigV4 region; defaults to `auto`. |
 | `fetch` | Custom `fetch` implementation. |
-| `retry` | `{ maxAttempts, baseDelayMs, maxDelayMs }`; defaults `3`, `100`, `20000`. `maxAttempts: 1` disables retries. |
+| `retry` | `{ maxAttempts, baseDelayMs, maxDelayMs }`; defaults `3`, `100`, `20000`. `maxAttempts: 1` disables retries. `deleteObject` repeats only a refused request. |
 
 ## Tests
 
