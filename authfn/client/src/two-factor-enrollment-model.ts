@@ -21,8 +21,8 @@ export interface AuthFnTwoFactorEnrollmentState {
   readonly error: AuthFnTwoFactorEnrollmentError | null;
   /**
    * A confirmation ended without a clear answer, so the server may have turned two-factor on. Stays true until
-   * a later confirmation or start settles it, also after the enrollment is abandoned or ended. Tell the user to
-   * keep the authenticator entry, and read the account to find out.
+   * a later confirmation or start settles it, also after the enrollment is abandoned. Tell the user to keep the
+   * authenticator entry, and read the account to find out.
    */
   readonly mayBeEnabled: boolean;
 }
@@ -45,7 +45,12 @@ export interface AuthFnTwoFactorEnrollmentModel {
   start(): Promise<void>;
   /** The secret to show. Null outside the `confirm` step. */
   getSetup(): AuthFnTwoFactorSetup | null;
-  /** After `request-failed`, the next code from the authenticator settles whether two-factor is on. */
+  /**
+   * While `mayBeEnabled` is true the model stays in `confirm`, also after `signed-out` or `not-allowed`. The next
+   * code from the authenticator settles whether two-factor is on and brings the recovery codes. After
+   * `signed-out`, keep the model while the same user signs in again, which can already ask for a code. Call
+   * abandon() if another account signs in.
+   */
   confirm(code: string): Promise<void>;
   /**
    * Drops the secret and the recovery codes of an unconfirmed enrollment. While the secret is still being
@@ -97,7 +102,9 @@ export function createAuthFnTwoFactorEnrollmentModel(
       } catch {
         // Custom clients can throw. Snapshots only expose the errors defined here.
       }
-      if (getState().step === 'abandoned') return publish({ pending: false });
+      if (getState().step === 'abandoned') {
+        return publish({ pending: false, ...(error === 'already-enabled' && { error, mayBeEnabled: false }) });
+      }
       enrollment = created;
       if (created) return publish({ step: 'confirm', pending: false, mayBeEnabled: false });
       publish({ pending: false, error, ...(error === 'already-enabled' && { mayBeEnabled: false }) });
@@ -108,22 +115,27 @@ export function createAuthFnTwoFactorEnrollmentModel(
       const value = code.trim();
       if (!value) return publish({ error: 'missing-code' });
       publish({ pending: true, error: null });
-      let update: Partial<AuthFnTwoFactorEnrollmentState> = { error: 'request-failed' };
-      // The enrollment is kept unless the answer ends it: the server may have confirmed it before the answer was lost.
+      // Without a clear answer the enrollment is kept: the server may have confirmed it.
+      let update: Partial<AuthFnTwoFactorEnrollmentState> = { error: 'request-failed', mayBeEnabled: true };
       try {
         const result = await client.confirmTwoFactor({ code: value });
         if (!result.ok) {
           const error = enrollmentError(result.error.code);
-          const ended = error === 'enrollment-not-found' || error === 'not-allowed' || error === 'signed-out';
-          update = ended ? { step: 'start', error } : { error };
-        } else if (result.data?.enabled === true && result.data.enrollmentId === enrollment.id) {
+          // These refusals come before the code is checked, so they say nothing about an earlier confirmation.
+          const refused = error === 'not-allowed' || error === 'signed-out';
+          // The server can confirm and then find the session gone. The CSRF token is checked before that.
+          const unclear = error === 'enrollment-not-found' ||
+            (error === 'request-failed' && result.error.code !== 'AUTHFN_CSRF_INVALID');
+          if (refused && !getState().mayBeEnabled) update = { step: 'start', error };
+          else update = { error, ...(unclear && { mayBeEnabled: true }) };
+        } else if (result.data?.enabled === true && (result.data.enrollmentId ?? enrollment.id) === enrollment.id) {
+          // The Python server names no enrollment in its answer.
           // A server can be set up to issue no recovery codes.
           update = { step: enrollment.recoveryCodes.length > 0 ? 'recovery-codes' : 'enabled', mayBeEnabled: false };
         }
       } catch {
         // Custom clients can throw.
       }
-      if (update.error === 'request-failed') update = { ...update, mayBeEnabled: true };
       if (update.step === 'start' || update.step === 'enabled') enrollment = null;
       publish({ ...update, pending: false });
     },
