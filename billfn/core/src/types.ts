@@ -173,7 +173,11 @@ export interface BillFnAccountSubscription extends Pick<BillFnSubscription,
   priceKind?: BillingPriceKind;
   /** The current catalog price's interval, when the price is still configured. */
   interval?: BillingInterval;
-  /** When BillFn first stored a one-time purchase as paid, when known. A subscription has none. */
+  /**
+   * When BillFn first stored a one-time purchase as paid, or a subscription that renews with the proof of its first
+   * payment, when known. It is never the time of a later renewal: when BillFn is not sure, the time is missing. A
+   * purchase that changed between the two kinds does not show the time of the other kind.
+   */
   purchasedAt?: string;
 }
 
@@ -583,11 +587,24 @@ export interface BillFnVerifiedBillingState {
   providerSubscriptionId?: string;
   providerChargeId?: string;
   /**
-   * Set true only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
-   * proof BillFn dates a one-time purchase from (`purchasedAt`): no status counts as one, `active` included. A provider
-   * package that never sets it leaves its purchases without a paid time. BillFn does not date a subscription.
+   * Set `true` only for a succeeded payment above zero that belongs to this customer and this purchase. It is the only
+   * proof BillFn dates a purchase from (`purchasedAt`): no status counts as one, `active` included.
+   *
+   * For a subscription, `true` must prove its first positive payment. Also say openly when nothing is paid yet,
+   * because BillFn dates one that it first stored unpaid only from a payment that follows such a state:
+   * - `false`: no payment of this subscription is confirmed so far. A charge the state names may still go through, and
+   *   then only that charge gives the time.
+   * - `'nothing_charged'`: as `false`, and the charge the state names has ended without taking money (a payment of zero,
+   *   such as a trial's, or a failed one). The next charge gives the time.
+   *
+   * Leave it out when the provider record does not tell. A provider package that never sets it leaves its purchases
+   * without a paid time.
    */
-  paymentConfirmed?: boolean;
+  paymentConfirmed?: boolean | 'nothing_charged';
+  /** The provider checkout named by subscription payment evidence, when the adapter cannot match it to the local checkout. */
+  paymentProviderCheckoutId?: string;
+  /** An attempted charge the provider verified took nothing and was replaced in the same checkout by the named charge, paid or not yet. */
+  replacedUnpaidChargeId?: string;
   /** A verified one-time checkout for this purchase completed, including a checkout with no amount due. */
   accessTermConfirmed?: boolean;
   /** When the adapter knows the confirmed payment was made, independently of when its state was observed. */
@@ -695,6 +712,8 @@ export interface BillFnParsedWebhookEvent {
    */
   checkoutReferenceSource?: 'provider' | 'metadata';
   billingState?: BillFnVerifiedBillingState;
+  /** The provider could not verify payment evidence yet. Retry the delivery before recording it. */
+  retryPaymentEvidence?: true;
   /**
    * Set on a refund event: BillFn settles the refund with its provider refund id or, when none has it, the charge's
    * single unsettled refund without a provider refund id that may have reached the provider, when it agrees with the
@@ -860,6 +879,11 @@ export interface BillFnImportSubscriptionInput {
 export interface BillFnParseWebhookInput {
   headers: Headers;
   rawBody: string;
+  /**
+   * Whether BillFn already processed this delivery. Ask only after the signature is verified: a processed delivery
+   * needs no further reads from the provider, because BillFn acknowledges it without using its state.
+   */
+  isProcessed?(providerEventId: string): Promise<boolean>;
 }
 
 /** Checks a webhook signature without parsing the event or calling the provider. */
@@ -1312,6 +1336,7 @@ export interface BillFnRefundChargeRequest {
  * refund will act on, resolved before the hook runs (the subscription and
  * charge the request named, or the account's active subscription and its
  * latest charge), so an approval cannot apply to another charge.
+ * `purchasedAt` is present only for a one-time purchase, when known.
  */
 export interface BillFnRefundAuthorizationInput extends Partial<Pick<BillFnAccountSubscription,
   'planKey' | 'priceId' | 'priceKind' | 'interval' | 'purchasedAt'

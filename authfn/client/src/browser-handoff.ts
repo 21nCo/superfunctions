@@ -77,8 +77,9 @@ export type AuthFnBrowserHandoffExchange = (
   /**
    * `regionId` is the region passed to `begin()`, read back from the store,
    * never from the callback URL.
+   * Check `signal` before applying client-side changes from the exchange response.
    */
-  context: { handoffId: string; regionId?: string }
+  context: { handoffId: string; regionId?: string; signal?: AbortSignal }
 ) => ReturnType<AuthFnSocialHandoffClient['exchangeSocialHandoff']>;
 
 export type AuthFnBrowserHandoffEvent =
@@ -149,7 +150,7 @@ export type AuthFnBrowserHandoffFailureReason =
   | 'provider-error'
   /** The server refused the code. Start the sign-in again. */
   | 'exchange-rejected'
-  /** The exchange did not complete (network failure or abort). Start the sign-in again. */
+  /** The caller aborted or the exchange failed to finish. Start the sign-in again. */
   | 'exchange-canceled'
   /** The store cannot claim atomically across windows (`atomic: false`); nothing was exchanged. */
   | 'store-not-atomic';
@@ -198,8 +199,12 @@ export type AuthFnBrowserHandoffResult =
 export interface AuthFnBrowserHandoff {
   /** A store failure throws `AuthFnBrowserHandoffStorageError`, never the store's own error. */
   begin(input: AuthFnBrowserHandoffBeginInput): Promise<AuthFnBrowserHandoffBeginResult>;
-  /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content. */
-  complete(callbackUrl: string | URL): Promise<AuthFnBrowserHandoffResult>;
+  /** Completes the handoff named by a callback URL (usually `location.href`). Never throws for callback or store content.
+   * When an expected ID is supplied, a return naming another handoff is treated as `not-callback` before reading the store.
+   * For a validated handoff, a caller abort retires the record and returns `exchange-canceled`
+   * without a transport error, including when the signal is already aborted before exchange.
+   */
+  complete(callbackUrl: string | URL, expectedHandoffId?: string, signal?: AbortSignal): Promise<AuthFnBrowserHandoffResult>;
   /**
    * Retires a pending handoff, for example when the user closes the sign-in.
    * Throws `AuthFnBrowserHandoffStorageError` only if the store could neither
@@ -519,7 +524,7 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       };
     },
 
-    async complete(callbackUrl) {
+    async complete(callbackUrl, expectedHandoffId, signal) {
       let url: URL;
       try {
         url = new URL(String(callbackUrl));
@@ -528,6 +533,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       const fragment = new URLSearchParams(url.hash.startsWith('#') ? url.hash.slice(1) : url.hash);
       const handoffIdValues = fragment.getAll(HANDOFF_ID_PARAM);
+      if (expectedHandoffId !== undefined && !handoffIdValues.includes(expectedHandoffId)) {
+        return { status: 'not-callback' };
+      }
       const looksLikeHandoff = fragment.has(CODE_PARAM)
         || fragment.has(MODE_PARAM)
         || url.searchParams.has('auth_error')
@@ -618,6 +626,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       if (record.expiresAt <= now()) {
         return fail('expired', { handoffId, cleanUrl });
       }
+      if (signal?.aborted) {
+        return fail('exchange-canceled', { handoffId, cleanUrl });
+      }
 
       if (url.pathname + stripServerParams(url.search) !== record.path) {
         return fail('flow-mismatch', { handoffId, cleanUrl });
@@ -628,6 +639,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       }
       if (twoFactor) {
         emit({ type: 'two-factor-required', handoffId });
+        if (signal?.aborted) {
+          return fail('exchange-canceled', { handoffId, cleanUrl });
+        }
         return {
           status: 'two-factor-required',
           handoffId,
@@ -671,18 +685,33 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
       const verifier = record.verifier;
       const secrets = [code, verifier];
 
-      let envelope: Awaited<ReturnType<AuthFnBrowserHandoffExchange>>;
+      let envelope: Awaited<ReturnType<AuthFnBrowserHandoffExchange>> | undefined;
+      let onAbort: (() => void) | undefined;
       try {
-        envelope = await options.exchange(
-          { code, verifier },
-          { handoffId, ...(record.regionId ? { regionId: record.regionId } : {}) }
-        );
-      } catch {
-        return fail('exchange-canceled', {
-          handoffId,
-          cleanUrl,
-          error: { code: NETWORK_ERROR_CODE, message: EXCHANGE_FAILURE_MESSAGES['exchange-canceled']! }
+        // The record is already retired, so cancellation need not wait for
+        // an exchange that cannot abort its own request.
+        const cancelled = signal && new Promise<undefined>((resolve) => {
+          onAbort = () => resolve(undefined);
+          signal.addEventListener('abort', onAbort, { once: true });
         });
+        const exchange = options.exchange(
+          { code, verifier },
+          { handoffId, ...(record.regionId ? { regionId: record.regionId } : {}), ...(signal ? { signal } : {}) }
+        );
+        envelope = cancelled ? await Promise.race([exchange, cancelled]) : await exchange;
+      } catch {
+        if (!signal?.aborted) {
+          return fail('exchange-canceled', {
+            handoffId,
+            cleanUrl,
+            error: { code: NETWORK_ERROR_CODE, message: EXCHANGE_FAILURE_MESSAGES['exchange-canceled']! }
+          });
+        }
+      } finally {
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
+      }
+      if (signal?.aborted) {
+        return fail('exchange-canceled', { handoffId, cleanUrl });
       }
       if (!envelope || typeof envelope !== 'object') {
         return fail('exchange-rejected', { handoffId, cleanUrl });
@@ -708,6 +737,9 @@ export function createBrowserHandoff(options: AuthFnBrowserHandoffOptions): Auth
         return fail('exchange-rejected', { handoffId, cleanUrl });
       }
       emit({ type: 'completed', handoffId });
+      if (signal?.aborted) {
+        return fail('exchange-canceled', { handoffId, cleanUrl });
+      }
       return {
         status: 'completed',
         handoffId,
@@ -756,7 +788,7 @@ export function createMemoryHandoffStore(): AuthFnBrowserHandoffStore {
 }
 
 export interface AuthFnRegionalHandoffExchangeOptions {
-  /** The region-aware client of the page; it is moved to the handoff's region once a session is issued. */
+  /** The page's region-aware client moves to the handoff region after an uncancelled exchange issues a session. */
   regionalClient: Pick<AuthFnRegionalClient, 'setCurrentRegionId'> & AuthFnSocialHandoffClient;
   /** The same trusted region-to-URL mapping the regional client was created with. */
   resolveBaseUrl(regionId: string): string;
@@ -769,8 +801,8 @@ export interface AuthFnRegionalHandoffExchangeOptions {
  * passed to `begin()` through a client of that region alone, so it never
  * changes which region other calls use while it runs, even when the page
  * after the redirect starts in the default region. Only once the session is
- * issued does it move `regionalClient` to that region, where the session
- * lives. Without a stored region it uses `regionalClient` as it is.
+ * issued by an uncancelled exchange does it move `regionalClient` to that
+ * region. Without a stored region it uses `regionalClient` as it is.
  */
 export function createRegionalHandoffExchange(
   options: AuthFnRegionalHandoffExchangeOptions
@@ -793,8 +825,7 @@ export function createRegionalHandoffExchange(
       return regionalClient.exchangeSocialHandoff(input);
     }
     const response = await clientFor(context.regionId).exchangeSocialHandoff(input);
-    // Moves the page only for a response complete() accepts as a session.
-    if (acceptedHandoffSession(response, [input.code, input.verifier])) {
+    if (!context.signal?.aborted && acceptedHandoffSession(response, [input.code, input.verifier])) {
       regionalClient.setCurrentRegionId(context.regionId);
     }
     return response;
