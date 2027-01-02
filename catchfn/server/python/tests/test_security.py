@@ -1,8 +1,9 @@
 import json
+import logging
 
 import pytest
 from sqlalchemy import MetaData, create_engine, text
-from superfunctions.db import CreateParams, FindManyParams
+from superfunctions.db import CreateParams, DeleteParams, FindManyParams, WhereClause
 from superfunctions.http import RouteContext
 from superfunctions_sqlalchemy import SQLAlchemyAdapter
 
@@ -16,6 +17,7 @@ from catchfn import (
 )
 
 REPORT = {"id": "one", "timestamp": 1, "title": "Bug", "severity": "high"}
+REQUEST = {"url": "/a", "method": "GET", "timestamp": 1}
 ROUTES = [("POST", "/bugs"), ("GET", "/bugs/:id"), ("GET", "/bugs")]
 CARD = "-".join(["1234"] * 4)
 HIDDEN = "test-hidden-value"
@@ -121,6 +123,17 @@ async def test_a_refused_caller_gets_401(adapter, engine, authorize, method, pat
         {"severity": "urgent"},
         {"tags": [""]},
         {"breadcrumbs": [{"type": "click", "timestamp": 1}]},
+        {"title": "\ufeff"},
+        {"title": "x" * 2001},
+        {"description": "x" * 100001},
+        {"networkRequests": [{**REQUEST, "status": "200"}]},
+        {"networkRequests": [{**REQUEST, "status": True}]},
+        {"networkRequests": [{**REQUEST, "duration": "1.5"}]},
+        {"networkRequests": [{**REQUEST, "timestamp": "1"}]},
+        {"consoleLogs": [{"level": "log", "args": [], "timestamp": True}]},
+        {"deviceInfo": {"memoryUsage": {"rss": "1"}}},
+        {"attachments": [{"id": "a", "name": "a", "type": "a", "size": "12"}]},
+        {"attachments": [{"id": "a", "name": "a", "type": "a", "size": -1}]},
         {"metadata": {"value": float("nan")}},
         {"metadata": {"text": "\ud800"}},
     ],
@@ -191,6 +204,8 @@ async def test_a_missing_field_is_named_and_callers_text_is_not(adapter):
         b"[]",
         b"\xff",
         b"[" * 100000,
+        json.dumps(REPORT).encode("utf-16"),
+        json.dumps(REPORT).encode("utf-32"),
         b'{"id":"one","timestamp":1,"title":"Bug","severity":"high","metadata":{"a":'
         + b"[" * 150
         + b"]" * 150
@@ -208,7 +223,8 @@ async def test_oversized_and_conflicting_reports_are_refused(adapter, engine):
     assert (await call("POST", "/bugs", oversized))[0] == 413
     assert rows(engine) == []
     with pytest.raises(CatchFnValidationError, match="max_payload_size"):
-        await CatchFnService(adapter).create_bug(report(description="x" * 262144))
+        oversized = report(metadata={"description": "x" * 262144})
+        await CatchFnService(adapter).create_bug(oversized)
     status, first = await call("POST", "/bugs", REPORT)
     assert status == 201
     assert await call("POST", "/bugs", REPORT) == (201, first)
@@ -344,6 +360,7 @@ async def test_attachment_urls_are_kept(adapter, fields):
         {"url": ""},
         {"dataUrl": "https://files.example.test/a.png"},
         {"dataUrl": "javascript:alert(1)"},
+        {"dataUrl": "data:text/plain#a,b"},
     ],
 )
 async def test_other_attachment_urls_are_refused(adapter, engine, fields):
@@ -467,3 +484,165 @@ async def test_a_failing_database_answers_the_fixed_error(method, path):
     call = caller(CatchFnService(FailingAdapter()))
     answer = await call(method, path, REPORT, {"id": "one"})
     assert answer == (500, {"error": "Internal Server Error"})
+
+
+async def test_log_entries_leave_out_what_a_database_error_quotes(caplog):
+    call = caller(CatchFnService(FailingAdapter()))
+    with caplog.at_level(logging.ERROR):
+        assert (await call("GET", "/bugs/:id", params={"id": "one"}))[0] == 500
+    assert "ValueError" in caplog.text
+    assert "in fail" in caplog.text
+    assert HIDDEN not in caplog.text
+
+
+@pytest.mark.parametrize("attribute", ["code", "status_code"])
+async def test_a_body_the_framework_refuses_answers_413(adapter, attribute):
+    class TooLarge(Exception):
+        pass
+
+    class Refused(Request):
+        async def body(self):
+            error = TooLarge()
+            setattr(error, attribute, 413)
+            raise error
+
+    route = create_catchfn_router(CatchFnService(adapter), authorize=lambda _: True)[0]
+    context = RouteContext(url="http://local/bugs", method="POST", params={}, query={})
+    response = await route.handler(Refused(), context)
+    assert (response.status, response.body) == (413, {"error": "Payload too large"})
+
+
+async def test_what_typescript_accepts_is_accepted(adapter):
+    fields = {
+        "title": " " + "x" * 2000 + " ",
+        "app": {"name": "shop", "version": None},
+        "attachments": [{"id": "a", "name": "a", "type": "a"}],
+        "networkRequests": [{**REQUEST, "status": 200.0}],
+    }
+    status, body = await caller(CatchFnService(adapter))(
+        "POST", "/bugs", {**REPORT, **fields}
+    )
+    assert status == 201
+    assert body["title"] == "x" * 2000
+    assert body["attachments"] == fields["attachments"]
+    # JavaScript trims other characters than Python: this title is not blank there.
+    assert report(title="\x85").title == "\x85"
+
+
+async def test_an_empty_filter_value_is_a_filter(adapter):
+    service = CatchFnService(adapter)
+    empty = {"sessionId": "", "replayId": "", "integration": {"issueId": ""}}
+    await service.create_bug(report(**empty))
+    await service.create_bug(report(id="two", sessionId="s", replayId="r"))
+    for field in ("sessionId", "replayId", "issueId"):
+        _, body = await caller(service)("GET", "/bugs", query={field: ""})
+        assert [bug["id"] for bug in body] == ["one"]
+
+
+async def test_time_filters_reach_the_database_as_whole_milliseconds(
+    adapter, monkeypatch
+):
+    service = CatchFnService(adapter)
+    await service.create_bug(report())
+    values = []
+    find_many = adapter.find_many
+
+    async def spy(params):
+        values.extend(clause.value for clause in params.where)
+        return await find_many(params)
+
+    monkeypatch.setattr(adapter, "find_many", spy)
+    for query, found in (
+        ({"from": "0.5", "to": "1.5"}, 1),
+        ({"from": "1.1"}, 0),
+        ({"to": "0.9"}, 0),
+        ({"from": "-1e300", "to": "1e300"}, 1),
+    ):
+        assert len((await caller(service)("GET", "/bugs", query=query))[1]) == found
+    assert len(values) == 6
+    assert all(type(value) is int and abs(value) < 2**53 for value in values)
+
+
+async def test_reports_from_before_todays_rules_are_listed_and_opened(adapter):
+    old = {
+        **REPORT,
+        "id": CARD,
+        "title": " ",
+        "description": "x" * 100001,
+        "sessionId": None,
+        "app": {"name": "shop", "version": None},
+        "attachments": [{"id": "a", "name": "a", "type": "a", "size": -1}],
+    }
+    for bug_id, title in ((CARD, " "), ("blank", "")):
+        row = {
+            "id": bug_id,
+            "app": "shop",
+            "timestamp": 1,
+            "receivedAt": 1,
+            "severity": "high",
+            "tags": "",
+            "payload": json.dumps({**old, "id": bug_id, "title": title}),
+        }
+        await adapter.create(CreateParams(model="catchfn_bugs", data=row))
+    call = caller(CatchFnService(adapter))
+    status, body = await call("GET", "/bugs")
+    assert status == 200
+    assert {bug["id"]: bug["title"] for bug in body} == {CARD: " ", "blank": ""}
+    assert (await call("GET", "/bugs/:id", params={"id": CARD}))[1]["id"] == CARD
+
+
+async def test_the_referer_header_is_redacted_as_a_url(adapter, engine):
+    url = f"https://{USER_INFO}@example.test/a?token={HIDDEN}&page=2"
+    request = {**REQUEST, "requestHeaders": {"Referer": url}}
+    await CatchFnService(adapter).create_bug(report(networkRequests=[request]))
+    (row,) = rows(engine)
+    assert HIDDEN not in row["payload"]
+    assert "page=2" in row["payload"]
+
+
+def test_index_names_stay_distinct_within_63_bytes():
+    for name in ("t" * 63, "t" * 50):
+        table = get_sqlalchemy_table(MetaData(), name)
+        names = {index.name for index in table.indexes}
+        assert len(names | {name}) == 6
+        assert max(map(len, names)) <= 63
+    # The TypeScript server's tests expect the same name.
+    table = get_sqlalchemy_table(MetaData(), "t" * 63)
+    assert "t" * 41 + "_fe60147e_app_time" in {index.name for index in table.indexes}
+
+
+async def test_cleanup_deletes_rows_whose_tags_are_a_list_or_missing(
+    caseless, monkeypatch
+):
+    for bug_id in ("list", "none"):
+        row = {"id": bug_id, "app": "shop", "timestamp": 1, "receivedAt": 0}
+        await caseless.create(CreateParams(model="catchfn_bugs", data=row))
+    find_many = caseless.find_many
+
+    async def decoded(params):
+        page = await find_many(params)
+        return [{**r, "tags": ["a"] if r["id"] == "list" else None} for r in page]
+
+    monkeypatch.setattr(caseless, "find_many", decoded)
+    assert await CatchFnService(caseless, app="shop").cleanup(1) == 2
+
+
+async def test_cleanup_reaches_every_row_while_another_one_deletes(
+    caseless, monkeypatch
+):
+    for index in range(1001):
+        row = {"id": f"bug_{index:04}", "app": "shop", "timestamp": 1}
+        row |= {"receivedAt": 0, "tags": ""}
+        await caseless.create(CreateParams(model="catchfn_bugs", data=row))
+    find_many = caseless.find_many
+
+    async def concurrent(params):
+        page = await find_many(params)
+        monkeypatch.setattr(caseless, "find_many", find_many)
+        where = [WhereClause(field="id", value="bug_0000")]
+        await caseless.delete(DeleteParams(model="catchfn_bugs", where=where))
+        return page
+
+    monkeypatch.setattr(caseless, "find_many", concurrent)
+    assert await CatchFnService(caseless, app="shop").cleanup(1) == 1000
+    assert await find_many(FindManyParams(model="catchfn_bugs")) == []

@@ -1,7 +1,38 @@
 from enum import Enum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+)
+
+# The validation context for rows read from the table, which may predate today's rules.
+STORED = {"stored": True}
+# What `trim()` removes in JavaScript: both servers must store the same title.
+JS_SPACE = "\t\n\v\f\r \xa0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff" + "".join(
+    chr(code) for code in range(0x2000, 0x200B)
+)
+
+
+def _is_stored(info: ValidationInfo) -> bool:
+    return info.context is STORED
+
+
+def _number(value: Any, info: ValidationInfo) -> Any:
+    # As in TypeScript: text and booleans are no numbers.
+    if not _is_stored(info) and (
+        isinstance(value, bool) or not isinstance(value, (int, float))
+    ):
+        raise ValueError("must be a number")
+    return value
+
+
+_Int = Annotated[int, BeforeValidator(_number)]
+_Float = Annotated[float, BeforeValidator(_number)]
 
 
 class BugSeverity(str, Enum):
@@ -24,7 +55,7 @@ class Breadcrumb(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     type: BreadcrumbType
-    timestamp: float
+    timestamp: _Float
     message: str | None = None
     data: dict[str, Any] | None = None
     category: str | None = None
@@ -37,7 +68,7 @@ class ConsoleLogEntry(BaseModel):
 
     level: str
     args: list[Any]
-    timestamp: float
+    timestamp: _Float
 
 
 class NetworkRequest(BaseModel):
@@ -46,10 +77,10 @@ class NetworkRequest(BaseModel):
 
     url: str
     method: str
-    status: int | None = None
+    status: _Int | None = None
     statusText: str | None = None
-    duration: float | None = None
-    timestamp: float
+    duration: _Float | None = None
+    timestamp: _Float
     requestHeaders: dict[str, str] | None = None
     responseHeaders: dict[str, str] | None = None
 
@@ -65,7 +96,7 @@ class DeviceInfo(BaseModel):
     viewportSize: str | None = None
     timezone: str | None = None
     nodeVersion: str | None = None
-    memoryUsage: dict[str, float] | None = None
+    memoryUsage: dict[str, _Float] | None = None
 
 
 class AttachmentReference(BaseModel):
@@ -75,12 +106,20 @@ class AttachmentReference(BaseModel):
     id: str
     name: str
     type: str
-    size: int = Field(ge=0)
+    # In bytes. A reporter can leave it out for privacy.
+    size: _Int | None = None
     kind: str | None = None
     mimeType: str | None = None
     annotationScene: dict[str, Any] | None = None
     url: str | None = None
     dataUrl: str | None = None
+
+    @field_validator("size")
+    @classmethod
+    def size_is_not_negative(cls, value: int | None, info: ValidationInfo) -> Any:
+        if value is not None and value < 0 and not _is_stored(info):
+            raise ValueError("must not be negative")
+        return value
 
 
 class UserContext(BaseModel):
@@ -105,23 +144,22 @@ class BugReportEvent(BaseModel):
     timestamp: float = Field(ge=0, strict=True)
     title: str = Field(min_length=1, max_length=2000)
 
-    @field_validator("title")
+    @field_validator("title", mode="before")
     @classmethod
-    def title_is_nonempty(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Bug title is required")
+    def title_is_trimmed(cls, value: Any, info: ValidationInfo) -> Any:
+        if isinstance(value, str) and not _is_stored(info):
+            return value.strip(JS_SPACE)
         return value
 
     @field_validator("app", "sessionId", "replayId", mode="before")
     @classmethod
-    def present_or_absent(cls, value: Any) -> Any:
+    def present_or_absent(cls, value: Any, info: ValidationInfo) -> Any:
         # As in TypeScript: these may be omitted but not sent as null.
-        if value is None:
+        if value is None and not _is_stored(info):
             raise ValueError("must be omitted rather than null")
         return value
 
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=100000)
     steps: list[str] | None = None
     app: AppContext | None = None
     sessionId: str | None = None

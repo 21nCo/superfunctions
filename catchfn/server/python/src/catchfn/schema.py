@@ -1,5 +1,6 @@
 """Function-owned schema; applications choose when to run migrations."""
 
+import hashlib
 import re
 from typing import Any
 
@@ -16,6 +17,12 @@ def get_sqlalchemy_table(metadata: Any, table_name: str = "catchfn_bugs") -> Any
     validate_table_name(table_name)
     if not isinstance(metadata, MetaData):
         raise TypeError("metadata must be SQLAlchemy MetaData")
+    # PostgreSQL cuts names after 63 bytes, which would drop the endings that tell the
+    # indexes apart.
+    prefix = table_name
+    if len(table_name) > 50:
+        digest = hashlib.sha256(table_name.encode()).hexdigest()
+        prefix = f"{table_name[:41]}_{digest[:8]}"
     return Table(
         table_name,
         metadata,
@@ -29,9 +36,9 @@ def get_sqlalchemy_table(metadata: Any, table_name: str = "catchfn_bugs") -> Any
         Column("replayId", String(200)),
         Column("issueId", String(200)),
         Column("payload", Text, nullable=False),
-        Index(table_name + "_app_time", "app", "timestamp"),
-        Index(table_name + "_app_severity", "app", "severity"),
-        Index(table_name + "_session", "sessionId"),
-        Index(table_name + "_replay", "replayId"),
-        Index(table_name + "_issue", "issueId"),
+        Index(prefix + "_app_time", "app", "timestamp"),
+        Index(prefix + "_app_severity", "app", "severity"),
+        Index(prefix + "_session", "sessionId"),
+        Index(prefix + "_replay", "replayId"),
+        Index(prefix + "_issue", "issueId"),
     )

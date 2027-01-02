@@ -57,6 +57,7 @@ try {
   const python = spawnSync('uv', ['run', '--isolated', '--no-project', '--python', process.env.CATCHFN_PYTHON ?? '3.10', '--with', 'sqlalchemy>=2,<3', '--with', 'pydantic>=2.5,<3', 'python', resolve(root, 'catchfn/server/python/tests/sqlite_cross_language.py'), path, resolve(dir, 'expected.json')], {
     cwd: dir, encoding: 'utf8', timeout: 120000, env: { ...process.env, PYTHONPATH: [resolve(root, 'catchfn/server/python/src'), resolve(root, 'packages/python-core'), resolve(root, 'packages/python-sqlalchemy')].join(delimiter) },
   });
+  if (python.error) throw python.error;
   if (python.status !== 0) throw new Error(`Python acceptance failed:\n${python.stdout}\n${python.stderr}`);
   process.stdout.write(python.stdout);
   ({ service, db } = open());

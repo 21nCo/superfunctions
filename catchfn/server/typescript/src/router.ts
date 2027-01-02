@@ -9,7 +9,10 @@ import {
 import type { BugReportEvent } from './types.js';
 
 export interface CatchFnRouterConfig {
-  /** Decides on every request. Anything but `true`, or an error, answers 401. */
+  /**
+   * Decides on every request to a route. Anything but `true`, or an error, answers 401.
+   * It must leave the request body unread.
+   */
   authorize: (request: Request) => boolean | Promise<boolean>;
   /** The largest accepted request body, in bytes. */
   maxBodyBytes?: number;
@@ -50,13 +53,25 @@ async function readJson(request: Request, context: RouteContext): Promise<unknow
   return json;
 }
 
+/** Name, code and stack frames. Messages are left out: database errors quote the values of the report. */
+function logFailure(error: unknown): void {
+  const causes: string[] = [];
+  for (let cause = error; cause instanceof Error && causes.length < 5;) {
+    const { message, name, stack = '', code, cause: next } = cause as Error & { code?: unknown; cause?: unknown };
+    const start = stack.indexOf(message);
+    causes.push(`${name}${code === undefined ? '' : ` ${String(code)}`}${start < 0 ? '' : stack.slice(start + message.length)}`);
+    cause = next;
+  }
+  console.error('CatchFn request failed:', causes.join('\nCaused by: ') || typeof error);
+}
+
 /** The answer to an error from the service or its database, whose text and status stay on the server. */
 function respondToServiceError(error: unknown): Response {
   if (error instanceof CatchFnValidationError) {
     return failure(error.field ? `Invalid ${error.field}` : 'Invalid request', 400);
   }
   if (error instanceof CatchFnConflictError) return failure('Bug id already exists', 409);
-  console.error('CatchFn request failed:', error);
+  logFailure(error);
   return failure('Internal Server Error', 500);
 }
 
@@ -117,10 +132,10 @@ export function createCatchFnRouter(service: CatchFnService, config: CatchFnRout
           const filters: BugFilters = { tags: query.getAll('tag') };
           for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
             const value = query.get(field);
-            if (value) Object.assign(filters, { [field]: value });
+            if (value !== null) Object.assign(filters, { [field]: value });
           }
           for (const field of ['from', 'to'] as const) {
-            if (query.has(field)) filters[field] = Number(query.get(field) || NaN);
+            if (query.has(field)) filters[field] = Number(query.get(field)?.trim() || NaN);
           }
           const bugs = await service.readBugs(limit, wholeNumber(query, 'offset', 0), filters);
           return Response.json(bugs.map(answer));

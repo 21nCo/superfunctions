@@ -17,6 +17,8 @@ npm install @catchfn/server @superfunctions/http @superfunctions/db
 npm install express @superfunctions/http-express kysely better-sqlite3
 ```
 
+This page needs a version after 0.0.3. Version 0.0.3 has no `catchfn()`, and its `createCatchFnServer()` ignores `http.authorize` and serves every caller.
+
 ## Usage
 
 ### Basic Setup
@@ -113,9 +115,9 @@ Errors carry a fixed message: 400 for an invalid request, with the name of the w
 
 ## Access control
 
-`authorize` is required: the router cannot be built without it. It runs on every request, and anything but `true`, or an error, answers 401.
+`authorize` is required: the router cannot be built without it. It runs on every request to an endpoint above, and anything but `true`, or an error, answers 401. Other paths and methods answer 404 or 405 without it. Decide from the URL and the headers, and leave the request body unread: the router reads it afterwards.
 
-One server instance is one trust boundary: everybody `authorize` admits can read and create every report in its reach. `app` narrows that to one application and does not replace `authorize`. Take it from your own configuration, never from the request. The scope compares exact text. Where the database adapter cannot do that itself (MySQL and Prisma), the server leaves other applications' rows out after reading them, which costs extra reads; give the `app` column a collation that compares exact bytes to avoid them.
+One server instance is one trust boundary: everybody `authorize` admits can read and create every report in its reach. `app` narrows that to one application and does not replace `authorize`. Take it from your own configuration, never from the request. The scope compares exact text. Where the database adapter cannot do that itself (MySQL and Prisma), the server leaves other applications' rows out after reading them, and a list with an `offset` also reads the rows before it. A collation that compares exact bytes on the `app` column avoids the first cost, not the second.
 
 Report ids are unique across the table, so an id that another application holds answers 409.
 
@@ -131,7 +133,7 @@ Reports are checked against the types this package exports. Fields the types do 
 
 - values under sensitive names, such as `password`, `token`, `apiKey` and `authorization`, become `[REDACTED]`;
 - `Cookie`, `Set-Cookie` and other credential headers in `requestHeaders` and `responseHeaders` become `[REDACTED]`;
-- URLs in fields named like `url` or `href` lose their user information and the values of sensitive query parameters;
+- URLs in fields named like `url`, `href` or `Referer` lose their user information and the values of sensitive query parameters;
 - numbers that look like a payment card become `XXXX-XXXX-XXXX-XXXX`, also in the report `id`. Use the `id` from the answer.
 
 Secrets in free text, such as a log line, are not found. An attachment's own `url` and `dataUrl` are kept as sent, because a presigned URL would stop working. The `url` must be `http:`, `https:` or a relative path without user information, and the `dataUrl` a `data:` URL.
@@ -143,4 +145,4 @@ The Python package `catchfn` serves the same routes from the same table.
 ## Upgrading from 0.0.3
 
 - Pass `authorize`.
-- 0.0.3 stored each report field in its own column. Add the columns that `getSchema()` lists. Rows without a `payload` are still read from their old columns, as they were stored: they are not redacted afterwards. Fill in `payload`, `app` and `tags` to filter them. New rows fill only the new columns, so drop or relax `NOT NULL` on the old ones, such as `title`.
+- 0.0.3 stored each report field in its own column. Add the columns that `getSchema()` lists. Rows without a `payload` are still read from their old columns, as they were stored: they are not redacted afterwards. If `tags` is a JSON column, change it to text, because new rows hold no JSON there. Fill in `payload`, `app` and `tags` to filter them: `tags` is `|app:<name>|`, then `|<tag>|` for each tag, with the name and the tags as lowercase hex of their UTF-8 bytes. New rows fill only the new columns, so drop or relax `NOT NULL` on the old ones, such as `title`.

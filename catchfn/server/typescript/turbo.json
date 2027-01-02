@@ -1,0 +1,56 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/catchfn/server/python/src/**",
+        "$TURBO_ROOT$/catchfn/server/python/tests/sqlite_cross_language.py",
+        "$TURBO_ROOT$/packages/python-core/**",
+        "$TURBO_ROOT$/packages/python-sqlalchemy/**",
+        "!$TURBO_ROOT$/catchfn/server/python/src/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.venv/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.venv/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/catchfn/server/python/src/**",
+        "$TURBO_ROOT$/catchfn/server/python/tests/sqlite_cross_language.py",
+        "$TURBO_ROOT$/packages/python-core/**",
+        "$TURBO_ROOT$/packages/python-sqlalchemy/**",
+        "!$TURBO_ROOT$/catchfn/server/python/src/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.venv/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.venv/**"
+      ]
+    },
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/catchfn/server/python/src/**",
+        "$TURBO_ROOT$/catchfn/server/python/tests/sqlite_cross_language.py",
+        "$TURBO_ROOT$/packages/python-core/**",
+        "$TURBO_ROOT$/packages/python-sqlalchemy/**",
+        "!$TURBO_ROOT$/catchfn/server/python/src/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/__pycache__/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-core/**/.venv/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.pytest_cache/**",
+        "!$TURBO_ROOT$/packages/python-sqlalchemy/**/.venv/**"
+      ]
+    }
+  }
+}

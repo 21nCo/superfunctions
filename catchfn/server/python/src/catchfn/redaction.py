@@ -114,7 +114,7 @@ def _redact(value: Any, key: str = "", depth: int = 0) -> Any:
     if isinstance(value, list):
         return [_redact(item, key, depth + 1) for item in value]
     if isinstance(value, str):
-        if re.search(r"url|href", key, re.IGNORECASE):
+        if re.search(r"url|href|referr?er", key, re.IGNORECASE):
             value = _redact_url(value)
         return _CARD.sub("XXXX-XXXX-XXXX-XXXX", value)
     return value

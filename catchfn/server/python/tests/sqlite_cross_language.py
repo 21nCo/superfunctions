@@ -17,7 +17,7 @@ def dump(report):
 
 async def main():
     expected_path = Path(sys.argv[2])
-    expected = json.loads(expected_path.read_text())
+    expected = json.loads(expected_path.read_text(encoding="utf-8"))
     engine = create_engine("sqlite:///" + sys.argv[1])
     try:
         service = CatchFnService(SQLAlchemyAdapter(engine), app="shop", now=lambda: 0)
@@ -34,7 +34,7 @@ async def main():
         payload = {**expected, "id": "python", "timestamp": 2345}
         saved = await service.create_bug(BugReportEvent.model_validate(payload))
         expected_path.with_suffix(".json.python").write_text(
-            json.dumps(dump(saved), ensure_ascii=False)
+            json.dumps(dump(saved), ensure_ascii=False), encoding="utf-8"
         )
     finally:
         engine.dispose()

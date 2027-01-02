@@ -5,12 +5,23 @@ const text = z.string().nullish();
 const time = z.number().finite();
 const stringRecord = z.record(z.string(), z.string()).nullish();
 const record = z.record(z.string(), z.unknown()).nullish();
+/** Counts characters, as PostgreSQL and the Python server do, and not UTF-16 units. */
+const atMost = (length: number) => (value: string): boolean =>
+  value.length <= length || (value.length <= 2 * length && [...value].length <= length);
+
+/** Whether all text in a JSON value can be stored as UTF-8, which has no half of a surrogate pair. */
+export function isWellFormed(value: unknown): boolean {
+  if (typeof value === 'string') return !/\p{Surrogate}/u.test(value);
+  if (typeof value !== 'object' || value === null) return true;
+  return Object.entries(value).every(([name, item]) => isWellFormed(name) && isWellFormed(item));
+}
+
 /**
  * Fits a 200 character text column. PostgreSQL stores no NUL in text, and UTF-8 turns
  * half of a surrogate pair into U+FFFD, which would be the name of another application.
  */
 const fitsColumn = (value = ''): boolean =>
-  value.length <= 200 && !value.includes('\0') && !/\p{Surrogate}/u.test(value);
+  atMost(200)(value) && !value.includes('\0') && isWellFormed(value);
 export const columnText = z.string().refine(fitsColumn);
 
 /** `http:`, `https:` or a relative path, without user information. */
@@ -27,22 +38,22 @@ const attachmentSchema = z.object({
   id: z.string(),
   name: z.string(),
   type: z.string(),
-  size: z.number().int().nonnegative(),
+  size: z.number().int().nonnegative().nullish(),
   kind: text,
   mimeType: text,
   annotationScene: record,
   url: z.string().refine(isAttachmentUrl).nullish(),
-  dataUrl: z.string().regex(/^data:[^,]*,/i).nullish(),
+  dataUrl: z.string().regex(/^data:[^,#]*,/i).nullish(),
 }).passthrough();
 
 export const reportSchema = z.object({
   id: columnText.refine((id) => id.trim() !== ''),
   timestamp: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  title: z.string().trim().min(1).max(2000),
-  description: z.string().max(100000).nullish(),
+  title: z.string().trim().min(1).refine(atMost(2000)),
+  description: z.string().refine(atMost(100000)).nullish(),
   severity: z.enum(['critical', 'high', 'medium', 'low']),
-  tags: z.array(z.string().min(1).max(200)).max(100).nullish(),
-  app: z.object({ name: columnText.refine((name) => name !== ''), version: z.string().optional() }).passthrough().optional(),
+  tags: z.array(z.string().min(1).refine(atMost(200))).max(100).nullish(),
+  app: z.object({ name: columnText.refine((name) => name !== ''), version: text }).passthrough().optional(),
   sessionId: columnText.optional(),
   replayId: columnText.optional(),
   steps: z.array(z.string()).nullish(),

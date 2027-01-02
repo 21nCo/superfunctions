@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 import re
+import traceback
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -44,10 +45,36 @@ def _refuse_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
 
+def _log_failure(error: BaseException) -> None:
+    """Error types and where they came from. Messages are left out: database errors
+    quote the values of the report."""
+    causes: list[str] = []
+    cause: BaseException | None = error
+    while cause is not None and len(causes) < 5:
+        frames = "".join(traceback.format_tb(cause.__traceback__))
+        causes.append(f"{type(cause).__name__}\n{frames}")
+        cause = cause.__cause__ or cause.__context__
+    _logger.error("CatchFn request failed: %s", "Caused by: ".join(causes))
+
+
+async def _read_body(req: Request, max_body_bytes: int) -> bytes | None:
+    """The body, or None when it is over the limit here or in the framework."""
+    try:
+        body = await req.body()
+    except Exception as error:
+        # Flask refuses a body over MAX_CONTENT_LENGTH with an error that carries 413.
+        if 413 in (getattr(error, "code", None), getattr(error, "status_code", None)):
+            return None
+        raise
+    return body if len(body) <= max_body_bytes else None
+
+
 def _parse(body: bytes) -> BugReportEvent:
     try:
-        # Python also reads NaN and Infinity, which JSON does not have.
-        data = json.loads(body, parse_constant=_refuse_constant)
+        # Given bytes, Python also reads UTF-16 and UTF-32. It also reads NaN and
+        # Infinity, which JSON does not have.
+        text = body.decode("utf-8-sig")
+        data = json.loads(text, parse_constant=_refuse_constant)
         return BugReportEvent.model_validate(data)
     except ValidationError as error:
         location = error.errors(include_input=False, include_url=False)[0]["loc"]
@@ -66,7 +93,7 @@ def create_catchfn_router(
 ) -> list[Route]:
     """The CatchFn routes.
 
-    `authorize` decides on every request: anything but `True`, or an error, answers 401.
+    `authorize` decides on every request to a route: anything but `True`, or an error, answers 401.
     """
     if not callable(authorize):
         raise TypeError("create_catchfn_router: authorize is required")
@@ -97,8 +124,8 @@ def create_catchfn_router(
             except CatchFnValidationError as error:
                 message = f"Invalid {error.field}" if error.field else "Invalid request"
                 return _response({"error": message}, 400)
-            except Exception:
-                _logger.exception("CatchFn request failed")
+            except Exception as error:
+                _log_failure(error)
                 return _response({"error": "Internal Server Error"}, 500)
 
         return run
@@ -112,8 +139,8 @@ def create_catchfn_router(
             len(declared) > 18 or int(declared) > max_body_bytes
         ):
             return _response({"error": "Payload too large"}, 413)
-        body = await req.body()
-        if len(body) > max_body_bytes:
+        body = await _read_body(req, max_body_bytes)
+        if body is None:
             return _response({"error": "Payload too large"}, 413)
         return _response(_dump(await service.create_bug(_parse(body))), 201)
 

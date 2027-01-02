@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import AnyHttpUrl, Field, TypeAdapter, ValidationError
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 from superfunctions.db import (
     Adapter,
     CreateParams,
@@ -24,7 +24,7 @@ from superfunctions.db import (
 
 from .redaction import _redact_report, redact_id
 from .schema import validate_table_name
-from .types import AppContext, BugReportEvent
+from .types import JS_SPACE, STORED, AppContext, BugReportEvent
 
 _MAX_SAFE_INTEGER = 2**53 - 1
 _SCAN_PAGE = 500
@@ -57,7 +57,7 @@ def _json(value: Any) -> str:
 def _is_attachment_url(url: str) -> bool:
     """`http:`, `https:` or a relative path, without user information."""
     # Browsers trim or drop these characters, which could hide a scheme or an authority.
-    if not url or url != url.strip() or re.search(r"[\x00-\x1f\x7f]", url):
+    if not url or url != url.strip(JS_SPACE) or re.search(r"[\x00-\x1f\x7f]", url):
         return False
     absolute = re.match(r"https?://([^/\\?#]+)", url, re.IGNORECASE)
     if absolute:
@@ -73,7 +73,7 @@ def _is_attachment_url(url: str) -> bool:
 
 def _check_report(report: BugReportEvent) -> None:
     """Rules for new reports only: rows stored before them must stay readable."""
-    if not report.id.strip():
+    if not report.id.strip(JS_SPACE):
         raise CatchFnValidationError("Invalid id", "id")
     if report.timestamp > _MAX_SAFE_INTEGER or not report.timestamp.is_integer():
         raise CatchFnValidationError("Invalid timestamp", "timestamp")
@@ -81,7 +81,7 @@ def _check_report(report: BugReportEvent) -> None:
         if attachment.url is not None and not _is_attachment_url(attachment.url):
             raise CatchFnValidationError("Invalid attachment url", "attachments")
         if attachment.dataUrl is not None and not re.match(
-            r"data:[^,]*,", attachment.dataUrl, re.IGNORECASE
+            r"data:[^,#]*,", attachment.dataUrl, re.IGNORECASE
         ):
             raise CatchFnValidationError("Invalid attachment dataUrl", "attachments")
 
@@ -167,22 +167,23 @@ def _read_stored(data: dict[str, Any]) -> BugReportEvent:
     """Stored rows predate today's write limits (e.g. 2,000-character titles): read them
     as stored instead of failing the whole page, as the TypeScript reader does."""
     try:
-        return BugReportEvent.model_validate(data)
+        return BugReportEvent.model_validate(data, context=STORED)
     except ValidationError:
         # Same typed model (nested app, user, attachments) without today's write limits.
-        return _StoredBugReport.model_validate(data)
+        return _StoredBugReport.model_validate(data, context=STORED)
 
 
 class _StoredAppContext(AppContext):
-    name: str = Field(min_length=1)
+    name: str
 
 
 class _StoredBugReport(BugReportEvent):
     """Read model for stored rows written before today's length and count limits."""
 
-    id: str = Field(min_length=1)
+    id: str
     timestamp: float
-    title: str = Field(min_length=1)
+    title: str
+    description: str | None = None
     app: _StoredAppContext | None = None
     tags: list[str] | None = None
 
@@ -296,13 +297,17 @@ class CatchFnService:
         return canonical
 
     async def get_bug(self, bug_id: str) -> BugReportEvent | None:
-        row = await self.db.find_one(
-            FindOneParams(
-                model=self.table_name,
-                where=self._where([WhereClause(field="id", value=redact_id(bug_id))]),
+        # A row from before redaction can hold the id as it was sent, and lists show it so.
+        for value in dict.fromkeys([bug_id, redact_id(bug_id)]):
+            row = await self.db.find_one(
+                FindOneParams(
+                    model=self.table_name,
+                    where=self._where([WhereClause(field="id", value=value)]),
+                )
             )
-        )
-        return _stored_report(row) if row and self._owns(row) else None
+            if row and self._owns(row):
+                return _stored_report(row)
+        return None
 
     async def _find(
         self, where: list[WhereClause], **page: Any
@@ -363,22 +368,27 @@ class CatchFnService:
             or not 0 <= offset <= _MAX_SAFE_INTEGER
         ):
             raise CatchFnValidationError("Invalid pagination")
-        if self.app and filters.get("app") and filters["app"] != self.app:
+        if self.app and filters.get("app") not in (None, self.app):
             raise CatchFnValidationError("Application does not match service scope")
         where = self._where()
         for field in ("app", "severity", "sessionId", "replayId", "issueId"):
-            if filters.get(field):
+            if filters.get(field) is not None:
                 where.append(WhereClause(field=field, value=filters[field]))
-        for field, operator in (("from_time", Operator.GTE), ("to_time", Operator.LTE)):
+        for field, operator, whole in (
+            ("from_time", Operator.GTE, math.ceil),
+            ("to_time", Operator.LTE, math.floor),
+        ):
             value = filters.get(field)
             if value is not None:
                 if not isinstance(value, (int, float)) or not math.isfinite(value):
                     raise CatchFnValidationError("Invalid time filter")
+                # Times are whole milliseconds, which a BIGINT column holds.
+                bound = max(-_MAX_SAFE_INTEGER, min(_MAX_SAFE_INTEGER, whole(value)))
                 where.append(
-                    WhereClause(field="timestamp", operator=operator, value=value)
+                    WhereClause(field="timestamp", operator=operator, value=bound)
                 )
         for tag in filters.get("tags", []):
-            if not isinstance(tag, str) or not tag:
+            if not isinstance(tag, str) or not re.fullmatch("[^\ud800-\udfff]+", tag):
                 raise CatchFnValidationError("Invalid tag filter")
             where.append(
                 WhereClause(field="tags", operator=Operator.CONTAINS, value=_tag(tag))
@@ -399,23 +409,38 @@ class CatchFnService:
             return await self.db.delete_many(
                 DeleteManyParams(model=self.table_name, where=where)
             )
-        found: dict[str, list[str]] = {}
-        offset = 0
+        found: dict[str | None, list[str]] = {}
+        # Pages follow the last id: an offset would skip rows when another cleanup
+        # deletes some meanwhile.
+        after: list[WhereClause] = []
         while True:
-            page = await self._find(
-                where, select=["id", "app", "tags"], limit=_SCAN_PAGE, offset=offset
+            page = await self.db.find_many(
+                FindManyParams(
+                    model=self.table_name,
+                    where=[*where, *after],
+                    select=["id", "app", "tags"],
+                    orderBy=[OrderBy(field="id", direction=Direction.ASC)],
+                    limit=_SCAN_PAGE,
+                )
             )
             for row in page:
                 if self._owns(row):
-                    found.setdefault(row["tags"], []).append(row["id"])
-            offset += _SCAN_PAGE
+                    # Rows from before the app key can hold a list or nothing, which
+                    # no clause can match.
+                    key = row["tags"] if isinstance(row["tags"], str) else None
+                    found.setdefault(key, []).append(row["id"])
             if len(page) < _SCAN_PAGE:
                 break
+            after = [
+                WhereClause(field="id", operator=Operator.GT, value=page[-1]["id"])
+            ]
         deleted = 0
         for tags, ids in found.items():
             # An id can be freed and taken by a new report. The delete itself checks that
             # the row is still old and, through the app key in `tags`, still this app's.
-            same = [*where, WhereClause(field="tags", value=tags)]
+            same = list(where)
+            if tags is not None:
+                same.append(WhereClause(field="tags", value=tags))
             for start in range(0, len(ids), _SCAN_PAGE):
                 batch = ids[start : start + _SCAN_PAGE]
                 clause = WhereClause(field="id", operator=Operator.IN, value=batch)

@@ -78,7 +78,8 @@ export interface AttachmentReference {
   id: string;
   name: string;
   type: string;
-  size: number;
+  /** In bytes. A reporter can leave it out for privacy. */
+  size?: number | null;
   kind?: string;
   mimeType?: string;
   annotationScene?: Record<string, any>;
@@ -102,7 +103,7 @@ export interface BugReportEvent {
   steps?: string[];
 
   // Where the report comes from
-  app?: { name: string; version?: string };
+  app?: { name: string; version?: string | null };
   sessionId?: string;
   replayId?: string;
 

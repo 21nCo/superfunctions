@@ -2,7 +2,7 @@ import { wrapWithSchema, type Adapter, type FindManyParams, type WhereClause } f
 import { ReportDepthError, redactId, redactReport } from './redaction.js';
 import { DEFAULT_REPORT_TABLE, getCatchFnSchema } from './schema.js';
 import type { BugReportEvent, BugSeverity } from './types.js';
-import { columnText, reportSchema } from './validation.js';
+import { columnText, isWellFormed, reportSchema } from './validation.js';
 
 const SCAN_PAGE = 500;
 /** One more than the longest page of 200, so that a caller can see whether another page follows. */
@@ -48,7 +48,7 @@ export interface ReceivedBug {
 interface StoredBug extends Record<string, unknown> {
   app: unknown;
   tags?: unknown;
-  payload?: BugReportEvent | null;
+  payload?: unknown;
 }
 
 // Lowercase hex: no LIKE wildcards and no case-insensitive collisions on any SQL backend.
@@ -81,8 +81,10 @@ function legacyReport(row: StoredBug): BugReportEvent {
 }
 
 function received(row: StoredBug): ReceivedBug {
+  const { payload } = row;
   return {
-    report: row.payload ?? legacyReport(row),
+    // A JSON column gives the report decoded.
+    report: payload == null ? legacyReport(row) : typeof payload === 'string' ? JSON.parse(payload) : payload,
     ...(row.receivedAt != null && { receivedAt: Number(row.receivedAt) }),
   };
 }
@@ -121,6 +123,8 @@ function parseReport(input: unknown): BugReportEvent {
     if (error instanceof ReportDepthError) throw new CatchFnValidationError(error.message);
     throw error;
   }
+  // Both servers store the report as UTF-8 text.
+  if (!isWellFormed(report)) throw new CatchFnValidationError('Invalid bug report');
   // A replacement can break a field's type, and then the Python server could not read the row.
   if (!reportSchema.safeParse(redacted).success) throw new CatchFnValidationError('Invalid bug report');
   return redacted as BugReportEvent;
@@ -176,7 +180,8 @@ export class CatchFnService {
   /** `createBug` with the receipt time. A repeat of a stored report returns the stored one. */
   async storeBug(input: BugReportEvent): Promise<ReceivedBug> {
     const report = parseReport(input);
-    if (Buffer.byteLength(JSON.stringify(report)) > this.maxPayloadSize) {
+    const payload = JSON.stringify(report);
+    if (Buffer.byteLength(payload) > this.maxPayloadSize) {
       throw new CatchFnValidationError('Bug report exceeds maxPayloadSize');
     }
     const app = report.app?.name ?? this.app ?? 'default';
@@ -200,7 +205,7 @@ export class CatchFnService {
           sessionId: report.sessionId ?? null,
           replayId: report.replayId ?? null,
           issueId: report.integration?.issueId ?? null,
-          payload: report,
+          payload,
         },
       });
     } catch (error) {
@@ -217,11 +222,15 @@ export class CatchFnService {
 
   /** `getBug` with the receipt time. */
   async readBug(id: string): Promise<ReceivedBug | null> {
-    const row = await this.db.findOne<StoredBug>({
-      model: this.tableName,
-      where: this.scope([{ field: 'id', operator: 'eq', value: redactId(id) }]),
-    });
-    return row && this.owns(row) ? received(row) : null;
+    // A row from before redaction can hold the id as it was sent, and lists show it so.
+    for (const value of new Set([id, redactId(id)])) {
+      const row = await this.db.findOne<StoredBug>({
+        model: this.tableName,
+        where: this.scope([{ field: 'id', operator: 'eq', value }]),
+      });
+      if (row && this.owns(row)) return received(row);
+    }
+    return null;
   }
 
   /** `listBugs` with the receipt times. */
@@ -229,20 +238,24 @@ export class CatchFnService {
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST || !Number.isSafeInteger(offset) || offset < 0) {
       throw new CatchFnValidationError('Invalid pagination');
     }
-    if (this.app !== undefined && filters.app && filters.app !== this.app) {
+    if (this.app !== undefined && filters.app != null && filters.app !== this.app) {
       throw new CatchFnValidationError('Application does not match service scope');
     }
     const where = this.scope();
     for (const field of ['app', 'severity', 'sessionId', 'replayId', 'issueId'] as const) {
-      if (filters[field]) where.push({ field, operator: 'eq', value: filters[field] });
+      if (filters[field] != null) where.push({ field, operator: 'eq', value: filters[field] });
     }
     for (const [field, operator] of [['from', 'gte'], ['to', 'lte']] as const) {
-      if (filters[field] === undefined) continue;
-      if (!Number.isFinite(filters[field])) throw new CatchFnValidationError('Invalid time filter');
-      where.push({ field: 'timestamp', operator, value: filters[field] });
+      const time = filters[field];
+      if (time === undefined) continue;
+      if (!Number.isFinite(time)) throw new CatchFnValidationError('Invalid time filter');
+      // Times are whole milliseconds, and PostgreSQL compares a BIGINT column with nothing else.
+      const whole = field === 'from' ? Math.ceil(time) : Math.floor(time);
+      const value = Math.min(Math.max(whole, -Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+      where.push({ field: 'timestamp', operator, value });
     }
     for (const tag of filters.tags ?? []) {
-      if (typeof tag !== 'string' || !tag) throw new CatchFnValidationError('Invalid tag filter');
+      if (typeof tag !== 'string' || !tag || !isWellFormed(tag)) throw new CatchFnValidationError('Invalid tag filter');
       where.push({ field: 'tags', operator: 'contains', value: tagKey(tag) });
     }
     return (await this.ownRows(where, limit, offset)).map(received);
@@ -256,20 +269,29 @@ export class CatchFnService {
     const where = this.scope([{ field: 'receivedAt', operator: 'lt', value: before }]);
     if (this.scopeIsExact()) return this.db.deleteMany({ model, where });
     const found = new Map<unknown, unknown[]>();
-    for (let offset = 0, more = true; more; offset += SCAN_PAGE) {
-      const rows = await this.find({ where, select: ['id', 'app', 'tags'], limit: SCAN_PAGE, offset });
+    // Pages follow the last id: an offset would skip rows when another cleanup deletes some meanwhile.
+    for (let after: WhereClause[] = [], more = true; more;) {
+      const rows = await this.find({
+        where: [...where, ...after],
+        select: ['id', 'app', 'tags'],
+        orderBy: [{ field: 'id', direction: 'asc' }],
+        limit: SCAN_PAGE,
+      });
       for (const { id, tags } of rows.filter((row) => this.owns(row))) {
-        const ids = found.get(tags);
+        // Rows from before the app key can hold a list or nothing, which no clause can match.
+        const key = typeof tags === 'string' ? tags : undefined;
+        const ids = found.get(key);
         if (ids) ids.push(id);
-        else found.set(tags, [id]);
+        else found.set(key, [id]);
       }
       more = rows.length === SCAN_PAGE;
+      after = [{ field: 'id', operator: 'gt', value: rows.at(-1)?.id }];
     }
     let deleted = 0;
     for (const [tags, ids] of found) {
       // An id can be freed and taken by a new report in between. The delete itself checks that
       // the row is still old and, through the app key in `tags`, still this application's.
-      const same: WhereClause[] = [...where, { field: 'tags', operator: 'eq', value: tags }];
+      const same: WhereClause[] = tags === undefined ? where : [...where, { field: 'tags', operator: 'eq', value: tags }];
       for (let start = 0; start < ids.length; start += SCAN_PAGE) {
         const value = ids.slice(start, start + SCAN_PAGE);
         deleted += await this.db.deleteMany({ model, where: [...same, { field: 'id', operator: 'in', value }] });

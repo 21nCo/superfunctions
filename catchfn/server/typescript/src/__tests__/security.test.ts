@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Adapter } from '@superfunctions/db';
 import { memoryAdapter } from '@superfunctions/db/adapters/memory';
 import { ConflictError, PayloadTooLargeError } from '@superfunctions/http';
@@ -7,6 +7,7 @@ import {
   CatchFnConflictError,
   createCatchFnRouter,
   createCatchFnServer,
+  getCatchFnSchema,
   CatchFnService,
   type CatchFnRouterConfig,
   type CatchFnServiceConfig,
@@ -27,6 +28,8 @@ let db: Adapter;
 beforeEach(() => {
   db = memoryAdapter({ debug: false });
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 const rows = () => db.findMany<Record<string, unknown>>({ model: 'catchfn_bugs', where: [] });
 
@@ -80,6 +83,8 @@ describe('refused requests', () => {
     { id: 'a\0' }, { integration: { issueId: 'a\0' } },
     // Half a surrogate pair, which UTF-8 stores as U+FFFD: another name than the one sent.
     { app: { name: 'shop\ud800' } }, { app: { name: '\udc00shop' } }, { id: 'a\ud800' }, { integration: { issueId: 'a\ud800' } },
+    { title: 'a\ud800' }, { tags: ['a\ud800'] }, { metadata: { 'a\udc00': 1 } }, { description: 'x'.repeat(100001) },
+    { title: '\u{1f6d2}'.repeat(2001) }, { tags: ['\u{1f6d2}'.repeat(201)] },
     { metadata: JSON.parse(`${'{"a":'.repeat(150)}1${'}'.repeat(150)}`) },
   ])('stores nothing for an invalid report (%#)', async (change) => {
     expect((await client().post({ ...report, ...change })).status).toBe(400);
@@ -135,13 +140,86 @@ describe('refused requests', () => {
     expect(await rows()).toHaveLength(1);
   });
 
-  it.each(['limit=0', 'limit=201', 'limit=-1', 'limit=1e1', 'limit=', 'offset=-1', `offset=${'9'.repeat(16)}`, 'from=x', 'to=', 'tag='])(
+  it.each(['limit=0', 'limit=201', 'limit=-1', 'limit=1e1', 'limit=', 'offset=-1', `offset=${'9'.repeat(16)}`, 'from=x', 'to=', 'from=%20', 'tag='])(
     'answers 400 for a list with %s', async (query) => {
       expect(await client().get(`/bugs?${query}`)).toEqual({ status: 400, body: { error: 'Invalid request' } });
     });
 });
 
+it('counts characters as the Python server does, and accepts what it accepts', async () => {
+  const cart = '\u{1f6d2}';
+  const fields = {
+    title: cart.repeat(2000), tags: [cart.repeat(200)], sessionId: cart.repeat(200), app: { name: cart.repeat(200), version: null },
+    ...attachment({ size: undefined }),
+  };
+  expect(await client().post({ ...report, ...fields })).toMatchObject({ status: 201, body: { title: fields.title, app: fields.app } });
+});
+
+it('filters by an empty value that is sent', async () => {
+  const service = new CatchFnService({ db });
+  await service.createBug({ ...report, sessionId: '', replayId: '', integration: { issueId: '' } });
+  await service.createBug({ ...report, id: 'two', sessionId: 's', replayId: 'r', integration: { issueId: 'i' } });
+  for (const field of ['sessionId', 'replayId', 'issueId']) {
+    expect((await client().get(`/bugs?${field}=`)).body.map(({ id }: { id: string }) => id)).toEqual(['one']);
+  }
+});
+
+it('asks the database for whole milliseconds only', async () => {
+  const findMany = vi.spyOn(db, 'findMany');
+  await new CatchFnService({ db }).createBug(report);
+  for (const [query, found] of [['from=0.5&to=1.5', 1], ['from=1.1', 0], ['to=0.9', 0], ['from=-1e300&to=1e300', 1]] as const) {
+    expect((await client().get(`/bugs?${query}`)).body).toHaveLength(found);
+  }
+  for (const [{ where }] of findMany.mock.calls) {
+    for (const clause of where ?? []) expect(clause).toMatchObject({ value: expect.toSatisfy(Number.isSafeInteger) });
+  }
+});
+
+it('opens a report from before redaction under the id that the list shows', async () => {
+  await db.create({ model: 'catchfn_bugs', data: { ...report, id: CARD, app: 'default', receivedAt: 1, tags: '' } });
+  const { get, post } = client();
+  const [{ id }] = (await get('/bugs')).body;
+  expect(await get(`/bugs/${id}`)).toMatchObject({ status: 200, body: { id: CARD, title: 'Bug' } });
+  const masked = await post({ ...report, id: CARD, title: 'New' });
+  expect(await get(`/bugs/${masked.body.id}`)).toMatchObject({ status: 200, body: { title: 'New' } });
+});
+
+it('reads a payload that the database returns decoded', async () => {
+  await db.create({ model: 'catchfn_bugs', data: { ...report, app: 'default', receivedAt: 1, tags: '', payload: report } });
+  expect((await client().get('/bugs/one')).body).toEqual({ ...report, receivedAt: 1 });
+});
+
+it('names distinct indexes within the 63 bytes PostgreSQL keeps', () => {
+  for (const table of ['t'.repeat(63), 't'.repeat(50)]) {
+    const names = getCatchFnSchema(table)[table].indexes!.map(({ name }) => name);
+    expect(new Set([table, ...names]).size).toBe(6);
+    expect(Math.max(...names.map((name) => name.length))).toBeLessThanOrEqual(63);
+  }
+  // The Python server's tests expect the same name.
+  expect(getCatchFnSchema('t'.repeat(63))['t'.repeat(63)].indexes![0].name).toBe(`${'t'.repeat(41)}_fe60147e_app_time`);
+});
+
 describe('redaction', () => {
+  it('redacts the Referer header as a URL', async () => {
+    const headers = { Referer: `https://${USER_INFO}@example.test/a?token=${HIDDEN}&page=2` };
+    await new CatchFnService({ db }).createBug({
+      ...report, networkRequests: [{ url: '/a', method: 'GET', timestamp: 1, requestHeaders: headers, responseHeaders: headers }],
+    });
+    const text = JSON.stringify(await rows());
+    expect(text).not.toContain(HIDDEN);
+    expect(text).toContain('page=2');
+  });
+
+  it.each([
+    ['spaces', `/a${' '.repeat(250000)}b`],
+    ['sensitive parameters', `/a?${Array.from({ length: 20000 }, (_, index) => `token${index}=1`).join('&')}`],
+  ])('redacts a URL with many %s in linear time', async (_name, url) => {
+    const start = performance.now();
+    await new CatchFnService({ db, maxPayloadSize: 2 ** 20 }).createBug({ ...report, metadata: { url } });
+    // Work that grows with the square of the length takes from ten seconds to minutes here.
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
   it('keeps secrets out of every column and leaves the values beside them', async () => {
     const headers = { Authorization: HIDDEN, Cookie: HIDDEN, 'set-cookie': HIDDEN, Accept: 'text/html' };
     const url = `https://${USER_INFO}@example.test/a?refresh_token=${HIDDEN}&page=2`;
@@ -274,6 +352,7 @@ describe('attachment URLs', () => {
     { url: '' },
     { dataUrl: 'https://files.example.test/a.png' },
     { dataUrl: 'javascript:alert(1)' },
+    { dataUrl: 'data:text/plain#a,b' },
   ])('refuses %j', async (fields) => {
     expect((await client().post({ ...report, ...attachment(fields) })).status).toBe(400);
     expect(await rows()).toEqual([]);
@@ -369,6 +448,32 @@ describe('app scope', () => {
     expect((await rows()).map(({ id }) => id)).toEqual(['SHOP']);
   });
 
+  it('cleans up rows whose tags are still a list or missing', async () => {
+    for (const [id, tags] of [['list', ['a']], ['none', null]]) {
+      await db.create({ model: 'catchfn_bugs', data: { ...report, id, app: 'shop', receivedAt: 0, tags } });
+    }
+    expect(await new CatchFnService({ db: withoutCase(db), app: 'shop' }).cleanup(1)).toBe(2);
+  });
+
+  it('cleans up every old report while another cleanup deletes some', async () => {
+    const shared = withoutCase(db);
+    for (let index = 0; index < 1001; index += 1) {
+      await db.create({ model: 'catchfn_bugs', data: { ...report, id: `bug_${String(index).padStart(4, '0')}`, app: 'shop', receivedAt: 0, tags: '' } });
+    }
+    let first = true;
+    const concurrent = {
+      ...shared,
+      findMany: async (params) => {
+        const page = await shared.findMany(params);
+        if (first) await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: 'bug_0000' }] });
+        first = false;
+        return page;
+      },
+    } as Adapter;
+    await new CatchFnService({ db: concurrent, app: 'shop' }).cleanup(1);
+    expect(await rows()).toEqual([]);
+  });
+
   it('refuses a scope that the app column cannot hold', () => {
     for (const app of ['x'.repeat(201), 'a\0', 'shop\ud800', '\udc00shop']) {
       expect(() => new CatchFnService({ db, app })).toThrow(/Invalid app scope/);
@@ -408,12 +513,23 @@ it.each([
   new ConflictError(HIDDEN, HIDDEN),
   new PayloadTooLargeError(HIDDEN),
 ])('answers the fixed message when the database fails with %o', async (error) => {
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   const fail = async () => Promise.reject(error);
   db = { ...db, create: fail, findOne: fail, findMany: fail } as Adapter;
   const { get, post } = client();
   for (const answer of [await post(report), await get('/bugs/one'), await get('/bugs')]) {
     expect(answer).toEqual({ status: 500, body: { error: 'Internal Server Error' } });
   }
-  log.mockRestore();
+});
+
+it('logs where a request failed without the values that a database error quotes', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const cause = Object.assign(new Error(`Key (id)=(${HIDDEN}) exists`), { code: '23505' });
+  const fail = async () => Promise.reject(Object.assign(new Error(`insert failed, params: ${HIDDEN}\n    at ${HIDDEN}`), { cause }));
+  db = { ...db, findOne: fail } as Adapter;
+  expect((await client().get('/bugs/one')).status).toBe(500);
+  const text = log.mock.calls.flat().join(' ');
+  expect(text).toContain('Error 23505');
+  expect(text).toContain('security.test.ts');
+  expect(text).not.toContain(HIDDEN);
 });

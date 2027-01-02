@@ -28,11 +28,34 @@ const isPlainObject = (value: object): value is Fields => {
   return prototype === Object.prototype || prototype === null;
 };
 
-/** `redactUrl`, also for the query parameters whose name is a sensitive field name. */
+/** What the URL parser ignores must not hide the scheme or authority from redactUrl. */
+function asParsed(value: string): string {
+  // Without a pattern anchored at the end, which takes quadratic time on long runs of spaces.
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end -= 1;
+  return value.slice(start, end).replace(/[\t\n\r]/g, '');
+}
+
+/** The query with sensitive values replaced, or undefined when it has none. */
+function redactQuery(query: URLSearchParams): string | undefined {
+  let changed = false;
+  const fields = [...query].map(([name, value]): [string, string] => {
+    // `redactUrl` also takes a parameter named just `key` for a secret.
+    if (!isSensitive(name) && name.toLowerCase() !== 'key') return [name, value];
+    changed = true;
+    return [name, REDACTED];
+  });
+  return changed ? `?${new URLSearchParams(fields)}` : undefined;
+}
+
+/**
+ * `redactUrl`, also for the query parameters whose name is a sensitive field name. The query
+ * is replaced here, in one pass: `redactUrl` writes the whole URL again for every parameter.
+ */
 function redactReportUrl(value: string): string {
-  // What the URL parser ignores must not hide the scheme or authority from redactUrl.
-  // eslint-disable-next-line no-control-regex
-  const input = value.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').replace(/[\t\n\r]/g, '');
+  const input = asParsed(value);
   const base = 'https://catchfn.invalid/';
   const absolute = /^[a-z][a-z0-9+.-]*:/i.test(input);
   let url: URL;
@@ -42,13 +65,18 @@ function redactReportUrl(value: string): string {
   } catch {
     return '[REDACTED_URL]';
   }
+  const { search } = url;
+  const query = redactQuery(url.searchParams);
+  url.search = '';
   const redacted = redactUrl(
     // redactUrl reads its input against a base of its own: only a relative URL goes in as written.
-    !absolute && url.origin === 'https://catchfn.invalid' ? input : url.href,
-    [...url.searchParams.keys()].filter(isSensitive),
+    !absolute && url.origin === 'https://catchfn.invalid' ? input.split(/[?#]/, 1)[0] + url.hash : url.href,
   );
   // redactUrl also normalizes: a URL with nothing to redact stays as it was sent.
-  return URL.canParse(redacted, base) && new URL(redacted, base).href === url.href ? value : redacted;
+  if (query === undefined && URL.canParse(redacted, base) && new URL(redacted, base).href === url.href) return value;
+  const fragment = redacted.indexOf('#');
+  const end = fragment < 0 ? redacted.length : fragment;
+  return redacted.slice(0, end) + (query ?? search) + redacted.slice(end);
 }
 
 function redactRecord(source: Fields, depth: number, kept?: Set<string>): Fields {
@@ -64,7 +92,7 @@ function redactRecord(source: Fields, depth: number, kept?: Set<string>): Fields
 
 function redactValue(value: unknown, field: string, depth: number): unknown {
   if (depth > MAX_DEPTH) throw new ReportDepthError('Bug report is nested too deeply');
-  if (typeof value === 'string') return redactString(/url|href/i.test(field) ? redactReportUrl(value) : value);
+  if (typeof value === 'string') return redactString(/url|href|referr?er/i.test(field) ? redactReportUrl(value) : value);
   if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return value;
   if (Array.isArray(value)) return value.map((entry) => redactValue(entry, field, depth + 1));
   if (typeof value === 'object' && isPlainObject(value)) {
