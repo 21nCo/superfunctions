@@ -489,6 +489,35 @@ async def test_user_information_is_removed_as_browsers_read_it(
     assert HIDDEN not in saved.metadata["url"]
 
 
+# The TypeScript server's tests have the same cases.
+@pytest.mark.parametrize(
+    "query,stored",
+    [
+        (f"q=%FF&token={HIDDEN}&r=%C0%AF", "q=%FF&token=%5BREDACTED%5D&r=%C0%AF"),
+        (f"q=a+b%20c&token={HIDDEN}", "q=a+b%20c&token=%5BREDACTED%5D"),
+        (
+            f"tag=1&token={HIDDEN}&tag=2&token={HIDDEN}",
+            "tag=1&token=%5BREDACTED%5D&tag=2&token=%5BREDACTED%5D",
+        ),
+        (f"debug&token={HIDDEN}&&x=", "debug&token=%5BREDACTED%5D&&x="),
+        (f"q=\u00e9 b&token={HIDDEN}", "q=\u00e9 b&token=%5BREDACTED%5D"),
+        (f"a%2db=1=2&t%6Fken=a={HIDDEN}", "a%2db=1=2&t%6Fken=%5BREDACTED%5D"),
+        (f"?key=kept&token={HIDDEN}", "?key=kept&token=%5BREDACTED%5D"),
+        ("q=%FF \u00e9", "q=%FF \u00e9"),
+    ],
+)
+async def test_ordinary_query_parameters_are_stored_as_sent(adapter, query, stored):
+    urls = {
+        "url": f"https://{USER_INFO}@example.test/a?{query}#top",
+        "href": f"/a?{query}",
+    }
+    saved = await CatchFnService(adapter).create_bug(report(metadata=urls))
+    assert saved.metadata == {
+        "url": f"https://example.test/a?{stored}#top",
+        "href": f"/a?{stored}",
+    }
+
+
 class FailingAdapter:
     def __getattr__(self, name):
         async def fail(params):

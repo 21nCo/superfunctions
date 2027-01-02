@@ -38,16 +38,14 @@ function asParsed(value: string): string {
   return value.slice(start, end).replace(/[\t\n\r]/g, '');
 }
 
-/** The query with sensitive values replaced, or undefined when it has none. */
-function redactQuery(query: URLSearchParams): string | undefined {
-  let changed = false;
-  const fields = [...query].map(([name, value]): [string, string] => {
+/** Names are decoded only to judge them: ordinary parameters can hold bytes that decoding would lose. */
+function redactQuery(query: string): string {
+  return query.split('&').map((part) => {
+    const [name] = part.split('=', 1);
+    const decoded = new URLSearchParams(`name=${name}`).get('name')!;
     // `redactUrl` also takes a parameter named just `key` for a secret.
-    if (!isSensitive(name) && name.toLowerCase() !== 'key') return [name, value];
-    changed = true;
-    return [name, REDACTED];
-  });
-  return changed ? `?${new URLSearchParams(fields)}` : undefined;
+    return isSensitive(decoded) || decoded.toLowerCase() === 'key' ? `${name}=${encodeURIComponent(REDACTED)}` : part;
+  }).join('&');
 }
 
 /**
@@ -65,18 +63,19 @@ function redactReportUrl(value: string): string {
   } catch {
     return '[REDACTED_URL]';
   }
-  const { search } = url;
-  const query = redactQuery(url.searchParams);
+  // As it was sent: `url.search` has other characters percent-encoded.
+  const sent = /^[^?#]*\?([^#]*)/.exec(input)?.[1] ?? '';
+  const query = redactQuery(sent);
   url.search = '';
   const redacted = redactUrl(
     // redactUrl reads its input against a base of its own: only a relative URL goes in as written.
     !absolute && url.origin === 'https://catchfn.invalid' ? input.split(/[?#]/, 1)[0] + url.hash : url.href,
   );
   // redactUrl also normalizes: a URL with nothing to redact stays as it was sent.
-  if (query === undefined && URL.canParse(redacted, base) && new URL(redacted, base).href === url.href) return value;
+  if (query === sent && URL.canParse(redacted, base) && new URL(redacted, base).href === url.href) return value;
   const fragment = redacted.indexOf('#');
   const end = fragment < 0 ? redacted.length : fragment;
-  return redacted.slice(0, end) + (query ?? search) + redacted.slice(end);
+  return redacted.slice(0, end) + (query && `?${query}`) + redacted.slice(end);
 }
 
 function redactRecord(source: Fields, depth: number, kept?: Set<string>): Fields {

@@ -320,6 +320,23 @@ describe('redaction', () => {
     expect(saved.metadata?.url).not.toContain(HIDDEN);
   });
 
+  // The Python server's tests have the same cases.
+  it.each([
+    [`q=%FF&token=${HIDDEN}&r=%C0%AF`, 'q=%FF&token=%5BREDACTED%5D&r=%C0%AF'],
+    [`q=a+b%20c&token=${HIDDEN}`, 'q=a+b%20c&token=%5BREDACTED%5D'],
+    [`tag=1&token=${HIDDEN}&tag=2&token=${HIDDEN}`, 'tag=1&token=%5BREDACTED%5D&tag=2&token=%5BREDACTED%5D'],
+    [`debug&token=${HIDDEN}&&x=`, 'debug&token=%5BREDACTED%5D&&x='],
+    [`q=\u00e9 b&token=${HIDDEN}`, 'q=\u00e9 b&token=%5BREDACTED%5D'],
+    [`a%2db=1=2&t%6Fken=a=${HIDDEN}`, 'a%2db=1=2&t%6Fken=%5BREDACTED%5D'],
+    [`?key=kept&token=${HIDDEN}`, '?key=kept&token=%5BREDACTED%5D'],
+    ['q=%FF \u00e9', 'q=%FF \u00e9'],
+  ])('stores the query %j as %j', async (query, stored) => {
+    const saved = await new CatchFnService({ db }).createBug({
+      ...report, metadata: { url: `https://${USER_INFO}@example.test/a?${query}#top`, href: `/a?${query}` },
+    });
+    expect(saved.metadata).toEqual({ url: `https://example.test/a?${stored}#top`, href: `/a?${stored}` });
+  });
+
   it.each(['https://example.test/page?debug', 'https://EXAMPLE.test', '/path?x=a%20b', 'https://app.example/open?path=C:\\dir'])(
     'stores the URL %j unchanged', async (url) => {
       const saved = await new CatchFnService({ db }).createBug({ ...report, metadata: { url } });

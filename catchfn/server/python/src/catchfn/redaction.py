@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote_plus, unquote, unquote_plus, urlsplit, urlunsplit
+from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
 
 _MAX_DEPTH = 100
 _SENSITIVE = re.compile(
@@ -41,6 +41,17 @@ def _is_sensitive_param(name: str) -> bool:
     return name.lower() in _SENSITIVE_PARAMS or bool(_SENSITIVE.search(name))
 
 
+def _redact_query(query: str) -> str:
+    """Names are decoded only to judge them: ordinary parameters can hold bytes that
+    decoding would lose."""
+    parts = query.split("&")
+    for index, part in enumerate(parts):
+        name = part.partition("=")[0]
+        if _is_sensitive_param(unquote_plus(name)):
+            parts[index] = f"{name}=%5BREDACTED%5D"
+    return "&".join(parts)
+
+
 def _redact_url(value: str) -> str:
     """Redact credentials, sensitive query values and fragments.
 
@@ -73,18 +84,8 @@ def _redact_url(value: str) -> str:
         elif "@" in netloc:
             netloc = netloc.rsplit("@", 1)[1]
             changed = True
-        query = parsed.query
-        pairs = [
-            (unquote_plus(name), unquote_plus(item))
-            for name, _, item in (part.partition("=") for part in query.split("&"))
-        ]
-        if any(_is_sensitive_param(name) for name, _ in pairs):
-            query = "&".join(
-                f"{quote_plus(name)}="
-                + quote_plus("[REDACTED]" if _is_sensitive_param(name) else item)
-                for name, item in pairs
-            )
-            changed = True
+        query = _redact_query(parsed.query)
+        changed = changed or query != parsed.query
         fragment = parsed.fragment
         try:
             decoded = unquote(fragment, errors="strict")
