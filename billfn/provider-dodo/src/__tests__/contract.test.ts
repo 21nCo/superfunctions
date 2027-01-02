@@ -1382,6 +1382,7 @@ describe('parseWebhook with recorded Dodo payloads', () => {
 
   it.each([
     { name: 'a completed checkout', paymentPatch: {}, matches: true },
+    { name: 'a checkout that also sold a one-time item', paymentPatch: { product_cart: [{ product_id: 'test-one-time-item', quantity: 1 }] }, matches: true },
     { name: 'a different subscription', paymentPatch: { subscription_id: 'sub_other', subscription_ids: ['sub_other'] }, matches: false },
     { name: 'a different checkout', paymentPatch: { checkout_session_id: 'cks_other' }, matches: false },
     { name: 'conflicting subscription references', paymentPatch: { subscription_ids: ['sub_other'] }, matches: false },

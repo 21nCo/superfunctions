@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- A trial stays used for the account and plan family it was offered for, also
+  after expiration, cancellation or a plan change, once one verified provider
+  record shows it, names its checkout and shows the offered product. A failed
+  first payment alone leaves the trial available. A late provider record can
+  record a trial without moving the subscription's state. A customer whose trial
+  started before this version, or without an offer that BillFn stored, may get
+  at most one more trial. An adapter that sets `checkoutTrialOverride` has to
+  name the checkout and the product in its records.
+- A restore no longer completes an open checkout that only the caller named and
+  the purchase did not pay for.
+
 ## 0.10.2
 
 - For providers other than Apple, a plan that the provider has already changed
@@ -49,18 +62,24 @@
   `BILLFN_CONFLICT` and writes nothing. Nothing changes on a database that
   compares text exactly, such as PostgreSQL or SQLite by default.
 - `billfn.services.subscriptions.list({ subject })` lists all purchases on a
-  billing account with their price and state, and one-time purchases also with
-  the time they were first stored as paid (`purchasedAt`) when known. A
-  subscription has no `purchasedAt`. The refund authorization hook receives the
+  billing account with their price and state, and with the time they were first
+  stored as paid (`purchasedAt`) when known. For a subscription that renews it
+  is the time of its first payment, never that of a later renewal; when BillFn
+  is not sure, it is missing. The refund authorization hook receives the
   price the refunded charge paid and the paid time of a one-time purchase,
   including on keyed retries and after a plan change that kept the charge. The
   price is left out when BillFn does not know for certain which one the charge
   paid. A charge that BillFn first links after a plan change is described with
   the new price. The paid time needs the provider package's proof of a payment
   (`paymentConfirmed: true`); an active state alone sets none, and a proof that
-  comes after the purchase was already stored as active or ended sets none
-  either. Upgrade `@billfn/provider-dodo` together with this version, because
+  comes after a one-time purchase was already stored as active or ended sets
+  none either. For a subscription the provider package also says when nothing is
+  paid yet (`paymentConfirmed: false`, or `'nothing_charged'` when the named
+  charge ended without taking money), so that the first charge after it can set
+  the time. Upgrade `@billfn/provider-dodo` together with this version, because
   times are missing with an older one.
+  When the record that belongs to an `active` event cannot be written, BillFn
+  asks for the event again.
 - Breaking. `POST /subscriptions/change` returns 403 when the request body sets
   `prorationBehavior`. Omit it to use the provider's default, or set
   `subscriptions.allowCustomerProration: true` in the host config to accept

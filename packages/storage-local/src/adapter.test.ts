@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, rm, writeFile, readFile, symlink } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat, writeFile, readFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createLocalStorageAdapter } from './adapter.js';
@@ -58,6 +58,12 @@ describe('@superfunctions/storage-local', () => {
     });
   });
 
+  /** Whether this disk itself takes both names for one file, asked without the adapter. */
+  const isOneFile = async (name: string, other: string) => {
+    const [own, found] = await Promise.all([name, other].map((entry) => stat(join(testDir, entry), { bigint: true }).catch(() => null)));
+    return own !== null && own.ino === found?.ino && own.dev === found.dev;
+  };
+
   describe('statObject (STORAGE-003)', () => {
     it('should return file stats for existing file', async () => {
       const adapter = createLocalStorageAdapter({ rootDir: testDir });
@@ -68,6 +74,56 @@ describe('@superfunctions/storage-local', () => {
       expect(stat.key).toBe('test.txt');
       expect(stat.size).toBe(11);
       expect(stat.lastModifiedAt).toBeDefined();
+    });
+
+    it('should report one key for every spelling of it', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'external'), { recursive: true });
+      await writeFile(join(testDir, 'external', 'a.txt'), 'content');
+      for (const key of ['external/a.txt', 'external//a.txt', 'external///a.txt']) {
+        expect(await adapter.statObject({ key })).toMatchObject({ key: 'external/a.txt', size: 7 });
+      }
+      // The name on disk, where the file system ignores letter case.
+      if (await isOneFile('external/a.txt', 'External/A.txt')) {
+        expect((await adapter.statObject({ key: 'External/A.txt' })).key).toBe('external/a.txt');
+      }
+    });
+
+    it.each([['\u0130.txt', 'i\u0307.txt'], ['\u1e9e.txt', '\u00df.txt']])('should report the name on disk for letters that meet only in lower case', async (onDisk, spelling) => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await writeFile(join(testDir, onDisk), 'content');
+      if (await isOneFile(onDisk, spelling)) {
+        const [listed] = await readdir(testDir);
+        expect((await adapter.statObject({ key: spelling })).key).toBe(listed);
+      }
+    });
+
+    it('should name the key a missing file would be kept under', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'external'), { recursive: true });
+      await expect(adapter.statObject({ key: 'external//new//b.txt' })).rejects.toMatchObject({
+        code: 'STORAGE_NOT_FOUND', key: 'external/new/b.txt', Key: 'external//new//b.txt',
+      });
+    });
+
+    it('should not name the key as missing while the root folder is not there', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: join(testDir, 'unmounted') });
+      const error = await adapter.statObject({ key: 'a.txt' }).catch((thrown: unknown) => thrown);
+      expect(error).toMatchObject({ code: 'STORAGE_NOT_FOUND' });
+      expect(error).not.toHaveProperty('Key');
+    });
+
+    it('should refuse a dot segment with a code of its own', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await expect(adapter.statObject({ key: 'external/./a.txt' })).rejects.toMatchObject({ code: 'STORAGE_INVALID_KEY' });
+    });
+
+    it('should keep the names of a key that passes a symlink inside the root', async () => {
+      const adapter = createLocalStorageAdapter({ rootDir: testDir });
+      await mkdir(join(testDir, 'real'), { recursive: true });
+      await writeFile(join(testDir, 'real', 'a.txt'), 'content');
+      await symlink(join(testDir, 'real'), join(testDir, 'link'));
+      expect(await adapter.statObject({ key: 'link/a.txt' })).toMatchObject({ key: 'link/a.txt' });
     });
 
     it('should throw STORAGE_NOT_FOUND for missing file', async () => {

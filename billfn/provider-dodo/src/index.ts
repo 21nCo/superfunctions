@@ -122,6 +122,97 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
     return readString(session, ['payment_id']);
   };
   /**
+   * Whether a recurring charge is the first one to take money after a trial or a free period or, for a charge of zero,
+   * whether no charge took money before it. One may have since: the notice of a free charge can arrive late.
+   */
+  const isBeforeOtherDodoCharges = async (subscriptionId: string, charge: Record<string, unknown>, paid: boolean) => {
+    const payments = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments'], {
+      subscription_id: subscriptionId, status: 'succeeded', total_amount_gte: '1', page_size: '2'
+    }), { method: 'GET', headers: createHeaders(config.apiKey) });
+    // Two charges fill the page, so an earlier one could be missing from it.
+    if (!Array.isArray(payments.items) || payments.items.length > 1) return false;
+    if (payments.items.length === 0) return !paid;
+    const payment = asPlainRecord(payments.items[0]);
+    if (!payment || !isDodoPaymentPaid(payment)) return false;
+    // A missing or unreadable date makes the comparison false.
+    return paid
+      ? payment.payment_id === charge.payment_id
+      : Date.parse(readString(payment, ['created_at']) ?? '') > Date.parse(readString(charge, ['created_at']) ?? '');
+  };
+  /** Identifies a single declined attempt of the same checkout before accepting a replacement charge. */
+  const readReplacedStartingCharge = async (
+    subscriptionId: string,
+    subscription: Record<string, unknown>,
+    payment: Record<string, unknown>,
+    checkoutId: string
+  ) => {
+    const history = await requestJson(fetchImpl, dodoUrl(baseUrl, ['payments'], {
+      subscription_id: subscriptionId, status: 'failed', page_size: '2'
+    }), { method: 'GET', headers: createHeaders(config.apiKey) });
+    if (!Array.isArray(history.items) || history.items.length !== 1) return undefined;
+    const previousId = readString(asPlainRecord(history.items[0]) ?? {}, ['payment_id']);
+    if (!previousId || previousId === payment.payment_id) return undefined;
+
+    // Check the full payment: the list alone does not prove what the declined charge was for.
+    const previous = await getPayment(previousId);
+    if (readDodoStartingPaymentProof(previous, subscription, false, checkoutId) !== 'nothing_charged' ||
+        normalizeDodoPaymentStatus(readString(previous, ['status'])) !== 'failed' ||
+        !matchingDodoCheckout(previous, subscription, true) || !matchingDodoCheckout(previous, payment, false)) {
+      return undefined;
+    }
+    return await isBeforeOtherDodoCharges(subscriptionId, payment, true) ? previousId : undefined;
+  };
+  const readWebhookPaymentEvidence = async (
+    payment: Record<string, unknown>,
+    state: BillFnVerifiedBillingState
+  ): Promise<BillFnVerifiedBillingState> => {
+    const { providerSubscriptionId, providerChargeId } = state;
+    if (!providerSubscriptionId || !providerChargeId || !chargesOnlyDodoSubscription(payment, providerSubscriptionId) ||
+        (!isDodoPaymentPaid(payment) && payment.total_amount !== 0)) {
+      return state;
+    }
+    // Older notices omit the customer. Use the matching payment read without discarding anything the notice names.
+    const verified = readDodoCustomerId(payment) ? payment : await getPayment(providerChargeId);
+    if (!chargesOnlyDodoSubscription(verified, providerSubscriptionId) ||
+        verified.status !== 'succeeded' || verified.total_amount !== payment.total_amount ||
+        !matchingDodoCheckout(payment, verified, false)) return state;
+    const customerId = readDodoCustomerId(verified);
+    if (!customerId) return state;
+    const checkoutId = readString(verified, ['checkout_session_id']) ?? readString(payment, ['checkout_session_id']);
+    const chargeType = readString(verified, ['charge_type']) ?? readString(payment, ['charge_type']);
+    // In pre-charge_type payloads the originating checkout identifies the starting payment. Core checks its ID.
+    const fromStart = chargeType === 'new' || (!chargeType && Boolean(checkoutId));
+    if (!fromStart && chargeType !== 'renewal' && chargeType !== undefined) return state;
+    const subscription = await get('subscriptions', providerSubscriptionId);
+    if (!subscription || subscription.subscription_id !== providerSubscriptionId ||
+        readDodoCustomerId(subscription) !== customerId ||
+        !matchingDodoCheckout(payment, subscription, true) || !matchingDodoCheckout(verified, subscription, true)) {
+      return state;
+    }
+    const paid = isDodoPaymentPaid(payment);
+    if (!fromStart && !await isBeforeOtherDodoCharges(providerSubscriptionId, verified, paid)) {
+      return state;
+    }
+    let replacedUnpaidChargeId: string | undefined;
+    if (fromStart && paid && checkoutId) {
+      try {
+        replacedUnpaidChargeId = await readReplacedStartingCharge(providerSubscriptionId, subscription, verified, checkoutId);
+      } catch (error) {
+        // Retry a temporary read failure before linking the charge. A lasting refusal leaves replacement unproven.
+        if (isRetryableDodoEvidenceRead(error)) throw error;
+      }
+    }
+    return {
+      ...state,
+      paymentConfirmed: paid ? true : 'nothing_charged',
+      // The records agree where they name an account. Core compares this one and the notice's with the purchase.
+      billfnBillingAccountId: readMetadataString(subscription, DODO_BILLING_ACCOUNT_METADATA_KEY) ??
+        readMetadataString(verified, DODO_BILLING_ACCOUNT_METADATA_KEY),
+      ...(checkoutId ? { paymentProviderCheckoutId: checkoutId } : {}),
+      ...(replacedUnpaidChargeId ? { replacedUnpaidChargeId } : {})
+    };
+  };
+  /**
    * Reads and checks what a refund needs before POST /refunds and returns the fields it adds to the body (a partial
    * refund's line items and currency). It may record the payment total in BillFn. Its provider calls are all reads.
    */
@@ -429,6 +520,8 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       let sessionCheckoutId: string | undefined;
       // A charge BillFn links to the subscription must be server-recorded or read from Dodo, never only client-sent.
       let chargeVerified = Boolean(recordedChargeId);
+      let startingPayment: Record<string, unknown> | undefined;
+      let failedPayment: Record<string, unknown> | undefined;
 
       /** The payment the checkout session names now: after a declined payment, the customer's retry. */
       const readSessionPaymentId = async (): Promise<string> => {
@@ -475,18 +568,35 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
         chargeId = await readSessionPaymentId();
       }
 
-      if (isSubscription && !subscriptionId && chargeId) {
-        const first = await get('payments', chargeId);
-        assertDodoPaymentOwnership(input, chargeId, sessionCheckoutId, first);
-        const payment = await followSessionRetry(first);
-        if (payment !== first) {
-          assertDodoPaymentOwnership(input, chargeId, sessionCheckoutId, payment);
+      if (isSubscription && chargeId && (!subscriptionId || recordedChargeId)) {
+        let first: Record<string, unknown> | undefined;
+        try {
+          first = await get('payments', chargeId);
+          assertDodoPaymentOwnership(input, chargeId, subscriptionId ? providerCheckoutId : sessionCheckoutId, first);
+          const payment = await followSessionRetry(first);
+          if (payment !== first) {
+            assertDodoPaymentOwnership(input, chargeId, sessionCheckoutId, payment);
+            failedPayment = first;
+          }
+          if (subscriptionId && readDodoPaymentSubscriptionId(payment) !== subscriptionId) {
+            throw createBillFnError({ code: 'BILLFN_CONFLICT', message: 'The Dodo payment does not charge the subscription of this checkout' });
+          }
+          chargeVerified = true;
+          startingPayment = payment;
+        } catch (error) {
+          // The checkout may now point to a renewal. A known subscription can still be verified on its own.
+          if (!subscriptionId) throw error;
+          // A temporary failure says nothing against the recorded charge: it stays, without a proof of its payment.
+          chargeVerified = isRetryableDodoEvidenceRead(error) &&
+            (!first || readDodoPaymentSubscriptionId(first) === subscriptionId);
+          chargeId = recordedChargeId;
         }
-        chargeVerified = true;
-        subscriptionId = readDodoPaymentSubscriptionId(payment);
+      }
+      if (startingPayment && !subscriptionId) {
+        subscriptionId = readDodoPaymentSubscriptionId(startingPayment);
         if (!subscriptionId) {
-          if (normalizeDodoPaymentStatus(readString(payment, ['status'])) === 'failed') {
-            return { ...mapDodoPaymentState(payment), providerChargeId: chargeId };
+          if (normalizeDodoPaymentStatus(readString(startingPayment, ['status'])) === 'failed') {
+            return { ...mapDodoPaymentState(startingPayment), providerChargeId: chargeId, paymentConfirmed: 'nothing_charged' };
           }
           throw createBillFnError({
             code: 'BILLFN_CONFLICT',
@@ -523,7 +633,36 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       }
       // A Dodo subscription does not name its payment; the payment that started it is BillFn's refundable charge.
       const state = mapDodoSubscriptionState(response);
-      return chargeVerified && chargeId ? { ...state, providerChargeId: chargeId } : state;
+      if (input.checkoutSession.providerSubscriptionId && !recordedChargeId && providerCheckoutId && state.paymentConfirmed === false) {
+        // An event linked the subscription before its first payment was known. The checkout session names that payment
+        // now; only its proof adds anything, and only in the first period, before a renewal can be the current charge.
+        try {
+          const paymentId = await readSessionPaymentId();
+          const payment = await get('payments', paymentId);
+          assertDodoPaymentOwnership(input, paymentId, providerCheckoutId, payment);
+          if (readDodoStartingPaymentProof(payment, response, state.paymentConfirmed, providerCheckoutId) === true) {
+            return { ...state, providerChargeId: paymentId, paymentConfirmed: true };
+          }
+        } catch {
+          // The subscription is verified without its payment; a later verification or the payment event brings the proof.
+        }
+        return state;
+      }
+      if (!chargeVerified || !chargeId) {
+        return state;
+      }
+      const paymentConfirmed = startingPayment
+        ? readDodoStartingPaymentProof(startingPayment, response, state.paymentConfirmed, providerCheckoutId)
+        : state.paymentConfirmed;
+      return {
+        ...state,
+        providerChargeId: chargeId,
+        paymentConfirmed,
+        ...(paymentConfirmed !== undefined && failedPayment && providerCheckoutId &&
+            readDodoStartingPaymentProof(failedPayment, response, false, providerCheckoutId) === 'nothing_charged'
+          ? { replacedUnpaidChargeId: readString(failedPayment, ['payment_id']) }
+          : {})
+      };
     },
     async verifyCheckoutBinding({
       providerCheckoutId, recordedProviderSubscriptionId, providerProductId, kind, providerSubscriptionId, providerChargeId, includeProofPayment
@@ -553,13 +692,13 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           if (!providerSubscriptionId) {
             return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId) ? proof : false;
           }
-          if (!chargesOnlyDodoSubscription(payment, providerSubscriptionId)) {
+          if (!namesOnlyDodoSubscription(payment, providerSubscriptionId)) {
             return false;
           }
           // A renewal names a later charge than the checkout did. Dodo's record must tie it to the same subscription.
           if (otherChargeId) {
             const charge = await getPayment(otherChargeId);
-            if (charge.status !== 'succeeded' || !chargesOnlyDodoSubscription(charge, providerSubscriptionId)) {
+            if (charge.status !== 'succeeded' || !namesOnlyDodoSubscription(charge, providerSubscriptionId)) {
               return false;
             }
           }
@@ -869,7 +1008,16 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       const data = asRecord(payload.data) ?? payload;
       const recordKind = dodoWebhookRecordKind(type, data);
       const revocation = recordKind === 'other' ? await readDodoRevocationState(type, data) : undefined;
-      const billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
+      let billingState = recordKind === 'other' ? revocation?.state : mapDodoWebhookState(recordKind, data);
+      let retryPaymentEvidence: true | undefined;
+      if (recordKind === 'payment' && billingState?.providerSubscriptionId && type === 'payment.succeeded' &&
+          !await input.isProcessed?.(eventId)) {
+        try {
+          billingState = await readWebhookPaymentEvidence(data, billingState);
+        } catch (error) {
+          if (isRetryableDodoEvidenceRead(error)) retryPaymentEvidence = true;
+        }
+      }
       // The refund's settlement is dated by the event's own Dodo time only (its timestamp, else its created_at): never
       // by the refund record's creation, which is older than any later event about it, nor by the revocation read below.
       const refund = readDodoRefundSettlement(type, data, readString(payload, ['timestamp', 'created_at']) ?? undefined);
@@ -902,6 +1050,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
                   ? 'metadata'
                   : undefined,
           billingState,
+          ...(retryPaymentEvidence ? { retryPaymentEvidence } : {}),
           ...(refund ? { refund } : {}),
           raw: payload
         }
@@ -1370,9 +1519,98 @@ function readDodoChargeAmount(payment: Record<string, unknown>): number | undefi
   return readDodoPositiveAmount(payment.total_amount);
 }
 
-/** Whether Dodo names the payment succeeded with an amount above zero; a free payment proves no purchase. */
+/** Whether Dodo names the payment succeeded with an amount above zero; a trial's or a free payment proves no purchase. */
 function isDodoPaymentPaid(payment: Record<string, unknown>): boolean {
   return readString(payment, ['status']) === 'succeeded' && readDodoChargeAmount(payment) !== undefined;
+}
+
+function isRetryableDodoEvidenceRead(error: unknown): boolean {
+  const failure = asRecord(error);
+  const status = asRecord(failure?.details)?.status;
+  return failure?.retryable !== false &&
+    (typeof status !== 'number' || status === 408 || status === 429 || status >= 500);
+}
+
+/** Compare the provider's checkout ID and BillFn's separate reference wherever the records carry them. */
+function matchingDodoCheckout(left: Record<string, unknown>, right: Record<string, unknown>, rightIsSubscription: boolean) {
+  const leftId = readString(left, ['checkout_session_id']);
+  const rightId = readString(right, ['checkout_session_id']);
+  const leftRef = readMetadataString(left, DODO_CHECKOUT_SESSION_METADATA_KEY);
+  const rightRef = readMetadataString(right, DODO_CHECKOUT_SESSION_METADATA_KEY);
+  const leftAccount = readMetadataString(left, DODO_BILLING_ACCOUNT_METADATA_KEY);
+  const rightAccount = readMetadataString(right, DODO_BILLING_ACCOUNT_METADATA_KEY);
+  return (!leftId || !rightId || leftId === rightId) &&
+    (!leftRef || (!rightRef && !rightIsSubscription) || leftRef === rightRef) &&
+    (!leftAccount || !rightAccount || leftAccount === rightAccount);
+}
+
+/** Whether a payment charges this subscription and no other. */
+function chargesOnlyDodoSubscription(payment: Record<string, unknown>, subscriptionId: string | undefined): boolean {
+  const charged = Array.isArray(payment.subscription_ids) ? payment.subscription_ids : [];
+  return (
+    subscriptionId !== undefined &&
+    readDodoPaymentSubscriptionId(payment) === subscriptionId &&
+    charged.every((id) => id === subscriptionId) &&
+    payment.is_multi_subscription !== true &&
+    payment.is_update_payment_method !== true &&
+    // Dodo lists one-time items in this cart. Their share of a mixed total is unknown here.
+    (payment.product_cart == null || (Array.isArray(payment.product_cart) && payment.product_cart.length === 0))
+  );
+}
+
+function readDodoCustomerId(record: Record<string, unknown>): string | undefined {
+  return readString(asPlainRecord(record.customer) ?? {}, ['customer_id']);
+}
+
+/**
+ * What the payment a checkout started its subscription with, whose BillFn ownership is already checked, says about the
+ * subscription's first payment. It proves it when it is paid, of the same customer, through this checkout session (a
+ * payment link of 0.7.0 has none) and for this subscription alone. An unpaid one says that nothing is paid yet only
+ * while the subscription's own record does (`unpaid`): a trial's payment of zero stays the starting payment after the
+ * first real charge.
+ */
+function readDodoStartingPaymentProof(
+  payment: Record<string, unknown>,
+  subscription: Record<string, unknown>,
+  unpaid: BillFnVerifiedBillingState['paymentConfirmed'],
+  sessionCheckoutId: string | undefined
+): BillFnVerifiedBillingState['paymentConfirmed'] {
+  const customerId = readDodoCustomerId(payment);
+  const chargeType = readString(payment, ['charge_type']);
+  if (
+    !chargesOnlyDodoSubscription(payment, readString(subscription, ['subscription_id'])) ||
+    customerId === undefined ||
+    customerId !== readDodoCustomerId(subscription) ||
+    (chargeType !== undefined && chargeType !== 'new') ||
+    (sessionCheckoutId && readString(payment, ['checkout_session_id']) !== sessionCheckoutId)
+  ) {
+    return undefined;
+  }
+  if (isDodoPaymentPaid(payment)) {
+    return true;
+  }
+  if (unpaid === undefined) return undefined;
+  const status = normalizeDodoPaymentStatus(readString(payment, ['status']));
+  if (status === 'failed' || (status === 'active' && payment.total_amount === 0)) return 'nothing_charged';
+  return status === 'active' ? undefined : unpaid;
+}
+
+/**
+ * Whether a subscription record is still in its first billing period, or its trial, on the product it was sold with.
+ * Dodo names a subscription active before it confirms the first charge, so no payment is known to be confirmed then. A
+ * later record, or one that does not tell, belongs to a subscription that was probably charged before.
+ */
+function isDodoFirstPeriod(subscription: Record<string, unknown>): boolean {
+  const time = (field: string) => Date.parse(readString(subscription, [field]) ?? '');
+  const sinceCreation = time('previous_billing_date') - time('created_at');
+  const period = time('next_billing_date') - time('previous_billing_date');
+  const trialDays = subscription.trial_period_days;
+  if (typeof trialDays !== 'number' || !Number.isSafeInteger(trialDays) || trialDays < 0) return false;
+  const first = trialDays > 0 ? Math.min(period, trialDays * 24 * 60 * 60 * 1000) : period;
+  const soldProduct = readMetadataString(subscription, DODO_PRODUCT_METADATA_KEY);
+  // A renewal starts about one period (or the trial) after the creation, a customer who took a while to pay far less;
+  // half of it tells them apart whatever the length of the months. A missing or unreadable date makes this false.
+  return sinceCreation < first / 2 && (!soldProduct || soldProduct === readString(subscription, ['product_id']));
 }
 
 function readDodoPositiveAmount(value: unknown): number | undefined {
@@ -1486,6 +1724,7 @@ function mapDodoSubscriptionState(payload: Record<string, unknown>): BillFnVerif
     autoRenew:
       (normalized === 'active' || normalized === 'grace' || normalized === 'paused') &&
       payload.cancel_at_next_billing_date !== true,
+    ...(isDodoFirstPeriod(payload) ? { paymentConfirmed: false } : {}),
     raw: payload
   };
 }
@@ -1609,7 +1848,7 @@ function normalizeDodoPaymentStatus(status: string | undefined): 'active' | 'fai
 }
 
 /** Whether a payment unambiguously names this one subscription. Its cart describes one-time items. */
-function chargesOnlyDodoSubscription(payment: Record<string, unknown>, subscriptionId: string): boolean {
+function namesOnlyDodoSubscription(payment: Record<string, unknown>, subscriptionId: string): boolean {
   const ids = payment.subscription_ids;
   return (
     payment.is_multi_subscription !== true &&

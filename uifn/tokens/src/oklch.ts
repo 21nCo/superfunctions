@@ -318,6 +318,9 @@ export function themeContrastPairs(tokens: ReadonlyMap<string, DesignToken>): Ar
 
   tokens.forEach((token, path) => {
     const { contrastAgainst, additionalContrastAgainst } = token.$extensions?.uifn ?? {};
+    if (contrastAgainst !== undefined && token.$type !== 'color') {
+      throw new UIFnTokenError('UIFN_TOKEN_TYPE_INVALID', 'Only color tokens can declare a contrast target.', { path });
+    }
     if (contrastAgainst) {
       pairs.push([path, contrastAgainst]);
     }

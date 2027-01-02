@@ -200,7 +200,7 @@ actor/scope to FileFn's domain context rather than bypassing these checks.
 `fileFn.services.files.importObject(input)` (`@filefn/server` 0.6.0) registers an
 object that is already in storage, for example one copied from another bucket
 during a migration, as a new file and version. It does not copy, read or move
-the object; it checks it with one HEAD (`statObject`). It is a trusted
+the object. It checks for it with `statObject`. It is a trusted
 server-side API with no route and no caller context: the caller decides the owner.
 
 A key that contains a FileFn version ID (`ver_` followed by 20 Crockford base32
@@ -250,6 +250,31 @@ follow these rules; finish the update before you import again.
 
 A new import of a key under `filefn/generated-artifacts/`, which FileFn keeps for
 generated artifacts, fails with the same error.
+
+So does a new import of a key that storage keeps under another spelling. The local
+adapter treats `external//a.txt` as `external/a.txt` and, on a case-insensitive
+file system, treats `external/A.txt` as that same file. The error's
+`details.storageKey` gives the spelling to use. A previously registered import
+still returns its file. An unfinished import can resume for the same owner and
+tenant when neither the requested key nor the key storage reports belongs to an
+upload. Existing rows
+that share a stored file under different spellings remain vulnerable to deletion
+or cleanup of that file.
+
+The local adapter confirms a different spelling in its first `statObject`
+answer. S3, R2 and GCS return the requested key, so they also take one stat.
+FileFn checks an unconfirmed spelling from another adapter with a second
+stat and rechecks the requested key if that probe reports the object missing or
+answers with a third key.
+A new import then goes on only if both answers for the requested key give the
+same `key`, `lastModifiedAt`, `etag` and `size`. If a value differs or either
+answer lacks `lastModifiedAt` or `etag`, it fails with
+`400 FILEFN_INVALID_REQUEST` before anything is written; try it again.
+On Linux the local adapter reads directories along the
+key's path. It needs read permission on those directories, and large directories
+can slow the lookup. The permission is also needed when an upload is completed.
+Update `@filefn/server` and `@superfunctions/storage-local` (0.3.2 or later)
+together.
 
 ```ts
 const { file, version, created } = await fileFn.services.files.importObject({

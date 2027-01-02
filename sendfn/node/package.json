@@ -1,0 +1,123 @@
+{
+  "name": "@sendfn/node",
+  "version": "0.1.0",
+  "description": "SendFn for Node.js servers: the database-backed client and the Amazon SES, APNs and FCM providers",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./adapters/aws-ses": {
+      "import": {
+        "types": "./dist/adapters/aws-ses.d.mts",
+        "default": "./dist/adapters/aws-ses.mjs"
+      },
+      "require": {
+        "types": "./dist/adapters/aws-ses.d.ts",
+        "default": "./dist/adapters/aws-ses.js"
+      }
+    },
+    "./adapters/apns": {
+      "import": {
+        "types": "./dist/adapters/apns.d.mts",
+        "default": "./dist/adapters/apns.mjs"
+      },
+      "require": {
+        "types": "./dist/adapters/apns.d.ts",
+        "default": "./dist/adapters/apns.js"
+      }
+    },
+    "./adapters/fcm": {
+      "import": {
+        "types": "./dist/adapters/fcm.d.mts",
+        "default": "./dist/adapters/fcm.mjs"
+      },
+      "require": {
+        "types": "./dist/adapters/fcm.d.ts",
+        "default": "./dist/adapters/fcm.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "adapters/*": [
+        "dist/adapters/*.d.ts"
+      ]
+    }
+  },
+  "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "test": "vitest run",
+    "lint": "tsc --noEmit"
+  },
+  "keywords": [
+    "sendfn",
+    "node",
+    "email",
+    "push",
+    "notifications",
+    "ses",
+    "fcm",
+    "apns"
+  ],
+  "author": "21n",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/21nCo/superfunctions/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/21nCo/superfunctions.git",
+    "directory": "sendfn/node"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20.19.0 <21 || >=22.12.0"
+  },
+  "dependencies": {
+    "sendfn": "0.1.1"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-ses": ">=3.400.0 <4",
+    "@superfunctions/db": "^0.3.4 || ^0.4.3 || ^0.5.0 || ^0.6.0",
+    "apns2": "^11.0.0 || ^12.0.0 || ^14.0.0",
+    "firebase-admin": ">=12.0.0 <15",
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-ses": {
+      "optional": true
+    },
+    "apns2": {
+      "optional": true
+    },
+    "firebase-admin": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@superfunctions/db": "0.4.4",
+    "@types/node": "^20.11.0",
+    "tsup": "^8.0.0",
+    "typescript": "^5.3.0",
+    "vitest": "^3.2.4",
+    "zod": "^3.25.0"
+  }
+}

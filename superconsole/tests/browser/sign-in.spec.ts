@@ -2,6 +2,46 @@ import { expect, test, type Locator, type Page, type Request } from 'playwright/
 
 const modules = ['AccountsFn', 'RecordsFn', 'MessagesFn'];
 
+for (const { module, parent, parentId, lists } of [
+  { module: 'AuthFn', parent: 'Users', parentId: 'test/user %', lists: { Sessions: 'test-session' } },
+  { module: 'DataFn', parent: 'Resources', parentId: 'tasks', lists: { Records: 'tasks:test-record' } },
+  { module: 'FileFn', parent: 'Files', parentId: 'test-file', lists: {
+    Versions: 'test-version-1', Grants: 'test-grant', 'Share Links': 'test-file', Artifacts: 'test-artifact',
+  } },
+]) {
+  test(`opens the real ${module} related lists from a record`, async ({ page }) => {
+    await submitPassword(page, 'operator@example.test');
+    await page.getByRole('button', { name: `Open ${module}`, exact: true }).click();
+    await page.getByRole('button', { name: `Open ${parent}`, exact: true }).click();
+    await page.getByRole('button', { name: `Open ${parentId}`, exact: true }).click();
+    await expect(page.getByText('Properties', { exact: true })).toBeVisible();
+    const parentUrl = page.url();
+    for (const [name, row] of Object.entries(lists)) {
+      await page.locator('.related-resource-list > div').filter({ hasText: name }).getByRole('button', { name: 'Open', exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+      await expect(page.getByRole('row').filter({ hasText: row })).toBeVisible();
+      if (name === 'Versions') {
+        await page.getByRole('button', { name: 'Load next page' }).click();
+        await expect(page.getByRole('row').filter({ hasText: 'test-version-2' })).toBeVisible();
+      }
+      if (name === 'Records') {
+        await page.getByRole('button', { name: `Open ${row}`, exact: true }).click();
+        await expect(page.getByText('Properties', { exact: true })).toBeVisible();
+        await page.locator('.page-header__back').click();
+        await expect(page.getByRole('row').filter({ hasText: row })).toBeVisible();
+      }
+      await page.goto(parentUrl);
+    }
+  });
+}
+
+test('names the required context when a related list is opened without its parent', async ({ page }) => {
+  await submitPassword(page, 'operator@example.test');
+  await expect(page).toHaveURL('/');
+  await page.goto('/modules/authfn/sessions');
+  await expect(page.getByText('userId is required to browse Sessions.')).toBeVisible();
+});
+
 async function submitPassword(page: Page, email: string, scope = '', beforeSubmit?: () => Promise<unknown>) {
   await page.goto(`/sign-in${scope}`, { waitUntil: 'networkidle' });
   // A full page load clears this marker, so the overview must appear without one.

@@ -72,6 +72,7 @@ async function fixture(ttlMs = 60_000, allowRequest?: () => boolean, ticketOnly 
   };
   async function cell(regionId: string) {
     const db = memoryAdapter();
+    (db.capabilities.operations as { fulltext: boolean }).fulltext = true;
     const authorize = vi.fn(() => true);
     const routeTickets: DatafnRegionalTicketRuntime = {
       verifier, issuer: "app", audience: regionId, allowRequest, allowedOrigins: ["https://app.example"],

@@ -1,6 +1,6 @@
 {
   "name": "@uifn/shell-svelte",
-  "version": "0.1.0-experimental.12",
+  "version": "0.1.0-experimental.14",
   "description": "Svelte app shell for UIfn: AppShell, Sidebar, TopBar, side panels, command palette and settings screens",
   "type": "module",
   "main": "dist/index.js",
@@ -24,11 +24,11 @@
     "prepack": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "@uifn/components-svelte": "0.0.55",
-    "@uifn/dom": "0.0.54",
-    "@uifn/shell": "0.1.0-experimental.18",
-    "@uifn/svelte": "0.0.56",
-    "@uifn/theme": "0.0.16"
+    "@uifn/components-svelte": "0.0.57",
+    "@uifn/dom": "0.0.56",
+    "@uifn/shell": "0.1.0-experimental.20",
+    "@uifn/svelte": "0.0.58",
+    "@uifn/theme": "0.0.17"
   },
   "peerDependencies": {
     "svelte": ">=5.20.0 <6"

@@ -297,10 +297,8 @@ describe('workspace discovery limits', () => {
   }
 
   it.each([
-    ['a zero brace step', ['packages/{1..3..0}']],
     ['a huge brace range', ['packages/{1..1000000000}']],
     ['many brace groups', [`packages/${'{app,web}'.repeat(40)}`]],
-    ['nested literal braces', [`packages/${'{literal}'.repeat(60)}{app,web}`]],
     ['10,000 variants with a long prefix', [`${'a/'.repeat(2_040)}{1..10000}`]],
     ['10,000 excluded variants with a long prefix', ['apps/*', `!${'a/'.repeat(2_040)}{1..10000}`]],
     ['parent segments after wildcards', [`${'{**,*}/../'.repeat(20)}shared`]],
@@ -310,6 +308,14 @@ describe('workspace discovery limits', () => {
       await declare(manager, patterns, manager);
       await expect(scanWorkspaces(join(cwd, manager), deadlineMs)).rejects.toThrow(limitMessage);
     }));
+  });
+
+  it.each([
+    ['a zero brace step', 'packages/{1..3..0}'],
+    ['nested literal braces', `packages/${'{literal}'.repeat(60)}{app,web}`],
+  ])('finishes pattern compilation for %s', async (_input, pattern) => {
+    await declare('npm', [pattern]);
+    await expect(scanWorkspaces(cwd, deadlineMs)).resolves.toMatchObject({ directories: [], patterns: [pattern] });
   });
 
   it.each([[[nearMiss]], [['*', `!${nearMiss}`]]])('ends matching of many wildcards in one segment for %j', async (patterns) => {
@@ -391,7 +397,8 @@ catalogs:\n${lines(30_000, (index) => `  catalog-${index}: { <<: *base }`)}\n`);
     // Once it answers, the process listens and cannot miss the next message.
     child.send({ root: cwd, deadlineMs: 60_000 });
     await once(child, 'message');
-    const json = JSON.stringify({ workspaces: [`packages/${'{literal}'.repeat(60)}{app,web}`] });
+    await fixture(`${'a'.repeat(200)}/package.json`, '{}');
+    const json = JSON.stringify({ workspaces: [nearMiss] });
     child.send({ root: cwd, json, deadlineMs }, () => child.disconnect());
     await expect(exited).resolves.toEqual([null, 'SIGKILL']);
   });

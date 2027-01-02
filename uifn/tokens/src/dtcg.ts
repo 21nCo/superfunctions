@@ -1,3 +1,4 @@
+import { CSS_NUMBER } from './css-number';
 import { UIFnTokenError, isDesignToken, type DesignToken, type TokenTree } from './schema';
 
 export interface DtcgTokenOptions {
@@ -11,8 +12,7 @@ type JsonObject = Record<string, unknown>;
 type ImportedType = Exclude<DesignToken['$type'], 'shadow'>;
 type Metadata = Pick<DesignToken, '$description' | '$extensions'>;
 
-const CSS_NUMBER = String.raw`[+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?`;
-const CSS_CHANNEL = `(${CSS_NUMBER})`;
+const CSS_CHANNEL = `([+-]?${CSS_NUMBER})`;
 const HEX = /^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i;
 const HEX_FALLBACK = /^#[\da-f]{6}$/i;
 const ANGLE = '(?:deg|grad|rad|turn)?';
@@ -147,7 +147,7 @@ function readMetadata(node: JsonObject, path: string): Metadata {
         || ('additionalContrastAgainst' in extension && (!Array.isArray(extension.additionalContrastAgainst) ||
           !Array.from(extension.additionalContrastAgainst).every((target) => typeof target === 'string')))
         || ('fallbackValue' in extension && !isExtensionValue(extension.fallbackValue))
-        || ('reducedMotionValue' in extension && !isExtensionValue(extension.reducedMotionValue))) {
+        || ('reducedMotionValue' in extension && typeof extension.reducedMotionValue !== 'string')) {
         return invalid(path, 'Invalid DTCG $extensions.uifn metadata.');
       }
     }

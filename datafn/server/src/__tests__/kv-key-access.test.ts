@@ -254,7 +254,10 @@ describe("KV key authorization", () => {
   it("denies scoped search before invoking providers or running transaction steps", async () => {
     const search = vi.fn(async () => [kvId("a")]);
     const searchAll = vi.fn(async () => [{ id: kvId("a"), resource: "kv", score: 1 }]);
+    const database = memoryAdapter();
+    (database.capabilities.operations as { fulltext: boolean }).fulltext = true;
     const { server, call, send } = await serve({
+      database,
       searchProvider: {
         name: "test-legacy-search",
         search,
@@ -277,7 +280,7 @@ describe("KV key authorization", () => {
     expect(search).not.toHaveBeenCalled();
     expect((await call("query", query)).data).toEqual([{ id: kvId("a"), value: "alpha" }]);
     expect((await call("search", lookup, false)).results).toMatchObject([{ id: kvId("a") }]);
-    expect(searchAll).toHaveBeenCalledOnce();
+    expect(searchAll).not.toHaveBeenCalled();
   });
 
   it("does not bind the entire allowlist to a storage query", async () => {

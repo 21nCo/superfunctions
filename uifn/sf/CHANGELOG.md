@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-experimental.25
+
+- Update the exact pins for `@uifn/patterns`.
+
+## 0.1.0-experimental.24
+
+- Update the exact `@uifn/patterns` dependency to 0.2.0-experimental.25.
+
 ## 0.1.0-experimental.23
 
 - Update exact UIfn dependency pins for the wrapped text and hover colours of buttons and badges.

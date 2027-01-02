@@ -99,6 +99,27 @@ interface DataFnSchemaDocuments {
   capabilities: DataFnCapabilityView[];
 }
 
+function withoutUndefined(value: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [key, withoutNestedUndefined(field)]),
+  );
+}
+
+function withoutNestedUndefined(value: unknown, ancestors: readonly object[] = []): unknown {
+  if (value === null || typeof value !== "object" || ancestors.includes(value)) return value;
+  const path = [...ancestors, value];
+  if (Array.isArray(value)) {
+    return Array.from({ length: value.length }, (_, index) =>
+      withoutNestedUndefined(value[index], path) ?? null);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)
+    .map(([key, field]) => [key, withoutNestedUndefined(field, path)]));
+}
+
 function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSchemaDocuments {
   return {
     schemas: [{
@@ -109,11 +130,11 @@ function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSc
       relationCount: executor.schema.relations?.length ?? 0,
     }],
     resources: executor.schema.resources.map((resource) => ({
-      ...resource,
+      ...withoutUndefined(resource),
       id: resource.name,
     })) as DataFnResourceView[],
     relations: (executor.schema.relations ?? []).map((relation) => ({
-      ...relation,
+      ...withoutUndefined(relation),
       id: relationId(relation),
     })) as DataFnRelationView[],
     indices: executor.schema.resources.map((resource) => ({
@@ -124,8 +145,8 @@ function schemaDocuments<TContext>(executor: DatafnExecutor<TContext>): DataFnSc
     capabilities: executor.schema.resources.map((resource) => ({
       id: resource.name,
       resource: resource.name,
-      capabilities: resource.capabilities ?? [],
-      schemaCapabilities: executor.schema.capabilities ?? [],
+      capabilities: withoutNestedUndefined(resource.capabilities ?? []),
+      schemaCapabilities: withoutNestedUndefined(executor.schema.capabilities ?? []),
     })),
   };
 }

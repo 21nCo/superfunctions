@@ -1,3 +1,4 @@
+import { parseDurationSeconds } from './css-number';
 import {
   CRYPTIC_PUBLIC_TOKEN_NAMES,
   PUBLIC_TOKEN_GROUPS,
@@ -199,8 +200,12 @@ export function validateMotionAlternatives(theme: DesignTokenThemeInput): number
   let count = 0;
   flattenTokens(theme.tokens).forEach(({ path, token }) => {
     if (path[0] !== 'motion' || path[1] !== 'duration') return;
-    if (token.$extensions?.uifn?.reducedMotionValue === undefined) {
+    const value = token.$extensions?.uifn?.reducedMotionValue;
+    if (value === undefined) {
       throw new UIFnTokenError('UIFN_REDUCED_MOTION_VIOLATION', 'Motion duration tokens require an explicit reduced-motion alternative.', { path: path.join('.') });
+    }
+    if (!Number.isFinite(parseDurationSeconds(value))) {
+      throw new UIFnTokenError('UIFN_REDUCED_MOTION_VIOLATION', 'Reduced-motion alternatives must be finite, non-negative durations with ms or s units.', { path: path.join('.'), value });
     }
     count += 1;
   });

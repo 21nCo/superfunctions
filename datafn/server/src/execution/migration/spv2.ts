@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Adapter } from "@superfunctions/db";
+import type { DatafnSchema } from "../../core-types.js";
 import type { DatafnLogger } from "../../logger.js";
 import { DatafnExecutionError } from "../errors.js";
 
@@ -442,6 +443,49 @@ export async function removeLegacyV1Grant(params: {
     where: [{ field: "id", operator: "eq", value: legacyId }],
     namespace: params.namespace,
   });
+}
+
+/** Whether the app has declared a resource with the name of this table, in any spelling. Its rows are no shares. */
+export const isTableOfApp = (schema: DatafnSchema, table: string) => schema.resources.some(({ name }) => name.toLowerCase() === table.toLowerCase());
+
+/** Unshares of a type whose older table was never created, and so gives no access, or is a table of the app. */
+const withoutOlderTable = new WeakMap<object, "missing" | "of the app">();
+
+/**
+ * Looks whether an unshare has an older table to clear. Runs before its transaction, because on
+ * PostgreSQL reading a table that is not there ends a transaction. Any other error is left to the
+ * read in the unshare, which then fails.
+ */
+export async function lookForOlderTable(db: Adapter, schema: DatafnSchema, mutation: { operation: string; resource: string }, namespace: string): Promise<void> {
+  withoutOlderTable.delete(mutation);
+  if (mutation.operation !== "unshare" || (runtimeConfig.readMode === "v2" && runtimeConfig.writeMode !== "dual")) return;
+  const model = getLegacyPermissionsTable(mutation.resource);
+  if (isTableOfApp(schema, model)) return void withoutOlderTable.set(mutation, "of the app");
+  // Loaded here, as that module needs this one to start.
+  const { isMissingTableError } = await import("../../namespace-erase.js");
+  await db.findMany({ model, where: [], limit: 1, namespace }).catch((error) => { if (isMissingTableError(error)) withoutOlderTable.set(mutation, "missing"); });
+}
+
+/**
+ * Ends every share of the person that the older table holds for exactly this record, or for the whole
+ * type, while that table is read or written. The app can have written rows under ids of its own, so
+ * they are found the way the access check finds them. A table that cannot be read or cleared throws.
+ * Returns the shares by which the table still gives the person access to this type.
+ */
+export async function removeLegacyV1Shares(db: Adapter, namespace: string, mutation: { resource: string }, ofRecord: string | null, principalId: string): Promise<Record<string, unknown>[]> {
+  const others: Record<string, unknown>[] = [];
+  const without = withoutOlderTable.get(mutation);
+  if ((runtimeConfig.readMode === "v2" && runtimeConfig.writeMode !== "dual") || without === "missing") return others;
+  // In a table of the app only the row that a share has written there ends.
+  await removeLegacyV1Grant({ db, namespace, resource: mutation.resource, resourceId: ofRecord, principalId });
+  const model = getLegacyPermissionsTable(mutation.resource);
+  for (const row of without ? [] : await db.findMany<Record<string, unknown>>({ model, where: [], namespace })) {
+    const userId = normalizeNonEmptyString(row.userId), resourceId = normalizeNonEmptyString(row.resourceId);
+    if (!userId || ![userId, canonicalizePrincipalFromLegacyUserId(userId)].includes(principalId)) continue;
+    if (resourceId === ofRecord || row.resourceId === ofRecord) await db.delete({ model, where: [{ field: "id", operator: "eq", value: row.id as string }], namespace });
+    else if (runtimeConfig.readMode !== "v2" && isGrantActive(row)) others.push({ resourceType: mutation.resource, resourceId });
+  }
+  return others;
 }
 
 export async function resolveAccessLevelFromLegacyV1(params: {

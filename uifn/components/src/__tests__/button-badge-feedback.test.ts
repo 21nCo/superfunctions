@@ -51,4 +51,29 @@ describe('button hover feedback', () => {
     const { parent } = derived[0]!;
     expect(parent?.type === 'atrule' && parent.name).toBe('supports');
   });
+
+  it('uses the bounded hover luminance in the derived fill', () => {
+    const derived = rules.find(({ nodes }) => nodes.some((node) => node.type === 'decl'
+      && node.prop === '--_uifn-action-derived-hover' && node.value.startsWith('color(from ')));
+    expect(derived?.nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ prop: '--_uifn-action-hover-y', value: expect.stringMatching(/^clamp\(/) }),
+      expect.objectContaining({ prop: '--_uifn-action-derived-hover', value: expect.stringContaining('var(--_uifn-action-hover-y)') }),
+    ]));
+  });
+
+  it('leaves the secondary and pressed toggle label alone on fallback hover', () => {
+    const shared = feedback.filter(({ selector }) => selector.includes(part('toggle')));
+    const tinted = rules.filter(({ selector }) => selector.includes(':hover')
+      && ((selector.includes(part('button')) && selector.includes('[data-uifn-variant="secondary"]'))
+        || (selector.includes(part('toggle')) && selector.includes('[aria-pressed="true"]'))));
+    for (const { nodes } of [...shared, ...tinted]) {
+      expect(nodes).not.toContainEqual(expect.objectContaining({ prop: expect.stringMatching(/^(color|--uifn-action-fg)$/) }));
+    }
+  });
+
+  it('strengthens the link underline using its resting ink', () => {
+    const link = feedback.find(({ selector }) => selector.includes('[data-uifn-variant="link"]'));
+    expect(link?.nodes).toContainEqual(expect.objectContaining({ prop: 'text-decoration-color', value: 'currentColor' }));
+    expect(link?.nodes).not.toContainEqual(expect.objectContaining({ prop: expect.stringMatching(/^(color|--uifn-action-fg)$/) }));
+  });
 });

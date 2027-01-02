@@ -452,6 +452,7 @@ npm run release:verify
 | Package | What it is |
 | --- | --- |
 | `sendfn` | The SDK: client, channel adapters, templates, suppression handling and the HTTP router |
+| `@sendfn/node` | The Node.js server entry point: the database-backed client and the Amazon SES, APNs and FCM providers (not on npm yet) |
 | `@sendfn/admin` | Super Console administration capability for SendFn |
 | `@mailfn/sendfn` | MailFn's outbound adapter, which sends through SendFn |
 | `sendfn` (PyPI) | The Python SDK |

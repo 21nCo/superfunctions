@@ -70,6 +70,7 @@ describe("DatafnServer.search()", () => {
   it("applies top-level temporal filters when resources are omitted", async () => {
     const db = memoryAdapter();
     await db.initialize();
+    enableNativeSearch(db);
     await db.create({
       model: "tasks",
       data: {
