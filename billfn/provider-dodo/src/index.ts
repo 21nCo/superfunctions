@@ -17,6 +17,7 @@ import type {
   BillFnLinkedSubscriptionInput,
   BillFnSyncSubscriptionInput,
   BillFnVerifiedBillingState,
+  BillFnVerifyCheckoutBindingInput,
   BillFnVerifyCheckoutInput
 } from '@billfn/core';
 import { createBillFnError } from '@billfn/core';
@@ -60,6 +61,7 @@ type DodoRefundResult = BillFnProviderOperationResult | (
   Omit<BillFnProviderOperationResult, 'operationStatus'> & { operationStatus: 'unknown' }
 );
 interface DodoProviderAdapter extends Omit<BillFnProviderAdapter, 'refundCharge'> {
+  verifyCheckoutBinding(input: BillFnVerifyCheckoutBindingInput): Promise<boolean | { providerChargeId: string }>;
   refundCharge(input: LegacyDodoRefundInput): Promise<BillFnProviderOperationResult>;
   refundCharge(input: DodoRefundInput): Promise<DodoRefundResult>;
 }
@@ -108,6 +110,16 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       throw unusableDodoRead(`payment ${paymentId}`);
     }
     return payment;
+  };
+  const getCheckoutPaymentId = async (providerCheckoutId: string) => {
+    const session = await get('checkouts', providerCheckoutId);
+    if (readString(session, ['id']) !== providerCheckoutId) {
+      throw createBillFnError({
+        code: 'BILLFN_CONFLICT',
+        message: 'Dodo returned a different checkout session than the one BillFn created'
+      });
+    }
+    return readString(session, ['payment_id']);
   };
   /**
    * Whether a recurring charge is the first one to take money after a trial or a free period or, for a charge of zero,
@@ -447,6 +459,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
       checkoutExpiry: { minMs: 15 * MINUTE_MS, maxMs: 1440 * MINUTE_MS, stepMs: MINUTE_MS },
       checkoutRetriesPayment: true,
       verifyCheckout: true,
+      checkoutBindingProofPayment: true,
       cancelSubscription: true,
       syncSubscription: true,
       syncLinkedSubscription: true,
@@ -518,14 +531,7 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
             message: 'Dodo verification requires a checkout session, subscription or payment identifier'
           });
         }
-        const session = await get('checkouts', providerCheckoutId);
-        if (readString(session, ['id']) !== providerCheckoutId) {
-          throw createBillFnError({
-            code: 'BILLFN_CONFLICT',
-            message: 'Dodo returned a different checkout session than the one BillFn created'
-          });
-        }
-        const sessionPaymentId = readString(session, ['payment_id']);
+        const sessionPaymentId = await getCheckoutPaymentId(providerCheckoutId);
         if (!sessionPaymentId) {
           throw createBillFnError({
             code: 'BILLFN_CONFLICT',
@@ -657,6 +663,57 @@ export function createDodoProvider(config: DodoProviderConfig): DodoProviderAdap
           ? { replacedUnpaidChargeId: readString(failedPayment, ['payment_id']) }
           : {})
       };
+    },
+    async verifyCheckoutBinding({
+      providerCheckoutId, recordedProviderSubscriptionId, providerProductId, kind, providerSubscriptionId, providerChargeId, includeProofPayment
+    }) {
+      const recurring = kind === 'subscription';
+      if (!providerProductId || (recurring ? !providerSubscriptionId : providerSubscriptionId || !providerChargeId)) {
+        return false;
+      }
+      if (!providerCheckoutId && (!providerSubscriptionId || recordedProviderSubscriptionId !== providerSubscriptionId)) {
+        return false;
+      }
+
+      try {
+        // Before checkout sessions, BillFn recorded the payment it created as the checkout id.
+        const sessionId = providerCheckoutId && !providerCheckoutId.startsWith(DODO_PAYMENT_ID_PREFIX) ? providerCheckoutId : undefined;
+        const paymentId = sessionId ? await getCheckoutPaymentId(sessionId) : providerCheckoutId || providerChargeId;
+        const proof = includeProofPayment && paymentId ? { providerChargeId: paymentId } : true;
+        const otherChargeId = providerChargeId !== paymentId ? providerChargeId : undefined;
+        if ((providerCheckoutId && !paymentId) || (otherChargeId && !providerSubscriptionId)) {
+          return false;
+        }
+        if (paymentId) {
+          const payment = await getPayment(paymentId);
+          if (payment.status !== 'succeeded' || (sessionId && payment.checkout_session_id !== sessionId)) {
+            return false;
+          }
+          if (!providerSubscriptionId) {
+            return classifyDodoPayment(payment) === 'one_time' && dodoProductMatches(payment, false, providerProductId) ? proof : false;
+          }
+          if (!namesOnlyDodoSubscription(payment, providerSubscriptionId)) {
+            return false;
+          }
+          // A renewal names a later charge than the checkout did. Dodo's record must tie it to the same subscription.
+          if (otherChargeId) {
+            const charge = await getPayment(otherChargeId);
+            if (charge.status !== 'succeeded' || !namesOnlyDodoSubscription(charge, providerSubscriptionId)) {
+              return false;
+            }
+          }
+        }
+        // A subscription-only checkout already names the purchase, even when there is no payment to read.
+        if (!providerSubscriptionId) return false;
+        const subscription = asPlainRecord(await get('subscriptions', providerSubscriptionId));
+        return subscription?.subscription_id === providerSubscriptionId && dodoProductMatches(subscription, true, providerProductId) ? proof : false;
+      } catch (error) {
+        // A missing record leaves ownership unproved. Other read failures remain retryable upstream.
+        if ((error as { details?: { status?: number } } | null)?.details?.status === 404) {
+          return false;
+        }
+        throw error;
+      }
     },
     fetchLinkedSubscription: readSubscription,
     fetchSubscription: readSubscription,
@@ -1788,6 +1845,17 @@ function normalizeDodoPaymentStatus(status: string | undefined): 'active' | 'fai
     default:
       return 'pending';
   }
+}
+
+/** Whether a payment unambiguously names this one subscription. Its cart describes one-time items. */
+function namesOnlyDodoSubscription(payment: Record<string, unknown>, subscriptionId: string): boolean {
+  const ids = payment.subscription_ids;
+  return (
+    payment.is_multi_subscription !== true &&
+    (payment.subscription_id == null || payment.subscription_id === subscriptionId) &&
+    (ids == null || (Array.isArray(ids) && (ids.length === 0 || (ids.length === 1 && ids[0] === subscriptionId)))) &&
+    readDodoPaymentSubscriptionId(payment) === subscriptionId
+  );
 }
 
 /** The subscription a payment charges: its `subscription_id`, or the only entry of `subscription_ids`. */
