@@ -14,6 +14,10 @@ export {
   createAuthFnSignUpStore,
   type AuthFnSignUpStore
 } from './sign-up-social-store.js';
+export {
+  createAuthFnOAuthConsentStore,
+  type AuthFnOAuthConsentStore
+} from './oauth-consent-store.js';
 
 import type { AuthFnClient, AuthFnRegionalClient } from '@authfn/client';
 import { getContext, setContext } from 'svelte';

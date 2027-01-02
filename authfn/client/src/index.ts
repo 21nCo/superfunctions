@@ -1,4 +1,5 @@
 export type * from './types.js';
+export * from './oauth-consent-model.js';
 export { createAuthFnClient } from './client.js';
 export {
   createAuthFnSignInModel,
