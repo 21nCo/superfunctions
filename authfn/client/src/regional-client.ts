@@ -36,6 +36,18 @@ export function createAuthFnRegionalClient(
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
+  let regionSelectionVersion = 0;
+
+  const selectRegion = (regionId: string): void => {
+    currentRegionId = regionId;
+    regionSelectionVersion += 1;
+  };
+
+  const selectRequestRegion = (regionId: string, startedAt: number, signal?: AbortSignal): void => {
+    // A cancellable request can finish after the app has selected a region of its own.
+    if (signal && (signal.aborted || regionSelectionVersion !== startedAt)) return;
+    selectRegion(regionId);
+  };
 
   const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
     const existing = clients.get(regionId);
@@ -139,7 +151,7 @@ export function createAuthFnRegionalClient(
     preferredRegionId?: string;
   }) => {
     if (input.preferredRegionId) {
-      currentRegionId = input.preferredRegionId;
+      selectRegion(input.preferredRegionId);
     }
 
     const selectedRegionId = currentRegionId;
@@ -189,7 +201,7 @@ export function createAuthFnRegionalClient(
     }
 
     if (input.flow !== 'sign-up') {
-      currentRegionId = lookup.data.regionId;
+      selectRegion(lookup.data.regionId);
     }
 
     return successEmailPreparation({
@@ -219,6 +231,7 @@ export function createAuthFnRegionalClient(
     operation: (client: AuthFnClient) => Promise<T>,
     signal?: AbortSignal
   ): Promise<T> => {
+    const regionAtStart = regionSelectionVersion;
     const request = async (regionId: string): Promise<T> => {
       const response = await operation(clientFor(regionId));
       if (!response.ok && response.error.code === 'AUTHFN_2FA_REQUIRED') {
@@ -241,14 +254,16 @@ export function createAuthFnRegionalClient(
     if (signal?.aborted) return response;
     const nextRegion = regionFromMismatch(normalizeIdentifier(identifier), response, cacheTtlMs);
     if (!nextRegion || response.ok) {
-      currentRegionId = regionId;
+      selectRequestRegion(regionId, regionAtStart, signal);
       return response;
     }
 
     await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId, signal);
     if (signal?.aborted) return response;
-    currentRegionId = nextRegion.regionId;
-    return request(nextRegion.regionId);
+    if (!signal) selectRegion(nextRegion.regionId);
+    const retry = await request(nextRegion.regionId);
+    if (signal) selectRequestRegion(nextRegion.regionId, regionAtStart, signal);
+    return retry;
   };
 
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
@@ -284,7 +299,7 @@ export function createAuthFnRegionalClient(
         return clientFor(currentRegionId).sendOtp(input);
       }
       const regionId = await regionIdForIdentifier(input.email);
-      currentRegionId = regionId;
+      selectRegion(regionId);
       return clientFor(regionId).sendOtp(input);
     },
     startPasswordReset: (input, requestOptions) =>
@@ -305,9 +320,13 @@ export function createAuthFnRegionalClient(
       return response;
     },
     completePasswordReset: async (input, requestOptions) => {
-      const regionId = await regionIdForIdentifier(input.email, requestOptions?.signal);
-      if (!requestOptions?.signal?.aborted) currentRegionId = regionId;
-      return clientFor(regionId).completePasswordReset(input, requestOptions);
+      const { signal } = requestOptions ?? {};
+      const regionAtStart = regionSelectionVersion;
+      const regionId = await regionIdForIdentifier(input.email, signal);
+      if (!signal) selectRegion(regionId);
+      const response = await clientFor(regionId).completePasswordReset(input, requestOptions);
+      if (signal) selectRequestRegion(regionId, regionAtStart, signal);
+      return response;
     },
     changePassword: (input, requestOptions) => clientFor(currentRegionId).changePassword(input, requestOptions),
     startSocialSignIn: (input) => clientFor(currentRegionId).startSocialSignIn(input),
@@ -324,7 +343,7 @@ export function createAuthFnRegionalClient(
       const route = [...activeChallenges].find(({ challengeId }) => challengeId === input.challengeId);
       const completed = await clientFor(route?.regionId ?? currentRegionId).completeTwoFactorChallenge(input);
       if (route && completed.ok && completed.data?.session?.type === 'session' && completed.data.session.id) {
-        currentRegionId = route.regionId;
+        selectRegion(route.regionId);
       }
       return completed;
     },
@@ -338,9 +357,7 @@ export function createAuthFnRegionalClient(
       await storage.delete(normalizeIdentifier(input.identifier));
     },
     getCurrentRegionId: () => currentRegionId,
-    setCurrentRegionId: (regionId) => {
-      currentRegionId = regionId;
-    }
+    setCurrentRegionId: selectRegion
   };
 
   return regionalClient;

@@ -141,6 +141,69 @@ describe('cancelling before a password request is sent', () => {
   });
 });
 
+describe.each(['retry', 'completion'] as const)('regional reset %s', (step) => {
+  it.each(['cancel', 'select another region', 'finish'] as const)('keeps the active region while waiting to %s', async (action) => {
+    const first = 'test-first-region';
+    const second = 'test-second-region';
+    const selected = 'test-selected-region';
+    const resolveBaseUrl = (region: string) => `https://${region}.example.test/auth`;
+    const cached = step === 'retry' ? first : second;
+    const credential = Promise.withResolvers<string>();
+    const resolving = Promise.withResolvers<void>();
+    const bearerToken = vi.fn(() => {
+      resolving.resolve();
+      return credential.promise;
+    }).mockResolvedValueOnce('test-bearer-token');
+    const { fetch, options, onComplete } = fixture();
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: first,
+      resolveBaseUrl,
+      storage: {
+        get: () => ({
+          identifier: email, regionId: cached, authority: resolveBaseUrl(cached),
+          cachedAt: Date.now(), expiresAt: Date.now() + 60_000
+        }),
+        set: vi.fn(),
+        delete: vi.fn()
+      },
+      clientOptions: { fetch, bearerToken }
+    });
+    const model = createAuthFnPasswordResetModel(client, options);
+    const path = step === 'retry' ? 'start' : 'complete';
+    let pending: Promise<void>;
+    if (step === 'retry') {
+      fetch.mockResolvedValueOnce(refusal('AUTHFN_REGION_MISMATCH', 409, {
+        regionId: second,
+        authority: resolveBaseUrl(second)
+      }));
+      pending = model.requestCode(email);
+    } else {
+      fetch.mockResolvedValueOnce(envelope({ sent: true }));
+      await model.requestCode(email);
+      client.setCurrentRegionId(first);
+      pending = model.submitReset(resetInput);
+    }
+    fetch.mockResolvedValueOnce(envelope({ sent: true, passwordUpdated: true }));
+
+    await resolving.promise;
+    const regionWhileWaiting = client.getCurrentRegionId();
+    if (action === 'cancel') model.cancel();
+    if (action === 'select another region') client.setCurrentRegionId(selected);
+    credential.resolve('test-bearer-token');
+    await pending;
+
+    expect(regionWhileWaiting).toBe(first);
+    expect(requests(fetch).slice(1).map(({ url }) => url)).toEqual(
+      action === 'cancel' ? [] : [`${resolveBaseUrl(second)}/password/reset/${path}`]
+    );
+    expect(client.getCurrentRegionId()).toBe(
+      action === 'cancel' ? first : action === 'select another region' ? selected : second
+    );
+    expect(model.getState().step).toBe(action === 'cancel' ? 'cancelled' : step === 'retry' ? 'code' : 'complete');
+    expect(onComplete).toHaveBeenCalledTimes(action !== 'cancel' && step === 'completion' ? 1 : 0);
+  });
+});
+
 describe('headless password reset', () => {
   it('requests a code, retries with a new code after expiry, and hands off after confirmation', async () => {
     const { client, fetch, options, onComplete } = fixture();
