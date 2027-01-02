@@ -36,11 +36,9 @@ export function createAuthFnRegionalClient(
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
-  let regionSelectionVersion = 0;
 
   const selectRegion = (regionId: string): void => {
     currentRegionId = regionId;
-    regionSelectionVersion += 1;
   };
 
   const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
@@ -313,16 +311,10 @@ export function createAuthFnRegionalClient(
     },
     completePasswordReset: async (input, requestOptions) => {
       const { signal } = requestOptions ?? {};
-      const regionAtStart = regionSelectionVersion;
       const regionId = await regionIdForIdentifier(input.email, signal);
+      // The reset flow targets an account without selecting the app's session region.
       if (!signal) selectRegion(regionId);
-      const response = await clientFor(regionId).completePasswordReset(input, requestOptions);
-      // Only a confirmed reset can select its region, and an app selection takes precedence.
-      if (signal && !signal.aborted && regionSelectionVersion === regionAtStart
-        && response.ok && response.data?.passwordUpdated === true) {
-        selectRegion(regionId);
-      }
-      return response;
+      return clientFor(regionId).completePasswordReset(input, requestOptions);
     },
     changePassword: (input, requestOptions) => clientFor(currentRegionId).changePassword(input, requestOptions),
     startSocialSignIn: (input) => clientFor(currentRegionId).startSocialSignIn(input),

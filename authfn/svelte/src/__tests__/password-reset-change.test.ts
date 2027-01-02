@@ -211,8 +211,7 @@ describe.each(['retry', 'completion'] as const)('regional reset %s', (step) => {
     expect(requests(fetch).slice(1).map(({ url }) => url)).toEqual(
       action === 'cancel' ? [] : [`${resolveBaseUrl(second)}/password/reset/${path}`]
     );
-    const completedReset = action === 'finish' && step === 'completion';
-    const expectedRegion = action === 'select another region' ? selected : completedReset ? second : first;
+    const expectedRegion = action === 'select another region' ? selected : first;
     expect(client.getCurrentRegionId()).toBe(expectedRegion);
     expect(model.getState().step).toBe(action === 'cancel' ? 'cancelled' : step === 'retry' ? 'code' : 'complete');
     expect(onComplete).toHaveBeenCalledTimes(action !== 'cancel' && step === 'completion' ? 1 : 0);
@@ -239,6 +238,27 @@ it('keeps session reads in the app region after requesting and resending a code 
     `${resolveBaseUrl(second)}/password/reset/complete`,
     `${resolveBaseUrl(first)}/session`
   ]);
+});
+
+it('refreshes the app session in its original region during a successful reset handoff', async () => {
+  const { client, fetch, options, onComplete, first, second, resolveBaseUrl } = regionalFixture('second');
+  onComplete.mockImplementation(async () => { await client.getSession(); });
+  fetch.mockResolvedValueOnce(envelope({ sent: true }))
+    .mockResolvedValueOnce(envelope({ passwordUpdated: true }))
+    .mockResolvedValueOnce(envelope({ session: { id: 'test-app-session', type: 'session' } }));
+
+  const model = createAuthFnPasswordResetModel(client, options);
+  await model.requestCode(email);
+  await model.submitReset(resetInput);
+
+  expect(onComplete).toHaveBeenCalledExactlyOnceWith();
+  expect(requests(fetch).map(({ url }) => url)).toEqual([
+    `${resolveBaseUrl(second)}/password/reset/start`,
+    `${resolveBaseUrl(second)}/password/reset/complete`,
+    `${resolveBaseUrl(first)}/session`
+  ]);
+  expect(client.getCurrentRegionId()).toBe(first);
+  expect(model.getState()).toEqual({ step: 'complete', pending: false, error: null });
 });
 
 it.each(['reset', 'change'] as const)('keeps session reads uncached while a cancelled %s settles', async (flow) => {
