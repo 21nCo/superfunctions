@@ -9,9 +9,13 @@ const record = z.record(z.string(), z.unknown()).nullish();
 const atMost = (length: number) => (value: string): boolean =>
   value.length <= length || (value.length <= 2 * length && [...value].length <= length);
 
-/** Whether all text in a JSON value can be stored as UTF-8, which has no half of a surrogate pair. */
+/**
+ * Whether JSON in UTF-8 can hold a value as it is. UTF-8 has no half of a surrogate pair, and
+ * JSON no infinity, which is how JSON.parse reads a number that is too large, such as 1e400.
+ */
 export function isWellFormed(value: unknown): boolean {
   if (typeof value === 'string') return !/\p{Surrogate}/u.test(value);
+  if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || value === null) return true;
   return Object.entries(value).every(([name, item]) => isWellFormed(name) && isWellFormed(item));
 }

@@ -4,9 +4,14 @@ Python server implementation for CatchFn bug reporting.
 
 ## Installation
 
+Install it from a checkout of the repository, with Python 3.10 or later:
+
 ```bash
-pip install "catchfn[sqlalchemy]" superfunctions-fastapi uvicorn
+git clone --depth 1 https://github.com/21nCo/superfunctions.git
+pip install "./superfunctions/catchfn/server/python[sqlalchemy]" superfunctions-fastapi uvicorn
 ```
+
+The 0.0.1 on PyPI is older than this page: it has no `authorize`, `get_sqlalchemy_table` or `sqlalchemy` extra, and it serves every caller. The example below runs with any later version. Once PyPI has one, `pip install "catchfn[sqlalchemy]>0.0.1" superfunctions-fastapi uvicorn` installs it.
 
 ## Usage
 

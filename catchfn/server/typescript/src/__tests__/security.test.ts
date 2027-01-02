@@ -91,6 +91,19 @@ describe('refused requests', () => {
     expect(await rows()).toEqual([]);
   });
 
+  it.each([
+    '"metadata":{"total":1e400}', '"metadata":{"nested":[{"total":-1e400}]}', '"extra":1e400', '"metadata":{"token":1e400}', '"app":{"name":"shop","build":1e400}',
+    '"consoleLogs":[{"level":"log","args":[1e400],"timestamp":1}]',
+    '"attachments":[{"id":"a","name":"a","type":"a","scale":1e400}]',
+  ])('stores nothing for a number too large to keep: %s', async (field) => {
+    const body = `{${JSON.stringify(report).slice(1, -1)},${field}}`;
+    expect(await client().post(body)).toEqual({ status: 400, body: { error: 'Invalid request' } });
+    expect(await rows()).toEqual([]);
+    const kept = JSON.parse(body.replaceAll('1e400', '1e300'));
+    if (kept.metadata?.token) kept.metadata.token = '[REDACTED]';
+    expect(await client().post(body.replaceAll('1e400', '1e300'))).toMatchObject({ status: 201, body: kept });
+  });
+
   it('stores nothing for a malformed or oversized body', async () => {
     const { post } = client();
     for (const body of ['{', '[]', 'null']) expect((await post(body)).status).toBe(400);
@@ -454,6 +467,22 @@ describe('app scope', () => {
     }
     expect(await new CatchFnService({ db: withoutCase(db), app: 'shop' }).cleanup(1)).toBe(2);
   });
+
+  it.each([['a list', ['a']], ['null', null], ['left out', undefined]])(
+    'deletes no old report of another application that takes the id of a row whose tags are %s', async (_name, tags) => {
+      await db.create({ model: 'catchfn_bugs', data: { ...report, app: 'shop', receivedAt: 0, ...(tags !== undefined && { tags }) } });
+      const old = withoutCase(db);
+      const reused = {
+        ...old,
+        deleteMany: async (params) => {
+          await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
+          await new CatchFnService({ db, app: 'SHOP', now: () => 0 }).createBug(report);
+          return old.deleteMany(params);
+        },
+      } as Adapter;
+      expect(await new CatchFnService({ db: reused, app: 'shop' }).cleanup(1)).toBe(0);
+      expect(await rows()).toMatchObject([{ id: report.id, app: 'SHOP' }]);
+    });
 
   it('cleans up every old report while another cleanup deletes some', async () => {
     const shared = withoutCase(db);

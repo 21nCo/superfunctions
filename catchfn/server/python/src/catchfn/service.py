@@ -92,6 +92,19 @@ def _fits_column(value: str) -> bool:
     return len(value) <= 200 and not re.search("[\x00\ud800-\udfff]", value)
 
 
+def _check_numbers(value: Any) -> None:
+    """JSON has no infinity, which is how Python reads a number that is too large, such as
+    1e400. Pydantic would store it as null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Number is too large")
+    if isinstance(value, dict):
+        value = value.values()
+    elif not isinstance(value, (list, tuple, set, frozenset)):
+        return
+    for item in value:
+        _check_numbers(item)
+
+
 def _check_columns(report: BugReportEvent) -> None:
     """Takes the redacted report: a replacement can be longer than what it replaces."""
     for field, value in (
@@ -114,6 +127,16 @@ def _app_key(app: str) -> str:
     """Starts the `tags` column of every new row: the app name, exact under every
     collation, as the TypeScript server writes it. No tag filter matches it."""
     return f"|app:{app.encode().hex()}|"
+
+
+def _same_row(tags: Any) -> tuple[str, str | None]:
+    """The column and value that match a stored row by the `tags` it was read with, and no
+    new row of another application: that one starts with its own app key. Rows from before
+    the key can hold nothing, or a list from before the payload column, which not every
+    database can compare. New rows always have both."""
+    if isinstance(tags, str):
+        return "tags", tags
+    return ("tags" if tags is None else "payload"), None
 
 
 def _stored_report(row: dict[str, Any]) -> BugReportEvent:
@@ -241,6 +264,7 @@ class CatchFnService:
     async def create_bug(self, report: BugReportEvent) -> BugReportEvent:
         _check_report(report)
         try:
+            _check_numbers(report.model_dump(exclude_unset=True))
             value = _redact_report(
                 report.model_dump(
                     mode="json", exclude_unset=True, exclude={"receivedAt"}
@@ -409,7 +433,7 @@ class CatchFnService:
             return await self.db.delete_many(
                 DeleteManyParams(model=self.table_name, where=where)
             )
-        found: dict[str | None, list[str]] = {}
+        found: dict[tuple[str, str | None], list[str]] = {}
         # Pages follow the last id: an offset would skip rows when another cleanup
         # deletes some meanwhile.
         after: list[WhereClause] = []
@@ -425,26 +449,25 @@ class CatchFnService:
             )
             for row in page:
                 if self._owns(row):
-                    # Rows from before the app key can hold a list or nothing, which
-                    # no clause can match.
-                    key = row["tags"] if isinstance(row["tags"], str) else None
-                    found.setdefault(key, []).append(row["id"])
+                    # An adapter may leave out a column that an old row never had.
+                    found.setdefault(_same_row(row.get("tags")), []).append(row["id"])
             if len(page) < _SCAN_PAGE:
                 break
             after = [
                 WhereClause(field="id", operator=Operator.GT, value=page[-1]["id"])
             ]
         deleted = 0
-        for tags, ids in found.items():
+        for (field, value), ids in found.items():
             # An id can be freed and taken by a new report. The delete itself checks that
-            # the row is still old and, through the app key in `tags`, still this app's.
-            same = list(where)
-            if tags is not None:
-                same.append(WhereClause(field="tags", value=tags))
+            # the row is still old and still this application's.
+            operator = Operator.IS_NULL if value is None else Operator.EQ
+            same = WhereClause(field=field, operator=operator, value=value)
             for start in range(0, len(ids), _SCAN_PAGE):
                 batch = ids[start : start + _SCAN_PAGE]
                 clause = WhereClause(field="id", operator=Operator.IN, value=batch)
                 deleted += await self.db.delete_many(
-                    DeleteManyParams(model=self.table_name, where=[*same, clause])
+                    DeleteManyParams(
+                        model=self.table_name, where=[*where, same, clause]
+                    )
                 )
         return deleted

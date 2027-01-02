@@ -99,7 +99,7 @@ function redactValue(value: unknown, field: string, depth: number): unknown {
     const headers = HEADER_FIELDS.has(field) ? { ...value, ...redactHeaders(value as Record<string, string>) } : value;
     return redactRecord(headers, depth + 1);
   }
-  // No JSON value (a Date, an Error, NaN): store the form the collectors give it.
+  // No JSON value (a Date, an Error): store the form the collectors give it.
   return redactValue(safeSerialize(value), field, depth + 1);
 }
 

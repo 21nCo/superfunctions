@@ -60,6 +60,16 @@ const tagKey = (tag: string) => `|${hex(tag)}|`;
  */
 const appKey = (app: string) => `|app:${hex(app)}|`;
 
+/**
+ * Matches a stored row by the `tags` it was read with, and no new row of another application:
+ * that one starts with its own app key. Rows from before the key can hold nothing, or a list
+ * from before the payload column, which not every database can compare. New rows always have both.
+ */
+function sameRow(tags: unknown): WhereClause {
+  if (typeof tags === 'string') return { field: 'tags', operator: 'eq', value: tags };
+  return { field: tags == null ? 'tags' : 'payload', operator: 'eq', value: null };
+}
+
 /** Rows written before the payload column existed hold the report's fields directly. */
 function legacyReport(row: StoredBug): BugReportEvent {
   const { receivedAt: _receivedAt, payload: _payload, issueId: _issueId, app, tags, ...fields } = row;
@@ -123,7 +133,7 @@ function parseReport(input: unknown): BugReportEvent {
     if (error instanceof ReportDepthError) throw new CatchFnValidationError(error.message);
     throw error;
   }
-  // Both servers store the report as UTF-8 text.
+  // Both servers store the report as JSON in UTF-8 text.
   if (!isWellFormed(report)) throw new CatchFnValidationError('Invalid bug report');
   // A replacement can break a field's type, and then the Python server could not read the row.
   if (!reportSchema.safeParse(redacted).success) throw new CatchFnValidationError('Invalid bug report');
@@ -268,7 +278,7 @@ export class CatchFnService {
     const before = Math.floor(this.now() - retentionDays * 86400000);
     const where = this.scope([{ field: 'receivedAt', operator: 'lt', value: before }]);
     if (this.scopeIsExact()) return this.db.deleteMany({ model, where });
-    const found = new Map<unknown, unknown[]>();
+    const found = new Map<string, { same: WhereClause; ids: unknown[] }>();
     // Pages follow the last id: an offset would skip rows when another cleanup deletes some meanwhile.
     for (let after: WhereClause[] = [], more = true; more;) {
       const rows = await this.find({
@@ -278,23 +288,22 @@ export class CatchFnService {
         limit: SCAN_PAGE,
       });
       for (const { id, tags } of rows.filter((row) => this.owns(row))) {
-        // Rows from before the app key can hold a list or nothing, which no clause can match.
-        const key = typeof tags === 'string' ? tags : undefined;
-        const ids = found.get(key);
-        if (ids) ids.push(id);
-        else found.set(key, [id]);
+        const same = sameRow(tags);
+        const key = JSON.stringify(same);
+        const group = found.get(key);
+        if (group) group.ids.push(id);
+        else found.set(key, { same, ids: [id] });
       }
       more = rows.length === SCAN_PAGE;
       after = [{ field: 'id', operator: 'gt', value: rows.at(-1)?.id }];
     }
     let deleted = 0;
-    for (const [tags, ids] of found) {
+    for (const { same, ids } of found.values()) {
       // An id can be freed and taken by a new report in between. The delete itself checks that
-      // the row is still old and, through the app key in `tags`, still this application's.
-      const same: WhereClause[] = tags === undefined ? where : [...where, { field: 'tags', operator: 'eq', value: tags }];
+      // the row is still old and still this application's.
       for (let start = 0; start < ids.length; start += SCAN_PAGE) {
         const value = ids.slice(start, start + SCAN_PAGE);
-        deleted += await this.db.deleteMany({ model, where: [...same, { field: 'id', operator: 'in', value }] });
+        deleted += await this.db.deleteMany({ model, where: [...where, same, { field: 'id', operator: 'in', value }] });
       }
     }
     return deleted;

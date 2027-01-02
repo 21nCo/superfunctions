@@ -150,6 +150,24 @@ async def test_invalid_fields_store_nothing(adapter, engine, change):
     assert rows(engine) == []
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        '"metadata":{"total":1e400}',
+        '"metadata":{"token":1e400}',
+        '"extra":[-1e400]',
+        '"app":{"name":"shop","build":1e400}',
+    ],
+)
+async def test_a_number_too_large_to_keep_stores_nothing(adapter, engine, field):
+    call = caller(CatchFnService(adapter))
+    body = f"{json.dumps(REPORT)[:-1]},{field}}}"
+    assert (await call("POST", "/bugs", body.encode()))[0] == 400
+    assert rows(engine) == []
+    kept = body.replace("1e400", "1e300").encode()
+    assert (await call("POST", "/bugs", kept))[0] == 201
+
+
 @pytest.mark.parametrize("value", ["x" * 201, GROWING, "a\x00", "shop\ud800"])
 @pytest.mark.parametrize("field", ["id", "app", "sessionId", "replayId", "integration"])
 async def test_values_a_column_cannot_hold_store_nothing(adapter, engine, field, value):
@@ -625,6 +643,49 @@ async def test_cleanup_deletes_rows_whose_tags_are_a_list_or_missing(
 
     monkeypatch.setattr(caseless, "find_many", decoded)
     assert await CatchFnService(caseless, app="shop").cleanup(1) == 2
+
+
+def reading_tags(adapter, monkeypatch, tags):
+    """Old rows come back with these tags; `...` leaves the column out."""
+    find_many = adapter.find_many
+
+    async def read(params):
+        page = await find_many(params)
+        rest = [{k: v for k, v in row.items() if k != "tags"} for row in page]
+        return rest if tags is ... else [{**row, "tags": tags} for row in rest]
+
+    monkeypatch.setattr(adapter, "find_many", read)
+
+
+@pytest.mark.parametrize("tags", [["a"], None, ...])
+async def test_cleanup_deletes_a_row_from_before_the_app_key(
+    caseless, monkeypatch, tags
+):
+    row = {"id": "one", "app": "shop", "timestamp": 1, "receivedAt": 0}
+    await caseless.create(CreateParams(model="catchfn_bugs", data=row))
+    reading_tags(caseless, monkeypatch, tags)
+    assert await CatchFnService(caseless, app="shop").cleanup(1) == 1
+
+
+@pytest.mark.parametrize("tags", [["a"], None, ...])
+async def test_cleanup_keeps_a_report_of_another_app_that_takes_an_old_rows_id(
+    caseless, monkeypatch, tags
+):
+    row = {"id": "one", "app": "shop", "timestamp": 1, "receivedAt": 0}
+    await caseless.create(CreateParams(model="catchfn_bugs", data=row))
+    reading_tags(caseless, monkeypatch, tags)
+    delete_many = caseless.delete_many
+
+    async def reused(params):
+        where = [WhereClause(field="id", value="one")]
+        await caseless.delete(DeleteParams(model="catchfn_bugs", where=where))
+        behind = CatchFnService(caseless, app="SHOP", now=lambda: 0)
+        await behind.create_bug(report())
+        return await delete_many(params)
+
+    monkeypatch.setattr(caseless, "delete_many", reused)
+    assert await CatchFnService(caseless, app="shop").cleanup(1) == 0
+    assert await CatchFnService(caseless, app="SHOP").get_bug("one") is not None
 
 
 async def test_cleanup_reaches_every_row_while_another_one_deletes(
