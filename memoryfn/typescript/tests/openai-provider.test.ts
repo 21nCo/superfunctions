@@ -272,7 +272,7 @@ describe('memoryfn OpenAI settings', () => {
     await check;
   });
 
-  it.each([408, 409, 429, 500])('surfaces the first HTTP %i when OpenAI vetoes retries', async (status) => {
+  it.each([408, 409, 429, 500, 503])('surfaces the first HTTP %i when OpenAI vetoes retries', async (status) => {
     const body = { error: { message: 'Do not retry this request' } };
     const answer = () => Response.json(body, { status, headers: { 'x-should-retry': 'false' } });
     createEmbedding.mockImplementation(answer);
@@ -284,23 +284,8 @@ describe('memoryfn OpenAI settings', () => {
     ]);
     const rejected = { status: 'rejected', reason: { status, metadata: { body } } };
     expect(results).toMatchObject([rejected, rejected]);
-    expect(createEmbedding).toHaveBeenCalledTimes(1);
-    expect(createCompletion).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([409, 503])('preserves the first HTTP %i as a LangFn error when both endpoints veto a retry', async (status) => {
-    const answer = () => Response.json({}, { status, headers: { 'x-should-retry': 'false' } });
-    createEmbedding.mockImplementation(answer);
-    createCompletion.mockImplementation(answer);
-    const memory = memoryWithOpenAI();
-
-    const results = await Promise.allSettled([
-      memory.search({ ...scope, q: 'Find a fact.' }),
-      memory.add({ ...scope, content: 'Extract a fact.' }),
-    ]);
     for (const result of results) {
-      expect(result).toMatchObject({ status: 'rejected', reason: expect.any(LangFnError) });
-      expect(result).toMatchObject({ reason: { status } });
+      expect(result).toMatchObject({ reason: expect.any(LangFnError) });
     }
     expect(createEmbedding).toHaveBeenCalledTimes(1);
     expect(createCompletion).toHaveBeenCalledTimes(1);
