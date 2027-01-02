@@ -101,13 +101,12 @@ const SENSITIVE_METRIC_FIELDS = {
   workerColo: /^[A-Za-z0-9-]{1,16}$/,
   accountRegion: isRegionId
 } as const satisfies Partial<Record<keyof AuthFnClientRequestMetric, TextCheck>>;
-export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
+export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consentClient = Symbol()) {
   const fetchImpl = options.fetch ?? fetch;
   const baseUrl = (options.baseUrl ?? '/auth').replace(/\/$/, '');
   const credentials = options.credentials ?? 'include';
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
   const cookiePrefix = options.cookiePrefix?.trim();
-  const consentClient = Symbol();
   const resolveBearerToken = async (): Promise<string | undefined> => {
     if (!options.bearerToken) {
       return undefined;
@@ -151,7 +150,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       const url = `${baseUrl}${request.path}`;
       const loadConsent = request.method === 'GET' && request.oauthConsent;
       const endpoint = request.oauthConsent ? resolveAsFetch(url) ?? url : url;
-      const fetchUrl = loadConsent ? `${endpoint}?${loadConsent}` : endpoint;
+      const query = loadConsent ? `?${loadConsent}` : '';
+      // An own fetch may send a relative address elsewhere than the page would.
+      const fetchUrl = (options.fetch ? url : endpoint) + query;
       const decisionParams = request.method === 'POST' && request.oauthConsent;
       const loaded = decisionParams ? consentSessions.get(decisionParams) : undefined;
       if (decisionParams && loaded?.client !== consentClient) {
@@ -258,7 +259,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
             retryable: false,
             details: {
               ...details,
-              ...(loadConsent ? { authorizationUrl: fetchUrl } : {}),
+              ...(loadConsent ? { authorizationUrl: endpoint + query } : {}),
               ...(!request.oauthConsent && location ? { redirectTo: location } : {})
             }
           },

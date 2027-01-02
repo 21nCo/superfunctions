@@ -24,9 +24,10 @@ export function createAuthFnClient(options: AuthFnClientOptions = {}) {
  */
 export function createAuthFnClientWithReuse(
   options: AuthFnClientOptions,
-  reuse: SessionReuse | undefined
+  reuse: SessionReuse | undefined,
+  consentClient?: symbol
 ): BuiltInAuthFnClient {
-  const plainHttp = createAuthFnHttpClient(options);
+  const plainHttp = createAuthFnHttpClient(options, consentClient);
   const http = reuse ? reuse.guard(plainHttp) : plainHttp;
   const sessionSource = reuse ? createSessionSource(options) : undefined;
 

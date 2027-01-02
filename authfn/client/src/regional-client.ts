@@ -39,6 +39,7 @@ export function createAuthFnRegionalClient(
   const activeChallenges = new Set<{ challengeId: string; regionId: string }>();
   // One state for all regions, so that a change made in one drops an answer from another.
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
+  const consentClient = Symbol();
   let currentRegionId = options.defaultRegionId;
 
   const clientFor = (regionId: string): ReturnType<typeof createAuthFnClientWithReuse> => {
@@ -50,7 +51,7 @@ export function createAuthFnRegionalClient(
     const client = createAuthFnClientWithReuse({
       ...(options.clientOptions ?? {}),
       baseUrl: options.resolveBaseUrl(regionId)
-    }, reuse);
+    }, reuse, consentClient);
     clients.set(regionId, client);
     return client;
   };
