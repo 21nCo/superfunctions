@@ -688,8 +688,9 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
         await backoff(attempt);
         continue;
       }
-      const mayRepeat = isRetryable(response, text, inspectOkBody) &&
-        (!options.onlyRetryRefused || isThrottled(response, text));
+      const mayRepeat = options.onlyRetryRefused
+        ? !response.ok && isThrottled(response, text)
+        : isRetryable(response, text, inspectOkBody);
       if (lastAttempt || !mayRepeat) {
         return { response, text };
       }

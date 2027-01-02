@@ -908,6 +908,7 @@ describe('@superfunctions/storage-r2', () => {
       ['HTTP 429 TooManyRequests', failed(429, 'TooManyRequests')],
       ['HTTP 503 SlowDown', failed(503, 'SlowDown')],
       ['HTTP 400 ThrottlingException', failed(400, 'ThrottlingException')],
+      ['HTTP 404 SlowDown', failed(404, 'SlowDown')],
     ])('repeats a delete refused with %s', async (_name, refusal) => {
       expect(await runDelete([refusal, deleted])).toEqual({ error: undefined, requests: 2 });
       const refused = await runDelete([refusal]);

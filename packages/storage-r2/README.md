@@ -203,7 +203,7 @@ in `resultUnknown` what you can conclude:
 try {
   await storage.deleteObject({ key });
 } catch (error) {
-  const refused = (error as { resultUnknown?: boolean }).resultUnknown === false;
+  const refused = (error as { resultUnknown?: boolean } | undefined)?.resultUnknown === false;
   // Unless `refused`, the delete may still happen.
 }
 ```
