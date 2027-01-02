@@ -13,7 +13,11 @@ const stepMs = 30_000;
 /** A signed-in client of an in-memory AuthFn server, and a model with a requested secret. */
 async function setup() {
   let now = new Date('2026-03-25T00:00:00.000Z');
-  const network = { loseAnswer: false, lostAnswer: undefined as unknown, nameEnrollment: true };
+  const network = {
+    loseAnswer: false, lostAnswer: undefined as unknown, nameEnrollment: true,
+    /** Runs once, right after the next session answer. */
+    afterSession: undefined as (() => void) | undefined
+  };
   const database = memoryAdapter({ debug: false });
   const { router } = createTestServer({
     database,
@@ -23,7 +27,7 @@ async function setup() {
       twoFactor: { now: () => now, recoveryCodeCount: 2, encryptionKeyResolver: () => Buffer.alloc(32, 7) }
     }
   });
-  const cookies = createCookieJar();
+  let cookies = createCookieJar();
   const client = createAuthFnClient({
     baseUrl: 'https://account.example.test/auth',
     cookieAccessor: () => cookies.header(),
@@ -35,6 +39,11 @@ async function setup() {
       if (network.loseAnswer) {
         network.lostAnswer = await response.json();
         throw new Error('test-lost-answer');
+      }
+      if (String(input).endsWith('/session')) {
+        const { afterSession } = network;
+        network.afterSession = undefined;
+        afterSession?.();
       }
       if (!network.nameEnrollment && String(input).endsWith('/2fa/confirm')) {
         // The Python server answers without the enrollment id.
@@ -57,7 +66,13 @@ async function setup() {
     currentCode: (from?: string) => codeAt(0, from),
     /** The server also accepts the codes of the neighbouring time steps. */
     acceptedCodes: () => [-stepMs, 0, stepMs].map((offset) => codeAt(offset)),
-    advance: (ms: number) => { now = new Date(now.getTime() + ms); }
+    advance: (ms: number) => { now = new Date(now.getTime() + ms); },
+    /** Signs in as whoever these cookies belong to, and returns the cookies used before. */
+    useCookies: (next: typeof cookies) => {
+      const previous = cookies;
+      cookies = next;
+      return previous;
+    }
   };
 }
 
@@ -137,6 +152,26 @@ describe('two-factor enrollment model against an AuthFn server', () => {
     expect(model.getState()).toEqual({ step: 'start', pending: false, error: 'enrollment-not-found', mayBeEnabled: true });
     expect(model.getSetup()).toBeNull();
     expect(model.getRecoveryCodes()).toBeNull();
+  });
+
+  it('never shows the codes of an account that was signed in only while the secret was requested', async () => {
+    const { client, model: own, network, currentCode, advance, useCookies } = await setup();
+    await own.confirm(currentCode());
+    expect(own.getState().step).toBe('recovery-codes');
+    const account = useCookies(createCookieJar());
+    expect((await client.signUpWithPassword({ ...credentials, email: 'other-user@example.test' })).ok).toBe(true);
+    const otherAccount = useCookies(account);
+
+    network.nameEnrollment = false;
+    network.afterSession = () => useCookies(otherAccount);
+    const model = createAuthFnTwoFactorEnrollmentModel(client);
+    await model.start();
+    useCookies(account);
+    advance(stepMs);
+    await model.confirm(currentCode());
+    expect(model.getRecoveryCodes()).toBeNull();
+    expect(model.getSetup()).toBeNull();
+    expect(model.getState()).toEqual({ step: 'start', pending: false, error: 'request-failed', mayBeEnabled: false });
   });
 
   it('shows the recovery codes when the answer does not name the enrollment', async () => {

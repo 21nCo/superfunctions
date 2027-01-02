@@ -319,6 +319,32 @@ describe('AuthFn two-factor enrollment store', () => {
   });
 
   it.each([
+    ['another account is signed in', () => signedInAs('test-other-user')],
+    ['nobody is signed in', () => signedInAs(null)],
+    ['the session cannot be read', () => failure('TEST_UNKNOWN_ERROR')],
+    ['reading the session fails', () => Promise.reject(new TypeError('test-network-error'))]
+  ])('drops a new secret when %s once it arrives', async (_case, response) => {
+    const { store, readSession, start } = setup();
+    readSession.mockResolvedValueOnce(signedInAs('test-user')).mockImplementationOnce(async () => response());
+    await start();
+    expect(get(store)).toEqual({ step: 'start', pending: false, error: 'request-failed', mayBeEnabled: false });
+    expect(store.getSetup()).toBeNull();
+    await start();
+    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
+  });
+
+  it('keeps nothing when abandoned while the account of a new secret is checked', async () => {
+    const { store, readSession, start } = setup();
+    readSession.mockResolvedValueOnce(signedInAs('test-user')).mockImplementationOnce(async () => {
+      store.abandon();
+      return signedInAs('test-user');
+    });
+    await start();
+    expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: false });
+    expect(store.getSetup()).toBeNull();
+  });
+
+  it.each([
     ['two-factor is already on', () => failure('AUTHFN_CONFLICT'), 'already-enabled'],
     ['the app does not allow it', () => failure('AUTHFN_2FA_ENROLLMENT_FORBIDDEN'), 'not-allowed'],
     ['the user is signed out', () => failure('AUTHFN_UNAUTHENTICATED'), 'signed-out'],
@@ -398,6 +424,19 @@ describe('AuthFn two-factor enrollment store', () => {
       expect(store.getRecoveryCodes()).toBeNull();
       await confirm(confirmedUnnamed());
       expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+    });
+
+    it('does not read the session after it was abandoned', async () => {
+      const { store, readSession, start, holdRequest } = setup();
+      await start();
+      const answer = holdRequest();
+      const confirming = store.confirm(code);
+      store.abandon();
+      readSession.mockClear();
+      answer(confirmedUnnamed());
+      await confirming;
+      expect(readSession).not.toHaveBeenCalled();
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: true });
     });
 
     it('shows nothing when abandoned while the account is checked', async () => {
