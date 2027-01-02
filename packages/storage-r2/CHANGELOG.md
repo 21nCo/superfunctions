@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `deleteObject` with S3 credentials no longer repeats a delete whose result is unknown: after a network error, a timeout, or an HTTP 5xx without a throttling code it sends no second request, because the first may still arrive. It still repeats a delete that R2 refused with HTTP 429 or a throttling code. All other operations keep their retries.
-- The errors of that `deleteObject` have a field `resultUnknown`: `true` when the delete may have happened or may still happen, `false` when R2 refused it.
+- The errors of that `deleteObject` have a field `resultUnknown`: `true` when the delete may have happened or may still happen, `false` when R2 refused it. Treat an error without the field as unknown.
 - `R2RequestError` reports the `Key` and `UploadId` an S3 error names, or `null` when that is not certain (it cannot be read, the response names another bucket, the response names something but its code cannot be read, or it names none and its code is not plain text), so an answer about another object or upload is not taken as an answer about yours.
 - S3 error fields wrapped in CDATA are read, and an empty `Code`, `Message` or `RequestId` counts as missing.
 

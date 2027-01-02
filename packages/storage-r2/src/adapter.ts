@@ -117,7 +117,7 @@ export class R2RequestError extends Error {
   readonly $metadata: { httpStatusCode: number; requestId?: string };
   readonly Key?: string | null;
   readonly UploadId?: string | null;
-  readonly resultUnknown?: boolean;
+  declare readonly resultUnknown?: boolean;
 
   constructor(
     operation: string,
@@ -636,9 +636,16 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     return RETRYABLE_CODES.has(readS3Document(body).text('Code') ?? '');
   }
 
-  /** True when a failed response says that R2 refused the request for its rate. An unclear code says nothing. */
-  function isThrottled(response: Response, text = ''): boolean {
-    return response.status === 429 || THROTTLING_CODES.has(readS3Document(text).identifier('Code') ?? '');
+  /** True when a failed response says that R2 refused the request for its rate. A timeout or an unclear code does not. */
+  function isThrottled({ status }: Response, text = ''): boolean {
+    return status === 429 || (status !== 408 && THROTTLING_CODES.has(readS3Document(text).identifier('Code') ?? ''));
+  }
+
+  /** True when a failed response says that R2 did not carry out the request. */
+  function isRefused(response: Response, text = ''): boolean {
+    const { status } = response;
+    return isThrottled(response, text) ||
+      (status >= 300 && status < 500 && status !== 408 && !RETRYABLE_CODES.has(readS3Document(text).text('Code') ?? ''));
   }
 
   function backoff(attempt: number, status?: number): Promise<void> {
@@ -764,8 +771,7 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     async deleteObject(input: { key: string }): Promise<void> {
       const { response, text } = await send('DELETE', objectUrl(input.key), { onlyRetryRefused: true });
       if (!response.ok) {
-        const resultUnknown = (isRetryable(response, text, false) || response.status === 408) && !isThrottled(response, text);
-        throw Object.assign(toError('DeleteObject', response, text ?? ''), { resultUnknown });
+        throw Object.assign(toError('DeleteObject', response, text ?? ''), { resultUnknown: !isRefused(response, text) });
       }
       await response.body?.cancel();
     },

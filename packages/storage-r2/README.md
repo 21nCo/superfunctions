@@ -188,7 +188,7 @@ in `resultUnknown` what you can conclude:
 | --- | --- | --- |
 | HTTP 429, or a throttling code (`SlowDown`, `Throttling`, `TooManyRequests`, ...) | yes, up to `maxAttempts` | `false` |
 | Network error, timeout, abort, or an error response that breaks off | no | `true` |
-| HTTP 408, `RequestTimeout`, or a 5xx without a readable throttling code (also `InternalError` and `ServiceUnavailable`) | no | `true` |
+| HTTP 408, a 5xx without a readable throttling code, or the codes `RequestTimeout`, `InternalError` and `ServiceUnavailable` | no | `true` |
 | Any other error response, such as 403 `AccessDenied` | no | `false` |
 
 - `true`: the object may be there or gone, and the delete may still happen.

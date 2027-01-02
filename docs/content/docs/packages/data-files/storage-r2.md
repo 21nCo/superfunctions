@@ -57,6 +57,6 @@ For the S3 API, supply `accountId`, `bucket`, `accessKeyId`, and `secretAccessKe
 
 ## When a delete fails
 
-With S3 credentials, `deleteObject` repeats a request only after R2 refused it with HTTP 429 or a throttling code. The error it throws has the field `resultUnknown`. `true` means that the delete may have happened or may still happen, for example after a network error or an HTTP 500. Network errors and aborts keep their class and message and get the field too. `false` means that R2 refused every request of the call. Treat an error without the field as unknown.
+With S3 credentials, `deleteObject` repeats a request only after R2 refused it with HTTP 429 or a throttling code. Its errors say what you can conclude in the field `resultUnknown`. `true` means that the delete may have happened or may still happen, for example after a network error or an HTTP 500. Network errors and aborts keep their class and message and get the field too, unless the error object takes no new field. `false` means that R2 refused every request of the call. Treat an error without the field as unknown.
 
 See [Cloudflare's R2 documentation](https://developers.cloudflare.com/r2/) for bucket setup and the [storage reference](/docs/packages/data-files/storage) for checking capabilities before a transfer.

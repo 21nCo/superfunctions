@@ -888,7 +888,10 @@ describe('@superfunctions/storage-r2', () => {
       ['HTTP 503 ServiceUnavailable', failed(503, 'ServiceUnavailable'), { statusCode: 503, name: 'ServiceUnavailable' }],
       ['HTTP 504', failed(504), { statusCode: 504 }],
       ['HTTP 408', failed(408), { statusCode: 408 }],
+      ['HTTP 408 SlowDown', failed(408, 'SlowDown'), { statusCode: 408 }],
       ['HTTP 400 RequestTimeout', failed(400, 'RequestTimeout'), { statusCode: 400, name: 'RequestTimeout' }],
+      ['HTTP 404 RequestTimeout', failed(404, 'RequestTimeout'), { statusCode: 404, name: 'RequestTimeout' }],
+      ['a response without a status', () => Response.error(), { statusCode: 0 }],
       [
         'HTTP 503 with contradictory codes',
         () => new Response('<Error><Code>SlowDown</Code><Code>InternalError</Code></Error>', { status: 503 }),
@@ -938,7 +941,7 @@ describe('@superfunctions/storage-r2', () => {
           .abortMultipartUpload!({ key: 'k', uploadId: 'u' })
           .catch((reason: unknown) => reason);
         expect(requests).toHaveLength(3);
-        expect((error as { resultUnknown?: boolean }).resultUnknown).toBeUndefined();
+        expect(error).not.toHaveProperty('resultUnknown');
       }
     });
   });
