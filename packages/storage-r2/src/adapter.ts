@@ -55,7 +55,7 @@ interface R2S3Options {
   region?: string;
   /** Custom fetch implementation. Defaults to the global `fetch`, resolved per call. */
   fetch?: R2Fetch;
-  /** Retry policy for transient failures. Defaults to 3 attempts. */
+  /** Retry policy for transient failures. Defaults to 3 attempts. `deleteObject` repeats only a refused request. */
   retry?: R2RetryOptions;
 }
 
@@ -80,6 +80,8 @@ export type R2CheckedWriteStorageConfig = (
  * Bounded retry for transient failures: network errors (including a response
  * body that fails mid-read), HTTP 5xx and 429, S3 throttling and timeout error
  * codes, and a completion that reports such an error inside a 200 response.
+ * `deleteObject` repeats only what R2 refused, with HTTP 429 or a throttling
+ * code: after any other failure the first request may still be under way.
  * Each attempt is signed afresh. Delays use full jitter: a random wait up to
  * `baseDelayMs * 2^(attempt - 1)` (five times the base for 429 and 503),
  * capped at `maxDelayMs`.
@@ -104,12 +106,18 @@ export interface R2RetryOptions {
  * its code cannot be read, or it names none and its code is not plain text
  * (for example CDATA). Never take `null` as an answer
  * about the object or upload you asked for.
+ *
+ * `resultUnknown` is set by `deleteObject` only. `true`: R2 may have carried
+ * out the delete or may still do so. `false`: R2 refused every request of the
+ * call. A network error or abort that `deleteObject` rethrows carries `true`
+ * as well, unless the error object takes no new field.
  */
 export class R2RequestError extends Error {
   readonly statusCode: number;
   readonly $metadata: { httpStatusCode: number; requestId?: string };
   readonly Key?: string | null;
   readonly UploadId?: string | null;
+  readonly resultUnknown?: boolean;
 
   constructor(
     operation: string,
@@ -343,11 +351,8 @@ function xmlRootName(xml: string): string | undefined {
   return /^<(?:[A-Za-z_][\w.-]*:)?([A-Za-z_][\w.-]*)[\s/>]/.exec(body)?.[1];
 }
 
-// S3 error codes worth retrying whatever the HTTP status (the SDK's throttling
-// and transient codes, plus the server-side codes S3 can embed in a 200).
-const RETRYABLE_CODES = new Set([
-  'InternalError',
-  'ServiceUnavailable',
+// S3 error codes that say the request was refused, not carried out.
+const THROTTLING_CODES = new Set([
   'SlowDown',
   'Throttling',
   'ThrottlingException',
@@ -357,6 +362,14 @@ const RETRYABLE_CODES = new Set([
   'RequestLimitExceeded',
   'TooManyRequests',
   'TooManyRequestsException',
+]);
+
+// S3 error codes worth retrying whatever the HTTP status (the SDK's throttling
+// and transient codes, plus the server-side codes S3 can embed in a 200).
+const RETRYABLE_CODES = new Set([
+  ...THROTTLING_CODES,
+  'InternalError',
+  'ServiceUnavailable',
   'RequestTimeout',
   'RequestTimeoutException',
 ]);
@@ -598,6 +611,11 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     readBody?: boolean;
     /** Also retry a 200 whose body is an S3 error document with a retryable code. Implies `readBody`. */
     inspectOkBody?: boolean;
+    /**
+     * Repeat only a request that R2 refused, and mark a transport failure with
+     * `resultUnknown`. For a request that must not arrive late.
+     */
+    onlyRetryRefused?: boolean;
   }
 
   interface SendResult {
@@ -618,6 +636,11 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     return RETRYABLE_CODES.has(readS3Document(body).text('Code') ?? '');
   }
 
+  /** True when a failed response says that R2 refused the request for its rate. An unclear code says nothing. */
+  function isThrottled(response: Response, text = ''): boolean {
+    return response.status === 429 || THROTTLING_CODES.has(readS3Document(text).identifier('Code') ?? '');
+  }
+
   function backoff(attempt: number, status?: number): Promise<void> {
     const base = status === 429 || status === 503 ? retry.baseDelayMs * 5 : retry.baseDelayMs;
     const delay = Math.random() * Math.min(retry.maxDelayMs, base * 2 ** (attempt - 1));
@@ -632,7 +655,7 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
    * Only a successful response whose body belongs to the caller leaves the
    * loop unread. Returns the first non-retryable response, or the last one
    * once attempts run out; a transport failure on the last attempt, or any
-   * abort, is thrown.
+   * abort, is thrown. With `onlyRetryRefused`, so is every transport failure.
    */
   async function send(method: string, url: string, options: SendOptions = {}): Promise<SendResult> {
     const payloadHash = options.body === undefined ? undefined : await sha256Hex(options.body);
@@ -649,11 +672,18 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
         // Error documents and the results the adapter parses are small.
         if (readOkBody || !response.ok) text = await response.text();
       } catch (error) {
+        if (options.onlyRetryRefused) {
+          // `Reflect.set` leaves a frozen error as it is. The caller gets the error `fetch` raised either way.
+          if (typeof error === 'object' && error !== null) Reflect.set(error, 'resultUnknown', true);
+          throw error;
+        }
         if (lastAttempt || isAbortError(error)) throw error;
         await backoff(attempt);
         continue;
       }
-      if (lastAttempt || !isRetryable(response, text, inspectOkBody)) {
+      const mayRepeat = isRetryable(response, text, inspectOkBody) &&
+        (!options.onlyRetryRefused || isThrottled(response, text));
+      if (lastAttempt || !mayRepeat) {
         return { response, text };
       }
       await backoff(attempt, response.status);
@@ -732,7 +762,11 @@ function createS3Adapter(config: R2S3Config): R2StorageAdapter {
     },
 
     async deleteObject(input: { key: string }): Promise<void> {
-      const { response } = await sendOk('DeleteObject', 'DELETE', objectUrl(input.key));
+      const { response, text } = await send('DELETE', objectUrl(input.key), { onlyRetryRefused: true });
+      if (!response.ok) {
+        const resultUnknown = (isRetryable(response, text, false) || response.status === 408) && !isThrottled(response, text);
+        throw Object.assign(toError('DeleteObject', response, text ?? ''), { resultUnknown });
+      }
       await response.body?.cancel();
     },
 
