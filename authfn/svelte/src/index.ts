@@ -14,6 +14,12 @@ export {
   createAuthFnSignUpStore,
   type AuthFnSignUpStore
 } from './sign-up-social-store.js';
+export {
+  createAuthFnPasswordResetStore,
+  createAuthFnPasswordChangeStore,
+  type AuthFnPasswordResetStore,
+  type AuthFnPasswordChangeStore
+} from './password-store.js';
 
 import type { AuthFnClient, AuthFnRegionalClient } from '@authfn/client';
 import { getContext, setContext } from 'svelte';

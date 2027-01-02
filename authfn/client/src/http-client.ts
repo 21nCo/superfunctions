@@ -20,6 +20,8 @@ interface RequestOptions {
   sensitiveBody?: boolean | 'password-change';
   /** Aborts the request; an aborted request settles as a transport error. */
   signal?: AbortSignal;
+  /** Once dispatched, keep the write in flight so session reuse sees it settle. */
+  finishAfterDispatch?: boolean;
 }
 
 const TRANSPORT_FAILURE_MESSAGE = 'AuthFn request failed before a response was received';
@@ -147,7 +149,9 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
       }
 
       let response: Response;
+      const responseSignal = request.finishAfterDispatch ? undefined : request.signal;
       try {
+        request.signal?.throwIfAborted();
         // An abort settles the request without waiting for the credential and never dispatches it.
         const bearerToken = await untilAborted(resolveBearerToken(), request.signal);
         if (bearerToken) {
@@ -161,6 +165,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           }
         }
 
+        const body = serializeBody();
         // An abort that came after the credential (in a microtask the await
         // let run) is checked here too: an aborted request is never dispatched.
         request.signal?.throwIfAborted();
@@ -170,12 +175,12 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
           method: request.method,
           headers,
           credentials,
-          body: serializeBody(),
+          body,
           // A followed 307/308 would resend a sensitive body to the Location
           // target, so such a request stops at the redirect instead.
           ...(request.sensitiveBody ? { redirect: 'manual' as const } : {}),
-          ...(request.signal ? { signal: request.signal } : {})
-        }), request.signal, releaseBody);
+          ...(responseSignal ? { signal: responseSignal } : {})
+        }), responseSignal, releaseBody);
       } catch (error) {
         report?.({
           method: request.method,
@@ -207,10 +212,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
         accountRegion: response.headers.get('x-account-region') ?? undefined
       });
 
-      if (request.signal?.aborted) {
+      if (responseSignal?.aborted) {
         // The metric hook aborted the request: it settles as the abort, on every exit.
         releaseBody(response);
-        return buildTransportError(request.signal.reason);
+        return buildTransportError(responseSignal.reason);
       }
 
       const location = response.headers.get('location');
@@ -241,8 +246,8 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       // A body reader that ignores the signal settles at the abort too, and
       // a body that finished after the abort is not a result.
-      const raw = await untilAborted(response.text(), request.signal);
-      request.signal?.throwIfAborted();
+      const raw = await untilAborted(response.text(), responseSignal);
+      responseSignal?.throwIfAborted();
       if (!raw) {
         if (!response.ok) {
           return {

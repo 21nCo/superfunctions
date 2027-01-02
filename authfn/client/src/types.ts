@@ -199,6 +199,11 @@ export interface AuthFnEnvironment {
   }>;
 }
 
+interface AuthFnAbortableRequestOptions {
+  /** Prevents dispatch if aborted before sending. A request already sent may still apply. */
+  signal?: AbortSignal;
+}
+
 export interface AuthFnClient {
   createTransportAuth(input?: AuthFnTransportAuthOptions): HttpTransportAuthProvider;
   /**
@@ -235,7 +240,7 @@ export interface AuthFnClient {
   }): Promise<AuthFnOtpEnvelope | AuthFnErrorEnvelope>;
   startPasswordReset(input: {
     email: string;
-  }): Promise<AuthFnOtpEnvelope | AuthFnErrorEnvelope>;
+  }, options?: AuthFnAbortableRequestOptions): Promise<AuthFnOtpEnvelope | AuthFnErrorEnvelope>;
   verifyOtp(input: {
     purpose: AuthFnOtpPurpose;
     email: string;
@@ -251,11 +256,12 @@ export interface AuthFnClient {
      */
     requireAccountHolder?: boolean;
   }): Promise<AuthFnSessionEnvelope | AuthFnVerifyOtpEnvelope | AuthFnErrorEnvelope>;
+  /** For the built-in client, the signal prevents dispatch. Once sent, the request runs to settlement. */
   completePasswordReset(input: {
     email: string;
     code: string;
     newPassword: string;
-  }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
+  }, options?: AuthFnAbortableRequestOptions): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
   /**
    * Changes the password of the signed-in account. The account's other
    * sessions end; this one stays.
@@ -269,11 +275,13 @@ export interface AuthFnClient {
    * server's database). It carries no web address: `AUTHFN_REGION_MISMATCH`
    * names the region at most. After an `AUTHFN_NETWORK_ERROR`, or with
    * `details.passwordMayHaveChanged`, the new password may already be active.
+   * For the built-in client, the signal prevents dispatch. Once sent, the
+   * request runs to settlement.
    */
   changePassword?(input: {
     currentPassword: string;
     newPassword: string;
-  }): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
+  }, options?: AuthFnAbortableRequestOptions): Promise<AuthFnSuccessEnvelope<{ passwordUpdated: true; }> | AuthFnErrorEnvelope>;
   startSocialSignIn(input: {
     provider: AuthFnSocialProviderId;
     returnTo?: string;
@@ -371,7 +379,7 @@ export interface AuthFnClient {
   }> | AuthFnErrorEnvelope>;
   lookupRegion(input: {
     identifier: string;
-  }): Promise<AuthFnSuccessEnvelope<AuthFnRegionLookupResult> | AuthFnErrorEnvelope>;
+  }, options?: AuthFnAbortableRequestOptions): Promise<AuthFnSuccessEnvelope<AuthFnRegionLookupResult> | AuthFnErrorEnvelope>;
   getEnvironment(): Promise<AuthFnSuccessEnvelope<AuthFnEnvironment> | AuthFnErrorEnvelope>;
 }
 

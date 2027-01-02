@@ -17,6 +17,17 @@ export {
   type AuthFnSignUpSocialOptions,
   type AuthFnSignUpState
 } from './sign-up-social-model.js';
+export {
+  createAuthFnPasswordResetModel,
+  createAuthFnPasswordChangeModel,
+  type AuthFnPasswordResetClient,
+  type AuthFnPasswordResetModel,
+  type AuthFnPasswordResetState,
+  type AuthFnPasswordChangeModel,
+  type AuthFnPasswordChangeState,
+  type AuthFnPasswordError,
+  type AuthFnPasswordOptions
+} from './password-model.js';
 export { createAuthFnRegionalClient } from './regional-client.js';
 export {
   createAuthFnTransportAuth,

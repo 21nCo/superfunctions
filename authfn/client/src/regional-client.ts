@@ -37,6 +37,10 @@ export function createAuthFnRegionalClient(
   const reuse = createSessionReuse(options.clientOptions?.sessionReuse);
   let currentRegionId = options.defaultRegionId;
 
+  const selectRegion = (regionId: string): void => {
+    currentRegionId = regionId;
+  };
+
   const clientFor = (regionId: string): AuthFnClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient => {
     const existing = clients.get(regionId);
     if (existing) {
@@ -54,6 +58,7 @@ export function createAuthFnRegionalClient(
   const resolveRegion = async (input: {
     identifier: string;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }): Promise<AuthFnCachedRegion | null> => {
     const identifier = normalizeIdentifier(input.identifier);
     if (!input.forceRefresh) {
@@ -63,11 +68,13 @@ export function createAuthFnRegionalClient(
       }
     }
 
-    const lookup = await clientFor(currentRegionId).lookupRegion({ identifier });
+    if (input.signal?.aborted) return null;
+    const lookup = await clientFor(currentRegionId).lookupRegion({ identifier }, { signal: input.signal });
+    if (input.signal?.aborted) return null;
     if (!lookup.ok) {
       const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
       if (mismatch) {
-        await saveRegion(storage, cacheTtlMs, options, mismatch);
+        await saveRegion(storage, cacheTtlMs, options, mismatch, undefined, input.signal);
         return mismatch;
       }
       await storage.delete(identifier);
@@ -82,29 +89,27 @@ export function createAuthFnRegionalClient(
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
     };
-    await saveRegion(storage, cacheTtlMs, options, region);
+    await saveRegion(storage, cacheTtlMs, options, region, undefined, input.signal);
     return region;
   };
 
-  const regionIdForIdentifier = async (identifier: string): Promise<string> => {
-    const region = await resolveRegion({ identifier });
+  const regionIdForIdentifier = async (identifier: string, signal?: AbortSignal): Promise<string> => {
+    const region = await resolveRegion({ identifier, signal });
     return region?.regionId ?? options.defaultRegionId;
   };
 
-  const lookupCurrentRegion = async (identifierInput: string) =>
-    (await lookupCurrentRegionWithMismatch(identifierInput)).lookup;
-
   /** Looks an identifier up, and reports whether a region mismatch redirected the lookup. */
-  const lookupCurrentRegionWithMismatch = async (identifierInput: string) => {
+  const lookupCurrentRegionWithMismatch = async (identifierInput: string, signal?: AbortSignal) => {
     const identifier = normalizeIdentifier(identifierInput);
     const lookupRegionId = currentRegionId;
-    const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier });
+    const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier }, { signal });
+    if (signal?.aborted) return { lookup, mismatch: null };
     if (!lookup.ok) {
       const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
       if (mismatch) {
-        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-        const retry = await clientFor(mismatch.regionId).lookupRegion({ identifier });
-        if (retry.ok) {
+        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId, signal);
+        const retry = await clientFor(mismatch.regionId).lookupRegion({ identifier }, { signal });
+        if (retry.ok && !signal?.aborted) {
           await saveRegion(storage, cacheTtlMs, options, {
             identifier,
             regionId: retry.data.regionId,
@@ -112,7 +117,7 @@ export function createAuthFnRegionalClient(
             domain: retry.data.domain,
             cachedAt: Date.now(),
             expiresAt: Date.now() + cacheTtlMs
-          }, lookupRegionId);
+          }, lookupRegionId, signal);
         }
         return { lookup: retry, mismatch };
       } else {
@@ -128,7 +133,7 @@ export function createAuthFnRegionalClient(
       domain: lookup.data.domain,
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
-    }, lookupRegionId);
+    }, lookupRegionId, signal);
     return { lookup, mismatch: null };
   };
 
@@ -138,7 +143,7 @@ export function createAuthFnRegionalClient(
     preferredRegionId?: string;
   }) => {
     if (input.preferredRegionId) {
-      currentRegionId = input.preferredRegionId;
+      selectRegion(input.preferredRegionId);
     }
 
     const selectedRegionId = currentRegionId;
@@ -188,7 +193,7 @@ export function createAuthFnRegionalClient(
     }
 
     if (input.flow !== 'sign-up') {
-      currentRegionId = lookup.data.regionId;
+      selectRegion(lookup.data.regionId);
     }
 
     return successEmailPreparation({
@@ -215,7 +220,8 @@ export function createAuthFnRegionalClient(
 
   const runWithRegionRetry = async <T extends { ok: true } | AuthFnErrorEnvelope>(
     identifier: string,
-    operation: (client: AuthFnClient) => Promise<T>
+    operation: (client: AuthFnClient) => Promise<T>,
+    signal?: AbortSignal
   ): Promise<T> => {
     const request = async (regionId: string): Promise<T> => {
       const response = await operation(clientFor(regionId));
@@ -234,18 +240,20 @@ export function createAuthFnRegionalClient(
       return response;
     };
 
-    let regionId = await regionIdForIdentifier(identifier);
+    const regionId = await regionIdForIdentifier(identifier, signal);
     const response = await request(regionId);
+    if (signal?.aborted) return response;
     const nextRegion = regionFromMismatch(normalizeIdentifier(identifier), response, cacheTtlMs);
     if (!nextRegion || response.ok) {
-      currentRegionId = regionId;
+      // The cancellable reset code step targets an address without selecting a session region.
+      if (!signal) selectRegion(regionId);
       return response;
     }
 
-    await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId);
-    regionId = nextRegion.regionId;
-    currentRegionId = regionId;
-    return request(regionId);
+    await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId, signal);
+    if (signal?.aborted) return response;
+    if (!signal) selectRegion(nextRegion.regionId);
+    return request(nextRegion.regionId);
   };
 
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
@@ -281,11 +289,11 @@ export function createAuthFnRegionalClient(
         return clientFor(currentRegionId).sendOtp(input);
       }
       const regionId = await regionIdForIdentifier(input.email);
-      currentRegionId = regionId;
+      selectRegion(regionId);
       return clientFor(regionId).sendOtp(input);
     },
-    startPasswordReset: (input) =>
-      runWithRegionRetry(input.email, (client) => client.startPasswordReset(input)),
+    startPasswordReset: (input, requestOptions) =>
+      runWithRegionRetry(input.email, (client) => client.startPasswordReset(input, requestOptions), requestOptions?.signal),
     verifyOtp: async (input) => {
       if (input.purpose !== 'sign-up') {
         return runWithRegionRetry(input.email, (client) => client.verifyOtp(input));
@@ -301,12 +309,14 @@ export function createAuthFnRegionalClient(
       }
       return response;
     },
-    completePasswordReset: async (input) => {
-      const regionId = await regionIdForIdentifier(input.email);
-      currentRegionId = regionId;
-      return clientFor(regionId).completePasswordReset(input);
+    completePasswordReset: async (input, requestOptions) => {
+      const { signal } = requestOptions ?? {};
+      const regionId = await regionIdForIdentifier(input.email, signal);
+      // The reset flow targets an account without selecting the app's session region.
+      if (!signal) selectRegion(regionId);
+      return clientFor(regionId).completePasswordReset(input, requestOptions);
     },
-    changePassword: (input) => clientFor(currentRegionId).changePassword(input),
+    changePassword: (input, requestOptions) => clientFor(currentRegionId).changePassword(input, requestOptions),
     startSocialSignIn: (input) => clientFor(currentRegionId).startSocialSignIn(input),
     disconnectSocialAccount: (input) => clientFor(currentRegionId).disconnectSocialAccount(input),
     exchangeSocialHandoff: (input) => clientFor(currentRegionId).exchangeSocialHandoff(input),
@@ -321,12 +331,13 @@ export function createAuthFnRegionalClient(
       const route = [...activeChallenges].find(({ challengeId }) => challengeId === input.challengeId);
       const completed = await clientFor(route?.regionId ?? currentRegionId).completeTwoFactorChallenge(input);
       if (route && completed.ok && completed.data?.session?.type === 'session' && completed.data.session.id) {
-        currentRegionId = route.regionId;
+        selectRegion(route.regionId);
       }
       return completed;
     },
     disableTwoFactor: (input) => clientFor(currentRegionId).disableTwoFactor(input),
-    lookupRegion: (input) => lookupCurrentRegion(input.identifier),
+    lookupRegion: async (input, requestOptions) =>
+      (await lookupCurrentRegionWithMismatch(input.identifier, requestOptions?.signal)).lookup,
     getEnvironment: () => clientFor(currentRegionId).getEnvironment(),
     prepareEmailAuth,
     resolveRegion,
@@ -334,9 +345,7 @@ export function createAuthFnRegionalClient(
       await storage.delete(normalizeIdentifier(input.identifier));
     },
     getCurrentRegionId: () => currentRegionId,
-    setCurrentRegionId: (regionId) => {
-      currentRegionId = regionId;
-    }
+    setCurrentRegionId: selectRegion
   };
 
   return regionalClient;
@@ -393,7 +402,8 @@ async function saveRegion(
   cacheTtlMs: number,
   options: AuthFnRegionalClientOptions,
   region: AuthFnCachedRegion,
-  fromRegionId?: string
+  fromRegionId?: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const value = {
     ...region,
@@ -401,6 +411,7 @@ async function saveRegion(
     expiresAt: Date.now() + cacheTtlMs
   };
   await storage.set(region.identifier, value);
+  if (signal?.aborted) return;
   options.onRegionChanged?.({
     identifier: region.identifier,
     fromRegionId,
