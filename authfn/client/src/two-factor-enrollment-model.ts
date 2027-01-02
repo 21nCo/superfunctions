@@ -36,7 +36,13 @@ export interface AuthFnTwoFactorSetup {
   readonly otpauthUri: string;
 }
 
-/** Create one per enrollment screen and signed-in account. */
+/**
+ * Create one per enrollment screen and signed-in account.
+ *
+ * Call `abandon()` whenever the signed-in account changes, also when another tab changes it. Until the app does,
+ * codes already on the screen for the earlier account stay there, and codes already requested for it can still
+ * appear within the length of one request.
+ */
 export interface AuthFnTwoFactorEnrollmentModel {
   getState(): AuthFnTwoFactorEnrollmentState;
   /** Subscribes to future snapshots. Use getState() to read the current snapshot. */
