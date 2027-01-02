@@ -8,7 +8,7 @@
 import pg from "pg";
 import { Kysely, PostgresDialect } from "kysely";
 import { kyselyAdapter } from "@superfunctions/db/adapters";
-import type { Adapter } from "@superfunctions/db";
+import { wrapWithRowLevelNamespace, type Adapter } from "@superfunctions/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   assignWriteRevisions,
@@ -21,6 +21,8 @@ import {
 import { decideRelationAuthorization } from "../src/execution/mutation/relation-authorization.js";
 import { ChangeTrackingService } from "../src/execution/sync/change-tracking.js";
 import {
+  COMMIT_EVENTS_UNAVAILABLE_MESSAGE,
+  datafnCommitEventsPlugin,
   ensureCommitEventTables,
   getDatafnCommitEventsConfig,
   runCommitEventTransaction,
@@ -30,6 +32,7 @@ import {
   attachmentCleanupPlugin,
   commitEvents,
   serveCleanup,
+  TEST_SECRET,
 } from "./helpers/commit-events-fixture.js";
 import { createPostgresKysely, postgresUrl as url } from "./helpers/postgres.js";
 import * as relationFixture from "./helpers/relation-authorization-fixture.js";
@@ -373,6 +376,139 @@ describe.skipIf(!url)("commit events with concurrent PostgreSQL writers", { time
     } else {
       expect(entries).toHaveLength(1);
     }
+  });
+
+  async function withDefaultIsolation(isolation: string, run: () => Promise<void>) {
+    const raw = db.rawSql!;
+    await raw.query("SELECT set_config('default_transaction_isolation', ?, false)", [isolation]);
+    try {
+      await run();
+    } finally {
+      await raw.execute("RESET default_transaction_isolation");
+    }
+  }
+
+  it.each([
+    ...["repeatable read", "serializable"].flatMap((isolation) =>
+      (["mutation", "transact", "push"] as const).map((route) => ({ isolation, route, isolationSupport: "all" })),
+    ),
+    { isolation: "repeatable read", route: "mutation", isolationSupport: "none" },
+    { isolation: "repeatable read", route: "mutation", isolationSupport: "serializable-only" },
+  ])("$route waits at $isolation (adapter isolation support: $isolationSupport)", async ({ isolation, route, isolationSupport }) => {
+    const supportsReadCommitted = isolationSupport === "all";
+    const suffix = `${route}-${isolation.replace(" ", "-")}-${isolationSupport}`;
+    const firstId = `attachment:first-${suffix}`;
+    const secondId = `attachment:second-${suffix}`;
+    const endpointDb: Adapter = supportsReadCommitted ? db : {
+      ...db,
+      capabilities: {
+        ...db.capabilities,
+        transactions: {
+          ...db.capabilities.transactions,
+          configurableIsolation: isolationSupport !== "none",
+          isolation: isolationSupport === "none" ? undefined : ["serializable"],
+        },
+      },
+      transaction: (work, options) => {
+        expect(options).toBeUndefined();
+        return db.transaction(work);
+      },
+    };
+    const app = await serveCleanup(endpointDb);
+    await ensureCommitEventTables(endpointDb, namespace);
+    const scopedDb = wrapWithRowLevelNamespace(db, { enabled: true });
+    const namespaceRows = (id: string) =>
+      scopedDb.findMany({ model, namespace, where: [{ field: "id", operator: "eq", value: id }] });
+
+    await withDefaultIsolation(isolation, async () => {
+      const [connection] = await db.rawSql!.query("SELECT pg_backend_pid() AS pid");
+      const fenceTaken = deferred();
+      const firstWrite = runCommitEventTransaction(toAdapter(writing), { captureDeletes: false, fenceNamespace: namespace }, async (tx) => {
+        const scopedTx = wrapWithRowLevelNamespace(tx, { enabled: true });
+        await scopedTx.create({ model, namespace, data: { id: firstId, objectId: "first-payload" } });
+        fenceTaken.resolve();
+        await expect.poll(async () => {
+          const [lock] = await tx.rawSql!.query(
+            "SELECT pg_backend_pid() = ANY(pg_blocking_pids(?)) AS waiting", [Number(connection.pid)],
+          );
+          return lock.waiting;
+        }, { timeout: 4_000, interval: 20 }).toBe(true);
+      });
+
+      await Promise.race([fenceTaken.promise, firstWrite]);
+      const fields = { resource: model, operation: "insert", id: secondId, record: { objectId: "second-payload" } };
+      const [firstResult, endpointResult] = await Promise.allSettled([
+        firstWrite,
+        route === "push" ? app.push([fields]) : route === "transact" ? app.transact([fields]) : app.send(route, app.mutation(fields)),
+      ]);
+      if (endpointResult.status === "rejected") throw endpointResult.reason;
+      if (firstResult.status === "rejected") throw firstResult.reason;
+      const { body } = endpointResult.value;
+      expect(await namespaceRows(firstId)).toMatchObject([{ id: firstId, objectId: "first-payload" }]);
+      if (supportsReadCommitted) {
+        expect(body.result, JSON.stringify(body)).toMatchObject({ ok: true });
+        expect(await namespaceRows(secondId)).toMatchObject([{ id: secondId, objectId: "second-payload" }]);
+      } else {
+        expect(body.result).toMatchObject({ ok: false, errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }] });
+        expect(await currentRows(secondId)).toEqual([]);
+      }
+    });
+  });
+
+  it("uses the PostgreSQL default isolation without the commit event fence", async () => {
+    await withDefaultIsolation("serializable", async () => {
+      const level = await runCommitEventTransaction(db, { captureDeletes: false }, async (tx) => {
+        const [row] = await tx.rawSql!.query("SHOW transaction_isolation");
+        return row.transaction_isolation;
+      });
+      expect(level).toBe("serializable");
+    });
+  });
+
+  it("keeps the watched row when the adapter cannot set isolation for delivery", async () => {
+    const id = "attachment:cannot-deliver";
+    const adapter: Adapter = {
+      ...db,
+      capabilities: {
+        ...db.capabilities,
+        transactions: { ...db.capabilities.transactions, configurableIsolation: false, isolation: undefined },
+      },
+      transaction: (work, options) => {
+        if (options) throw new Error("This test adapter cannot set transaction isolation");
+        return db.transaction(work);
+      },
+    };
+    const app = await serveCleanup(adapter);
+    await app.attach(id, "kept");
+
+    const removed = await app.remove(id);
+
+    expect(removed.body.result).toMatchObject({
+      ok: false,
+      errors: [{ message: COMMIT_EVENTS_UNAVAILABLE_MESSAGE, retryable: true }],
+    });
+    expect(await currentRows(id)).toMatchObject([{ objectId: "kept" }]);
+    expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
+  });
+
+  it("deletes an unwatched row when the adapter cannot set isolation for delivery", async () => {
+    const adapter = {
+      ...db,
+      capabilities: {
+        ...db.capabilities,
+        transactions: { ...db.capabilities.transactions, configurableIsolation: false },
+      },
+    } satisfies Adapter;
+    const plugin = datafnCommitEventsPlugin({ resources: ["note"], secret: TEST_SECRET, onDelete() {} });
+    const app = await serveCleanup(adapter, [plugin]);
+    const id = "attachment:unwatched";
+    await app.attach(id, "unwatched-payload");
+
+    const removed = await app.remove(id);
+
+    expect(removed.body.result).toMatchObject({ ok: true, deduped: false });
+    expect(await currentRows(id)).toEqual([]);
+    expect((await commitEvents(db)).some((row) => row.record_id === id)).toBe(false);
   });
 
   it("refuses a transaction adapter that hides the deleted-row operation before any write", async () => {
