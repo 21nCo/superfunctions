@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderError } from 'langfn';
+import { LangFnError, ProviderError } from 'langfn';
 import { OpenAILLM } from '../src/providers/llm/openai';
 import { OpenAIEmbedder, OPENAI_EMBEDDING_REQUEST_TOKENS } from '../src/providers/embed/openai';
 import { memoryfn, MemoryFn, MemoryStorageAdapter } from '../src';
@@ -272,7 +272,7 @@ describe('memoryfn OpenAI settings', () => {
     await check;
   });
 
-  it.each([408, 409, 429, 500])('surfaces the first HTTP %i when OpenAI vetoes retries', async (status) => {
+  it.each([408, 409, 429, 500, 503])('surfaces the first HTTP %i when OpenAI vetoes retries', async (status) => {
     const body = { error: { message: 'Do not retry this request' } };
     const answer = () => Response.json(body, { status, headers: { 'x-should-retry': 'false' } });
     createEmbedding.mockImplementation(answer);
@@ -284,25 +284,52 @@ describe('memoryfn OpenAI settings', () => {
     ]);
     const rejected = { status: 'rejected', reason: { status, metadata: { body } } };
     expect(results).toMatchObject([rejected, rejected]);
+    for (const result of results) {
+      expect(result).toMatchObject({ reason: expect.any(LangFnError) });
+    }
     expect(createEmbedding).toHaveBeenCalledTimes(1);
     expect(createCompletion).toHaveBeenCalledTimes(1);
   });
 
-  it('uses Retry-After when retry-after-ms is zero', async () => {
+  it('surfaces a SyntaxError for malformed JSON from either successful endpoint', async () => {
+    const answer = () => new Response('{', { status: 200, headers: { 'content-type': 'application/json' } });
+    createEmbedding.mockImplementation(answer);
+    createCompletion.mockImplementation(answer);
+    const memory = memoryWithOpenAI();
+
+    await Promise.all([
+      expect(memory.search({ ...scope, q: 'Find a fact.' })).rejects.toBeInstanceOf(SyntaxError),
+      expect(memory.add({ ...scope, content: 'Extract a fact.' })).rejects.toBeInstanceOf(SyntaxError),
+    ]);
+  });
+
+  async function expectRetryAfter(delaySeconds: number) {
     vi.useFakeTimers();
-    createEmbedding.mockResolvedValueOnce(Response.json({}, {
-      status: 429,
-      headers: { 'retry-after-ms': '0', 'Retry-After': '2' },
-    }));
+    let retryAt = 0;
+    createEmbedding.mockImplementationOnce(() => {
+      retryAt = Date.now() + delaySeconds * 1_000;
+      return Response.json({}, {
+        status: 429,
+        headers: { 'retry-after-ms': '0', 'Retry-After': String(delaySeconds) },
+      });
+    });
 
     const result = memoryWithOpenAI().search({ ...scope, q: 'Find a fact.' });
     const check = expect(result).resolves.toBeDefined();
-    await vi.waitFor(() => expect(createEmbedding).toHaveBeenCalledTimes(1));
-    await vi.advanceTimersByTimeAsync(1_900);
-    expect(createEmbedding).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.waitFor(() => expect(fetchProvider).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(retryAt - Date.now() - 1);
+    expect(fetchProvider).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchProvider).toHaveBeenCalledTimes(2);
     await check;
-    expect(createEmbedding).toHaveBeenCalledTimes(2);
+  }
+
+  it('uses Retry-After when retry-after-ms is zero', async () => {
+    await expectRetryAfter(2);
+  });
+
+  it('honors a ten-second Retry-After when retry-after-ms is zero', async () => {
+    await expectRetryAfter(10);
   });
 
   it.each([
