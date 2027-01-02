@@ -11,6 +11,7 @@ describe('two-factor enrollment model against an AuthFn server', () => {
   it('reaches the code and recovery states, also when the confirming answer is lost', async () => {
     let now = new Date('2026-03-25T00:00:00.000Z');
     let loseAnswer = false;
+    let lostAnswer: unknown;
     const { router } = createTestServer({
       database: memoryAdapter({ debug: false }),
       namespace: 'authfn',
@@ -28,7 +29,10 @@ describe('two-factor enrollment model against an AuthFn server', () => {
         headers.set('cookie', cookies.header());
         const response = await router.handle(new Request(String(input), { ...init, headers }));
         cookies.applySetCookies(response.headers.getSetCookie());
-        if (loseAnswer) throw new Error('test-lost-answer');
+        if (loseAnswer) {
+          lostAnswer = await response.json();
+          throw new Error('test-lost-answer');
+        }
         return response;
       }
     });
@@ -53,6 +57,7 @@ describe('two-factor enrollment model against an AuthFn server', () => {
     loseAnswer = true;
     await model.confirm(currentCode());
     expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: 'request-failed', mayBeEnabled: true });
+    expect(lostAnswer).toMatchObject({ ok: true, data: { enabled: true } });
     loseAnswer = false;
     now = new Date(now.getTime() + 30_000);
     await model.confirm(currentCode());

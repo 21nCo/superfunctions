@@ -193,6 +193,17 @@ describe('AuthFn two-factor enrollment store', () => {
       expect(get(store)).toEqual({ step: 'start', pending: false, error: 'already-enabled', mayBeEnabled: false });
     });
 
+    it('keeps the recovery codes while the user leaves without abandoning and confirms later', async () => {
+      const { store, confirm } = await loseConfirmation();
+      const returned = vi.fn();
+      store.subscribe(returned)();
+      expect(returned).toHaveBeenCalledExactlyOnceWith({ step: 'confirm', pending: false, error: 'request-failed', mayBeEnabled: true });
+      expect(store.getSetup()).toEqual(setupMaterial);
+      await confirm();
+      expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
+      expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+    });
+
     it('keeps saying so when the enrollment ends, until a new one shows it was off', async () => {
       const { store, start, confirm } = await loseConfirmation();
       await confirm(failure('AUTHFN_SESSION_EXPIRED'));

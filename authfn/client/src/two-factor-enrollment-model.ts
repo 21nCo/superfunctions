@@ -50,8 +50,11 @@ export interface AuthFnTwoFactorEnrollmentModel {
   /**
    * Drops the secret and the recovery codes of an unconfirmed enrollment. While the secret is still being
    * requested, `pending` stays true until the answer arrives and is dropped; then `start` works again.
-   * Has no effect while a code is being checked, because the answer may bring the recovery codes. If an earlier
-   * answer was lost, `mayBeEnabled` stays true.
+   * Has no effect while a code is being checked, because the answer may bring the recovery codes.
+   *
+   * This is the final discard. To let the user leave and come back, keep the model and do not call it: the
+   * `confirm` step stays as it is. While `mayBeEnabled` is true, ask the user first, because these recovery
+   * codes may already be the valid ones and cannot be shown again.
    */
   abandon(): void;
   /** The codes to show. Null outside the `recovery-codes` step. */
