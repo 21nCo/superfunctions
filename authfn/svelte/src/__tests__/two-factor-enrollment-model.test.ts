@@ -101,7 +101,7 @@ describe('AuthFn two-factor enrollment store', () => {
 
     it.each([
       ['secret', enrolled],
-      ['error', () => failure('AUTHFN_CONFLICT')]
+      ['error', () => failure('AUTHFN_RATE_LIMITED')]
     ])('drops a late %s and keeps a new start locked until it arrives', async (_answer, response) => {
       const { store, fetch, start, holdRequest } = setup();
       const answer = holdRequest();
@@ -117,6 +117,20 @@ describe('AuthFn two-factor enrollment store', () => {
       expect(store.getSetup()).toBeNull();
       await start();
       expect(get(store).step).toBe('confirm');
+    });
+
+    it('reports a late answer that two-factor is already on', async () => {
+      const { store, start, confirm, holdRequest } = setup();
+      await start();
+      await confirm(failure('TEST_UNKNOWN_ERROR'));
+      store.abandon();
+      const answer = holdRequest();
+      const starting = store.start();
+      store.abandon();
+      expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null, mayBeEnabled: true });
+      answer(failure('AUTHFN_CONFLICT'));
+      await starting;
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: 'already-enabled', mayBeEnabled: false });
     });
 
     it('cannot be abandoned while a code is checked, before it starts or after it is confirmed', async () => {
@@ -138,16 +152,19 @@ describe('AuthFn two-factor enrollment store', () => {
 
   describe('confirmation failures', () => {
     it.each([
-      ['an incorrect or expired code', () => failure('AUTHFN_2FA_INVALID_CODE'), 'invalid-or-expired-code'],
-      ['too many codes', () => failure('AUTHFN_RATE_LIMITED'), 'rate-limited'],
-      ['an unknown error', () => failure('TEST_UNKNOWN_ERROR'), 'request-failed'],
-      ['an empty success', () => new Response(null, { status: 200 }), 'request-failed'],
-      ['a success for another enrollment', () => confirmed({ enrollmentId: 'test-other-enrollment' }), 'request-failed']
-    ])('keeps the secret after %s so the next code can confirm', async (_case, response, error) => {
+      ['an incorrect or expired code', () => failure('AUTHFN_2FA_INVALID_CODE'), 'invalid-or-expired-code', false],
+      ['too many codes', () => failure('AUTHFN_RATE_LIMITED'), 'rate-limited', false],
+      ['a refused CSRF token', () => failure('AUTHFN_CSRF_INVALID'), 'request-failed', false],
+      ['an unknown error', () => failure('TEST_UNKNOWN_ERROR'), 'request-failed', true],
+      // The server can confirm first and then find the session gone.
+      ['a missing enrollment or session', () => failure('AUTHFN_NOT_FOUND'), 'enrollment-not-found', true],
+      ['an empty success', () => new Response(null, { status: 200 }), 'request-failed', true],
+      ['a success for another enrollment', () => confirmed({ enrollmentId: 'test-other-enrollment' }), 'request-failed', true]
+    ])('keeps the secret after %s so the next code can confirm', async (_case, response, error, mayBeEnabled) => {
       const { store, start, confirm } = setup();
       await start();
       await confirm(response());
-      expect(get(store)).toEqual({ step: 'confirm', pending: false, error, mayBeEnabled: error === 'request-failed' });
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error, mayBeEnabled });
       expect(store.getSetup()).toEqual(setupMaterial);
       expect(store.getRecoveryCodes()).toBeNull();
 
@@ -156,7 +173,6 @@ describe('AuthFn two-factor enrollment store', () => {
     });
 
     it.each([
-      ['AUTHFN_NOT_FOUND', 'enrollment-not-found'],
       ['AUTHFN_2FA_ENROLLMENT_FORBIDDEN', 'not-allowed'],
       ['AUTHFN_SESSION_EXPIRED', 'signed-out']
     ])('ends the enrollment and drops the secret after %s', async (errorCode, error) => {
@@ -204,10 +220,25 @@ describe('AuthFn two-factor enrollment store', () => {
       expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
     });
 
-    it('keeps saying so when the enrollment ends, until a new one shows it was off', async () => {
+    it.each([
+      ['AUTHFN_SESSION_EXPIRED', 'signed-out'],
+      ['AUTHFN_2FA_ENROLLMENT_FORBIDDEN', 'not-allowed'],
+      ['AUTHFN_CSRF_INVALID', 'request-failed']
+    ])('keeps the recovery codes when the retry is refused with %s, and shows them after the next code', async (errorCode, error) => {
+      const { store, confirm } = await loseConfirmation();
+      await confirm(failure(errorCode));
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error, mayBeEnabled: true });
+      expect(store.getRecoveryCodes()).toBeNull();
+      await confirm();
+      expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
+      expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+    });
+
+    it('can still be abandoned after a refused retry, and a new enrollment shows that two-factor was off', async () => {
       const { store, start, confirm } = await loseConfirmation();
       await confirm(failure('AUTHFN_SESSION_EXPIRED'));
-      expect(get(store)).toEqual({ step: 'start', pending: false, error: 'signed-out', mayBeEnabled: true });
+      store.abandon();
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: true });
       expect(store.getSetup()).toBeNull();
       await start();
       expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
@@ -260,6 +291,14 @@ describe('AuthFn two-factor enrollment store', () => {
     await store.start();
     expect(get(store).step).toBe('enabled');
     expect(store.getRecoveryCodes()).toBeNull();
+  });
+
+  it('shows the recovery codes when the confirmation names no enrollment, as the Python server answers', async () => {
+    const { store, start, confirm } = setup();
+    await start();
+    await confirm(success({ enabled: true, sessionMethods: ['password', 'two-factor'] }));
+    expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
+    expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
   });
 
   it('skips the recovery-code step when the server issued none', async () => {
