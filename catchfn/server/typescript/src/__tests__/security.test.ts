@@ -401,6 +401,20 @@ function withoutCase(adapter: Adapter): Adapter {
   } as Adapter;
 }
 
+/** Case-insensitive, and an old report of SHOP takes the id of `report` just before a delete. */
+function takenDuringDelete(): Adapter {
+  const old = withoutCase(db);
+  return {
+    ...old,
+    deleteMany: async (params) => {
+      await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
+      // The same receipt time, from a server whose clock is behind.
+      await new CatchFnService({ db, app: 'SHOP', now: () => 0 }).createBug(report);
+      return old.deleteMany(params);
+    },
+  } as Adapter;
+}
+
 describe('app scope', () => {
   it.each([['exact', (adapter: Adapter) => adapter], ['case-insensitive', withoutCase]])(
     'reads and deletes no other application in a database with %s text', async (_name, wrap) => {
@@ -438,18 +452,8 @@ describe('app scope', () => {
   });
 
   it('deletes no old report of another application that takes an id while cleanup deletes it', async () => {
-    const old = withoutCase(db);
-    await new CatchFnService({ db: old, app: 'shop', now: () => 0 }).createBug(report);
-    const reused = {
-      ...old,
-      deleteMany: async (params) => {
-        await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
-        // The same receipt time, from a server whose clock is behind.
-        await new CatchFnService({ db, app: 'SHOP', now: () => 0 }).createBug(report);
-        return old.deleteMany(params);
-      },
-    } as Adapter;
-    expect(await new CatchFnService({ db: reused, app: 'shop', now: () => 3 * 86400000 }).cleanup(1)).toBe(0);
+    await new CatchFnService({ db, app: 'shop', now: () => 0 }).createBug(report);
+    expect(await new CatchFnService({ db: takenDuringDelete(), app: 'shop', now: () => 3 * 86400000 }).cleanup(1)).toBe(0);
     expect(await rows()).toMatchObject([{ id: report.id, app: 'SHOP' }]);
   });
 
@@ -471,16 +475,7 @@ describe('app scope', () => {
   it.each([['a list', ['a']], ['null', null], ['left out', undefined]])(
     'deletes no old report of another application that takes the id of a row whose tags are %s', async (_name, tags) => {
       await db.create({ model: 'catchfn_bugs', data: { ...report, app: 'shop', receivedAt: 0, ...(tags !== undefined && { tags }) } });
-      const old = withoutCase(db);
-      const reused = {
-        ...old,
-        deleteMany: async (params) => {
-          await db.delete({ model: 'catchfn_bugs', where: [{ field: 'id', operator: 'eq', value: report.id }] });
-          await new CatchFnService({ db, app: 'SHOP', now: () => 0 }).createBug(report);
-          return old.deleteMany(params);
-        },
-      } as Adapter;
-      expect(await new CatchFnService({ db: reused, app: 'shop' }).cleanup(1)).toBe(0);
+      expect(await new CatchFnService({ db: takenDuringDelete(), app: 'shop' }).cleanup(1)).toBe(0);
       expect(await rows()).toMatchObject([{ id: report.id, app: 'SHOP' }]);
     });
 
