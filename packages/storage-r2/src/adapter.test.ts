@@ -654,7 +654,6 @@ describe('@superfunctions/storage-r2', () => {
 
     const operations: Array<[string, () => Response, (adapter: ReturnType<typeof createR2StorageAdapter>) => Promise<unknown>]> = [
       ['statObject', () => new Response(null, { headers: { 'content-length': '3' } }), (a) => a.statObject({ key: 'k' })],
-      ['deleteObject', () => new Response(null, { status: 204 }), (a) => a.deleteObject({ key: 'k' })],
       [
         'createMultipartUpload',
         () => new Response('<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>'),
@@ -820,7 +819,7 @@ describe('@superfunctions/storage-r2', () => {
       const run = async (status: number, retry: R2StorageConfig['retry']) => {
         delays.length = 0;
         const { fetch } = scriptedFetch(() => new Response(null, { status }));
-        await createR2StorageAdapter({ ...BASE, retry, fetch }).deleteObject({ key: 'k' }).catch(() => undefined);
+        await createR2StorageAdapter({ ...BASE, retry, fetch }).statObject({ key: 'k' }).catch(() => undefined);
         return [...delays];
       };
       expect(await run(500, undefined)).toEqual([100, 200]);
@@ -841,7 +840,7 @@ describe('@superfunctions/storage-r2', () => {
       vi.spyOn(Math, 'random').mockReturnValue(1);
       const { fetch, requests } = scriptedFetch(() => new Response(null, { status: 500 }));
       const retry = { maxAttempts: undefined, baseDelayMs: undefined, maxDelayMs: undefined };
-      await expect(createR2StorageAdapter({ ...BASE, retry, fetch }).deleteObject({ key: 'k' })).rejects.toMatchObject({
+      await expect(createR2StorageAdapter({ ...BASE, retry, fetch }).statObject({ key: 'k' })).rejects.toMatchObject({
         statusCode: 500,
       });
       expect(requests).toHaveLength(3);
@@ -850,7 +849,7 @@ describe('@superfunctions/storage-r2', () => {
       delays.length = 0;
       const capped = scriptedFetch(() => new Response(null, { status: 500 }));
       await createR2StorageAdapter({ ...BASE, retry: { maxAttempts: 4, baseDelayMs: 20_000, maxDelayMs: undefined }, fetch: capped.fetch })
-        .deleteObject({ key: 'k' })
+        .statObject({ key: 'k' })
         .catch(() => undefined);
       expect(delays).toEqual([20_000, 20_000, 20_000]);
     });
@@ -860,6 +859,86 @@ describe('@superfunctions/storage-r2', () => {
         expect(() => createR2StorageAdapter({ ...BASE, retry })).toThrow(
           expect.objectContaining({ code: 'STORAGE_CONFIG_INVALID' })
         );
+      }
+    });
+  });
+
+  describe('deletes whose result is unknown', () => {
+    const deleted = () => new Response(null, { status: 204 });
+    const failed = (status: number, code?: string) => () =>
+      new Response(code ? xmlError(code, 'test message') : null, { status });
+    /** Deletes `k` against `replies`. `error` is what the call rejected with, if it did. */
+    async function runDelete(replies: Array<() => Reply>, retry: R2StorageConfig['retry'] = { baseDelayMs: 0 }) {
+      const { fetch, requests } = scriptedFetch(...replies);
+      const error: unknown = await createR2StorageAdapter({ ...BASE, retry, fetch })
+        .deleteObject({ key: 'k' })
+        .then(() => undefined, (reason: unknown) => reason);
+      return { error, requests: requests.length };
+    }
+
+    it.each<[string, () => Reply, object]>([
+      ['a network error', () => new TypeError('fetch failed'), { name: 'TypeError', message: 'fetch failed' }],
+      ['a timeout', () => new DOMException('timed out', 'TimeoutError'), { name: 'TimeoutError', message: 'timed out' }],
+      ['an abort', () => new DOMException('aborted', 'AbortError'), { name: 'AbortError', message: 'aborted' }],
+      ['an error body that fails mid-read', () => brokenBody(503), { name: 'TypeError', message: 'terminated' }],
+      ['HTTP 500', failed(500), { statusCode: 500 }],
+      ['HTTP 500 InternalError', failed(500, 'InternalError'), { statusCode: 500, name: 'InternalError' }],
+      ['HTTP 502', failed(502), { statusCode: 502 }],
+      ['HTTP 503 without a code', failed(503), { statusCode: 503 }],
+      ['HTTP 503 ServiceUnavailable', failed(503, 'ServiceUnavailable'), { statusCode: 503, name: 'ServiceUnavailable' }],
+      ['HTTP 504', failed(504), { statusCode: 504 }],
+      ['HTTP 408', failed(408), { statusCode: 408 }],
+      ['HTTP 400 RequestTimeout', failed(400, 'RequestTimeout'), { statusCode: 400, name: 'RequestTimeout' }],
+      [
+        'HTTP 503 with contradictory codes',
+        () => new Response('<Error><Code>SlowDown</Code><Code>InternalError</Code></Error>', { status: 503 }),
+        { statusCode: 503 },
+      ],
+    ])('sends one delete after %s and reports the unknown result', async (_name, failure, expected) => {
+      const { error, requests } = await runDelete([failure, deleted]);
+      expect(requests).toBe(1);
+      expect(error).toMatchObject({ ...expected, resultUnknown: true });
+    });
+
+    it.each<[string, () => Reply]>([
+      ['HTTP 429', failed(429)],
+      ['HTTP 429 TooManyRequests', failed(429, 'TooManyRequests')],
+      ['HTTP 503 SlowDown', failed(503, 'SlowDown')],
+      ['HTTP 400 ThrottlingException', failed(400, 'ThrottlingException')],
+    ])('repeats a delete refused with %s', async (_name, refusal) => {
+      expect(await runDelete([refusal, deleted])).toEqual({ error: undefined, requests: 2 });
+      const refused = await runDelete([refusal]);
+      expect(refused.requests).toBe(3);
+      expect(refused.error).toMatchObject({ resultUnknown: false });
+      expect(await runDelete([refusal], { maxAttempts: 1 })).toMatchObject({ error: { resultUnknown: false }, requests: 1 });
+    });
+
+    it.each<[string, () => Reply, boolean]>([
+      ['a network error', () => new TypeError('fetch failed'), true],
+      ['an abort', () => new DOMException('aborted', 'AbortError'), true],
+      ['HTTP 500', failed(500), true],
+      ['HTTP 403 AccessDenied', failed(403, 'AccessDenied'), false],
+    ])('stops when a throttled delete then meets %s', async (_name, failure, resultUnknown) => {
+      const { error, requests } = await runDelete([failed(429), failure, deleted]);
+      expect(requests).toBe(2);
+      expect(error).toMatchObject({ resultUnknown });
+    });
+
+    it('rethrows the error that fetch raised, even one that takes no field', async () => {
+      const raised = new TypeError('fetch failed');
+      expect((await runDelete([() => raised])).error).toBe(raised);
+      const frozen = Object.freeze(new TypeError('fetch failed'));
+      expect(await runDelete([() => frozen])).toEqual({ error: frozen, requests: 1 });
+    });
+
+    it('leaves the field out of the errors of other operations', async () => {
+      for (const failure of [failed(500), () => new TypeError('fetch failed')]) {
+        const { fetch, requests } = scriptedFetch(failure);
+        const error: unknown = await createR2StorageAdapter({ ...BASE, ...NO_DELAY, fetch })
+          .abortMultipartUpload!({ key: 'k', uploadId: 'u' })
+          .catch((reason: unknown) => reason);
+        expect(requests).toHaveLength(3);
+        expect((error as { resultUnknown?: boolean }).resultUnknown).toBeUndefined();
       }
     });
   });
