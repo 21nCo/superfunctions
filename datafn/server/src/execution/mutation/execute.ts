@@ -112,6 +112,7 @@ import {
   ensurePermissionDirectoryOutbox,
   markPermissionDirectorySyncReady,
 } from "./permission-directory-outbox.js";
+import { lookForOlderTable } from "../migration/spv2.js";
 
 const FAILED_SHARE_COMPENSATION_RESULT = Symbol("failedShareCompensation");
 type InternalMutationResult = MutationResult & {
@@ -1031,30 +1032,14 @@ async function executeMutationCore(
           };
           break;
         }
+        // Also without a share: it can have been in the older table, or have ended before.
+        await applyRelationInheritanceForUnshare({
+          db, schema, namespace, parentResource: mutation.resource, parentId: mutation.scope === "resource" ? null : mutation.id,
+          ...unshareResult, keepShared: !unshareResult.deleted,
+        });
         if (!unshareResult.deleted) {
           skipChangeTracking = true;
         } else {
-          const inheritanceUnsharePrincipal =
-            mutation.shareWith?.principalId ??
-            (mutation.shareWith?.userId
-              ? (String(mutation.shareWith.userId).includes(":")
-                ? String(mutation.shareWith.userId)
-                : `user:${mutation.shareWith.userId}`)
-              : undefined);
-          if (typeof inheritanceUnsharePrincipal === "string") {
-            const inheritanceUnshareResult = await applyRelationInheritanceForUnshare({
-              db,
-              schema,
-              namespace,
-              parentResource: mutation.resource,
-              parentId: mutation.scope === "resource" ? null : mutation.id,
-              principalId: inheritanceUnsharePrincipal,
-            });
-            if (!inheritanceUnshareResult.ok) {
-              opResult = inheritanceUnshareResult;
-              break;
-            }
-          }
           changeOverride = {
             resource: getPermissionsTable(mutation.resource),
             id: unshareResult.changeId,
@@ -1762,6 +1747,8 @@ export async function executeMutation(
     // never restore the grant without leaving durable re-index work.
     await queuePermissionDirectorySync(db, true);
   }
+
+  if (!insideTransaction) await lookForOlderTable(db, schema, mutation, namespace);
 
   // DI-002: Guard evaluation + operation MUST run in same transaction to prevent TOCTOU.
   // When db.transaction is available and a guard is present, wrap the guard check +

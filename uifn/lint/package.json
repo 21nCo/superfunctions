@@ -1,6 +1,6 @@
 {
   "name": "@uifn/lint",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Lint rules that keep Tailwind classes on uifn design tokens",
   "type": "module",
   "main": "dist/index.js",
@@ -22,11 +22,12 @@
   "dependencies": {
     "@superfunctions/lint": "0.1.0",
     "@uifn/recipes": "0.0.20",
-    "@uifn/tokens": "0.0.9"
+    "@uifn/tokens": "0.0.9",
+    "entities": "6.0.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@uifn/theme-tailwind": "0.0.24",
+    "@uifn/theme-tailwind": "0.0.25",
     "tsup": "^8.0.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"

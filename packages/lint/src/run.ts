@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { platform } from 'node:os';
-import { join, relative } from 'node:path';
+import { extname, join, relative } from 'node:path';
 import { inferAdoption, type LintSeverity, type RegistryOptions } from '@superfunctions/project';
 import { DEFAULT_EXCLUDE, readProjectSourceFile } from '@superfunctions/project/files';
 import { loadSource } from '@superfunctions/project/source';
@@ -10,7 +10,7 @@ import { fingerprint } from './fingerprint.js';
 import { markClassified } from './format/json.js';
 import { checkVersionLag, type LagEvidence } from './lag.js';
 import { compile } from './match.js';
-import { declares, ENGINE_VERSION, satisfies, type LintProject, type Pack, type Rule, type Suggestion } from './pack.js';
+import { declares, ENGINE_VERSION, satisfies, type CheckContext, type LintProject, type Pack, type Rule, type Suggestion } from './pack.js';
 import { contains, createPolicy, relativePath } from './severity.js';
 import { checkSupply, SUPPLY_RULES, type SupplyFinding } from './supply.js';
 
@@ -37,7 +37,8 @@ export interface LintOptions {
   includeAdoptionNotes?: boolean;
 }
 
-const PATTERNS = ['**/*.{ts,tsx,js,jsx,mjs,cjs,svelte,vue,astro,sql}'];
+const SOURCE_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'svelte', 'vue', 'astro', 'sql']);
+const PATTERNS = [`**/*.{${[...SOURCE_EXTENSIONS].join(',')}}`];
 const OUTPUT = DEFAULT_EXCLUDE.filter(pattern => !/test|spec|mock/.test(pattern));
 const DIRECTIVE_RULE = 'superfunctions/disable-needs-issue';
 const STALE_EXCEPTION_RULE = 'superfunctions/stale-exception';
@@ -73,6 +74,12 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
       throw new Error(`Pack ${id} needs lint engine ${engine}, and this is ${ENGINE_VERSION}`);
     }
   }
+  const extensions = [...new Set(packs.flatMap(pack => pack.fileExtensions ?? []))];
+  for (const extension of extensions) {
+    if (!/^[a-z0-9]+$/.test(extension)) throw new Error(`Invalid pack file extension: ${extension}`);
+  }
+  const extraExtensions = extensions.filter(extension => !SOURCE_EXTENSIONS.has(extension));
+  const sourcePatterns = [...PATTERNS, ...extraExtensions.map(extension => `**/*.${extension}`)];
   const today = new Date().toISOString().slice(0, 10);
   const policy = createPolicy(project, today);
   const packFunctions = new Map<string, string>();
@@ -108,9 +115,10 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
   const tests = project.scopes.flatMap(({ cwd }) => ['test', 'tests'].map(name => join(relative(project.cwd, cwd), name, '**')));
   let files: Promise<string[]> | undefined;
   let installFiles: Promise<string[]> | undefined;
-  const sourcePaths = () => files ??= project.walkFiles({ patterns: PATTERNS, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
+  const sourcePaths = () => files ??= project.walkFiles({ patterns: sourcePatterns, exclude: includeTests ? OUTPUT : [...DEFAULT_EXCLUDE, ...tests] });
   // Path-scoped adoption applies even where a run skips source checks for tests.
-  const installPaths = () => includeTests ? sourcePaths() : installFiles ??= project.walkFiles({ patterns: PATTERNS, exclude: OUTPUT });
+  const installPaths = () => includeTests && extraExtensions.length === 0 ? sourcePaths() :
+    installFiles ??= project.walkFiles({ patterns: PATTERNS, exclude: OUTPUT });
 
   const notes = includeAdoptionNotes ?? (packs.length === 0 || packFunctions.size > 0);
   const sourceRules = new Set([DIRECTIVE_RULE, ...rulePacks.keys()]);
@@ -145,6 +153,8 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
 
   for (const absolute of (await sourcePaths()).sort()) {
     const path = relativePath(project.cwd, absolute);
+    const extension = extname(path).slice(1);
+    const additional = extraExtensions.includes(extension);
     if (onlyFiles && !onlyFiles.has(path)) continue;
     const source = await readProjectSourceFile(absolute, root);
     if (source === undefined) continue;
@@ -178,26 +188,20 @@ export async function scanLint({ project, packs = [], includeTests = false, incl
       }
     }
     for (const { pack, rule, test } of rules) {
+      if (additional && !pack.fileExtensions?.includes(extension)) continue;
       const { appliesWhen } = rule;
       if (appliesWhen && !scopes.some(scope => scope.dependencies.some(item => declares(item, appliesWhen)))) continue;
       checkedRules.add(rule.id);
-      const reported: Finding[] = [];
       const fn = packFunctions.get(pack.id);
-      const emit = ({ match, index, message = rule.message, suggestion }: {
-        match: string; index: number; message?: string; suggestion?: Suggestion;
-      }) => {
-        reported.push(report(rule.id, pack.id, { match, index, message, suggestion, fn }));
+      const emit: CheckContext['report'] = ({ match, index, message = rule.message, suggestion, defaultSeverity }) => {
+        const finding = report(rule.id, pack.id, { match, index, message, suggestion, fn });
+        const severity = disabled.get(finding.line)?.has(rule.id) ? 'off' : severityFor(rule.id, fn, undefined, defaultSeverity);
+        if (severity !== undefined) finding.severity = severity;
       };
       const result = test?.(file);
       // A rule of `not` alone matches the file as a whole.
       if (result) for (const { value, index } of result.found.length > 0 ? result.found : [{ value: '', index: 0 }]) emit({ match: value, index });
       await rule.check?.(file, { project, report: emit });
-      if (reported.length === 0) continue;
-      const severity = severityFor(rule.id, fn);
-      for (const finding of reported) {
-        if (disabled.get(finding.line)?.has(rule.id)) finding.severity = 'off';
-        else if (severity !== undefined) finding.severity = severity;
-      }
     }
   }
   const order = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;

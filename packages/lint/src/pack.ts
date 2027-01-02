@@ -1,4 +1,4 @@
-import type { Project, ProjectDependency } from '@superfunctions/project';
+import type { LintSeverity, Project, ProjectDependency } from '@superfunctions/project';
 import type { Facet, LintFile } from './facets.js';
 import type { Matcher } from './match.js';
 
@@ -13,6 +13,8 @@ export interface Pack {
   rules: Rule[];
   /** Extra facets for the `check` functions of this run, by name. */
   facets?: Record<string, Facet>;
+  /** Extra source file extensions to scan, without the leading dot. */
+  fileExtensions?: readonly string[];
 }
 
 export interface Rule {
@@ -30,7 +32,11 @@ export type Suggestion = string | { replacement: string; exact: boolean };
 
 export interface CheckContext {
   project: LintProject;
-  report(problem: { match: string; index: number; message?: string; suggestion?: Suggestion }): void;
+  report(problem: {
+    match: string; index: number; message?: string; suggestion?: Suggestion;
+    /** Used when project policy has no adoption decision or matching override. */
+    defaultSeverity?: Exclude<LintSeverity, 'off'>;
+  }): void;
 }
 
 export type LintProject = Pick<Project, 'cwd' | 'scopes' | 'walkFiles' | 'localWorktreeLock'> &

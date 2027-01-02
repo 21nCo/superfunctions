@@ -379,6 +379,69 @@ test('a link keeps the resting fill of its caller', async ({ page }) => {
   await expect(link).toHaveCSS('background-color', 'rgb(213, 200, 185)');
 });
 
+test.describe('custom palette hover regressions', () => {
+  const readHover = async (box: ReturnType<Page['locator']>, page: Page) => {
+    await page.mouse.move(0, 0);
+    const rest = await meter(box);
+    await box.hover();
+    return { rest, hover: await meter(box) };
+  };
+
+  test('neutral solid hover remains visible around the lightness cutoffs', async ({ page }) => {
+    const samples = [
+      ...[29.98, 29.9925, 30, 30.1, ...[.0549, .055, .0551].map((y) => 100 * Math.cbrt(y))]
+        .map((lightness) => ({ lightness, ink: '#fff' })),
+      ...[.5999, .60, .6001].map((y) => ({ lightness: 100 * Math.cbrt(y), ink: '#000' })),
+    ];
+    await open(page, samples.map(({ lightness, ink }) => `<div style="background: #fff;
+      --uifn-color-accent-solid: oklch(${lightness}% 0 0); --uifn-color-accent-contrast: ${ink}">
+      ${button('primary', attributes('button', 'root', 'primary'))}</div>`).join(''));
+    await addMeter(page);
+    for (const [index, box] of (await page.locator('[data-box]').all()).entries()) {
+      const { rest, hover } = await readHover(box, page);
+      const distance = await page.evaluate(({ rest, hover }) =>
+        (window as unknown as { meter: Meter }).meter.distance(rest, hover), { rest: rest.fill, hover: hover.fill });
+      const sample = `${samples[index]!.lightness}% neutral accent`;
+      expect.soft(distance, `${sample}: hover fill differs from rest`).toBeGreaterThan(CLEAR);
+      expect.soft(rest.contrast, `${sample}: resting contrast`).toBeGreaterThanOrEqual(4.5);
+      expect.soft(hover.contrast, `${sample}: hover contrast`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  const compatibilitySheets = { fallback: fallbackStyles, 'no alpha math': noAlphaMathStyles };
+
+  test('fallback keeps readable labels over translucent secondary and pressed toggle fills', async ({ page }) => {
+    const tinted = controls.filter(([name]) => name === 'secondary' || name === 'pressed toggle');
+    for (const [mode, sheet] of Object.entries(compatibilitySheets)) {
+      expect(sheet).not.toBe(styles);
+      await open(page, `<div style="background: #fff; --uifn-color-surface-canvas: #fff;
+        --uifn-color-surface-raised: #fff; --uifn-color-accent-subtle: rgb(37 99 235 / 10%);
+        --uifn-color-accent-text: #1d4ed8">${tinted.map(([name, attrs]) => button(name, attrs)).join('')}</div>`, '', sheet);
+      await addMeter(page);
+      for (const [name] of tinted) {
+        const { rest, hover } = await readHover(page.locator(`[data-name="${name}"]`), page);
+        const control = `${mode}: ${name}`;
+        expect.soft(rest.contrast, `${control} resting contrast`).toBeGreaterThanOrEqual(4.5);
+        expect.soft(hover.contrast, `${control} hover contrast`).toBeGreaterThanOrEqual(4.5);
+        expect.soft(hover.text, `${control} keeps its resting ink`).toEqual(rest.text);
+      }
+    }
+  });
+
+  test('fallback link hover keeps contrast with a gray raised surface', async ({ page }) => {
+    for (const [mode, sheet] of Object.entries(compatibilitySheets)) {
+      expect(sheet).not.toBe(styles);
+      await open(page, `<div style="background: #fff; --uifn-color-surface-canvas: #fff;
+        --uifn-color-surface-raised: #ddd; --uifn-color-accent-solid: #767676">
+        <a href="#save" data-box ${attributes('button', 'root', 'link')}>Save</a></div>`, '', sheet);
+      await addMeter(page);
+      const { rest, hover } = await readHover(page.getByRole('link', { name: 'Save' }), page);
+      expect.soft(rest.contrast, `${mode}: link resting contrast`).toBeGreaterThanOrEqual(4.5);
+      expect.soft(hover.contrast, `${mode}: link hover contrast`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 for (const [mode, sheet] of [['relative', styles], ['fallback', fallbackStyles]] as const) {
   test(`a resting gradient stays and a caller's hover fill is a full background (${mode})`, async ({ page }) => {
     const gradient = (colour: string) => `linear-gradient(${colour}, rgb(0, 0, 0))`;

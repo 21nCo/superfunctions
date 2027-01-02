@@ -18,6 +18,7 @@ import ComposedChoicesScenario from './ComposedChoicesScenario.svelte';
 import ComposedDialogMenuScenario from './ComposedDialogMenuScenario.svelte';
 import ComposedTooltipLayerScenario from './ComposedTooltipLayerScenario.svelte';
 import ModalBackgroundScenario from './ModalBackgroundScenario.svelte';
+import NumericReadoutScenario from './NumericReadoutScenario.svelte';
 import { PORTAL_SCENARIOS } from '../portal-containers';
 import PortalContainersScenario from './PortalContainersScenario.svelte';
 
@@ -33,6 +34,7 @@ const scenarios: Record<string, Component> = {
   'menu-filter': MenuFilterScenario,
   'menu-select': MenuSelectScenario,
   'menubar-control': MenubarControlScenario,
+  'numeric-readout': NumericReadoutScenario,
   'scroll-area': ScrollAreaScenario,
   'selection-arrows': SelectionArrowsScenario,
   tabs: TabsScenario,

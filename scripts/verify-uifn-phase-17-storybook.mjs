@@ -48,10 +48,10 @@ function storyModulePath(entry) {
 function fixturePackage(tarballs) {
   const dependencies = Object.fromEntries(Object.entries(tarballs).map(([name, value]) => [name, `file:${value.pathname}`]));
   Object.assign(dependencies, {
-    '@storybook/addon-a11y': '10.5.3', '@storybook/addon-docs': '10.5.3',
-    '@storybook/react-vite': '10.5.3', '@storybook/svelte-vite': '10.5.3',
+    '@storybook/addon-a11y': '10.6.2', '@storybook/addon-docs': '10.6.2',
+    '@storybook/react-vite': '10.6.2', '@storybook/svelte-vite': '10.6.2',
     '@sveltejs/vite-plugin-svelte': '6.2.4', react: '18.3.1', 'react-dom': '18.3.1',
-    'solid-js': '1.9.13', storybook: '10.5.3', 'storybook-solidjs-vite': '10.6.0',
+    'solid-js': '1.9.13', storybook: '10.6.2', 'storybook-solidjs-vite': '10.6.0',
     svelte: '5.59.2', vite: '7.3.8', 'vite-plugin-solid': '2.11.10', typescript: '5.9.3',
   });
   return { name: 'uifn-phase17-storybook-clean-consumer', private: true, type: 'module', dependencies };

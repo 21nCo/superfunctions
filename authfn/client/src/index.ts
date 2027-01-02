@@ -9,6 +9,15 @@ export {
   type AuthFnSignInOptions,
   type AuthFnSignInState
 } from './sign-in-model.js';
+export {
+  createAuthFnSignUpModel,
+  type AuthFnSignUpClient,
+  type AuthFnSignUpError,
+  type AuthFnSignUpModel,
+  type AuthFnSignUpOptions,
+  type AuthFnSignUpSocialOptions,
+  type AuthFnSignUpState
+} from './sign-up-social-model.js';
 export { createAuthFnRegionalClient } from './regional-client.js';
 export {
   createAuthFnTransportAuth,

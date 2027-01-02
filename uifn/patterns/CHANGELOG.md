@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-experimental.26
+
+- Update the exact pins for `@uifn/components`.
+
 ## 0.2.0-experimental.25
 
 - Update the exact `@uifn/components` dependency to 0.0.36.

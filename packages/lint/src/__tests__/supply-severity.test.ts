@@ -56,6 +56,17 @@ it('enforces metadata-only adoption, reports a confirmation note, and suggests a
   ]);
 });
 
+it('keeps a member dependency adoption note when only the root configures an adapter', async () => {
+  await write({
+    'package.json': { workspaces: ['apps/*'] },
+    'superfunctions.config.json': { adapter: { type: 'drizzle' } },
+    'apps/web/package.json': { dependencies: { '@superfunctions/db': '0.0.1' } },
+  });
+  expect(await lint()).toContainEqual(expect.objectContaining({
+    rule: 'superfunctions/adopted-by-dependency-only', file: 'apps/web/package.json', fn: 'db', severity: 'info',
+  }));
+});
+
 it('keeps declined findings in JSON counts and hides them from the visible results', async () => {
   const config: LintConfig = { decline: { searchfn: { reason: 'Project-specific search' } }, rules: { 'searchfn/old-call': 'error' } };
   await write({

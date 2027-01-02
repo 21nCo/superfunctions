@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.57
+
+- Use the matching UIfn core and registry versions for imports and the CLI.
+
 ## 0.0.56
 
 - Use the matching core and registry CLI versions for the theme validation update.

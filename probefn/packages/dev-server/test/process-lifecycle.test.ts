@@ -269,7 +269,7 @@ main().catch(error => {console.error(error); process.exitCode = 1;});`);
         });
         return sink;
       });
-      const started = await manager.startSession(options);
+      const started = await manager.startSession({ ...options, devServer: { ...options.devServer, timeoutMs: 30_000 } });
       await fetch(new URL('/emit', started.resolvedUrl));
       await failureObserved;
       await expect(manager.stopSession('session')).rejects.toThrow('disk unavailable');

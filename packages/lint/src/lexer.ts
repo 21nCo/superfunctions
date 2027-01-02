@@ -21,22 +21,56 @@ export interface Lexed {
   /** The parts of the source that hold script. */
   scripts: Range[];
   comments: Range[];
+  /** Attribute sites when requested with `sites`. */
+  attributes: SourceAttribute[];
+  /** Contents of style blocks when requested with `sites`. */
+  styles: Range[];
 }
 export type Range = readonly [start: number, end: number];
+
+export interface SourceAttribute {
+  name: string;
+  index: number;
+  value?: {
+    kind: 'quoted' | 'expression' | 'unquoted';
+    range: Range;
+    /** Script ranges inside Svelte attribute text, excluding the braces. */
+    expressions?: Range[];
+  };
+}
+
+export interface LexOptions {
+  jsx?: boolean;
+  /** Also read opening-tag attributes and embedded styles in the named syntax. */
+  sites?: 'jsx' | 'html' | 'svelte' | 'vue' | 'astro';
+}
 
 const WORD = /[\w$\u0080-\uffff]/;
 const BEFORE_OPERAND = new Set(('as await case default delete do else export extends from import in instanceof new of ' +
   'return throw typeof void yield').split(' '));
-const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
-const STRING = /"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*"|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*'/y;
-const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?\*\//y;
+// These also match text that nothing closes, and then set the group `open`. `matchEnd` reads such text once.
+const REGEX = /\/(?:\\.|\[(?:\\.|[^\]\\\r\n])*\]?|[^/\\[\r\n])+(?:\/[a-z]*|(?<open>[^]?))/y;
+const REGEX_BEFORE_CLASS = /\/(?:\\.|[^/\\[\]\r\n])+(?:\/[a-z]*|(?<open>[^]?))/y;
+const STRING = /(?:"[^"\\\r\n]*(?:\\(?:\r\n|[^])[^"\\\r\n]*)*|'[^'\\\r\n]*(?:\\(?:\r\n|[^])[^'\\\r\n]*)*)(?:["']|(?<open>[^]?))/y;
+const COMMENT = /\/\/[^\r\n]*|\/\*[^]*?(?:\*\/|(?<open>$))/y;
 const JSX_OPEN = /<([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?(?=[\s/<>])/uy;
 const JSX_CLOSE = /<\/([\p{ID_Start}$_][\p{ID_Continue}$.:-]*)?\s*>/uy;
 const JSX_SELF_CLOSE = /\/\s*>/y;
-const ARROW_PARAMETERS = /\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
-const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*[^]*?\*\//g;
+const HTML_VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+const ARROW_PARAMETERS = />\s*\([^()\r\n]*\)\s*(?::[^<>\r\n=]+)?=>/y;
+const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\r\n]*|\/\*/g;
 const MARKUP = /<!--|<\/?([a-zA-Z][\w.:-]*)(?=[\s/>])(?:=\s*(?:"[^"]*"|'[^']*'|(?!["'\s]))|[^<>=])*>/g;
 const UNQUOTED_ATTRIBUTE_END = /\s[^=\s/>]+\s*=\s*[^"'=\s<>`]+\/>$/;
+const ATTRIBUTE_NAME = /[^\s"'=<>{}/`]+/y;
+const UNQUOTED_VALUE = /[^\s"'=<>`]+/y;
+const UNQUOTED_SVELTE_STYLE_TEXT = /[^\s"'=<>{`]*/y;
+const SPACE = /\s*/y;
+const ASTRO_OPEN = /^\s*---[ \t]*\r?\n/;
+const ASTRO_CLOSE = /^---[ \t]*\r?$/gm;
+const MARKUP_SITE = /<!--|<(?=[a-zA-Z])|\{/g;
+const BLOCK_HEAD = /(?:[#:]\w+\s*|@\w+\s*)/y;
+const BLOCK_CLOSE = /\/\w+\s*\}/y;
+const CSS_TOKEN = /\/\*[^]*?(?:\*\/|$)|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|(?<![\w-])url\((?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\\[^]|[^()"'\\])*\)/gi;
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '\n': '', '\r\n': '' };
 
 function cook(raw: string, start: number, offsets: number[]): string {
@@ -59,13 +93,18 @@ export function blank(source: string, ranges: Range[]): string {
   return result + source.slice(end);
 }
 
-export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx = false } = {}): Lexed {
+export function lex(source: string, language: 'script' | 'markup' | 'sql' | 'css', options: LexOptions = {}): Lexed {
+  const { sites, jsx = sites === 'jsx' || sites === 'astro' } = options;
   const comments: Range[] = [];
   const literals: Range[] = [];
   const strings: Entry[] = [];
   const scripts: Range[] = [];
+  const attributes: SourceAttribute[] = [];
+  const styles: Range[] = [];
+  const jsxMarkup: Range[] = [];
   const unterminated = new Set<number>();
   const failedJsx = new Set<number>();
+  const reads: Record<string, [start: number, end: number, close: number]> = {};
   let lastJsxClose: Map<string, number> | undefined;
 
   function wordBefore(index: number): string {
@@ -102,10 +141,132 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
     return !')]}</\'"`'.includes(previous);
   }
 
-  /** Where the pattern's match at `index` ends, or -1 when it does not match before `end`. */
+  /**
+   * Where the pattern's match at `index` ends, or -1 when it does not match before `end`.
+   * A string or comment that starts inside one of its kind never closes earlier, so a read that nothing closes, or
+   * that closes after `end`, answers for every later start inside it. A regular expression that starts there, inside
+   * a class, can close earlier only before the next bracket, where both reads meet.
+   */
   function matchEnd(pattern: RegExp, index: number, end: number): number {
+    const line = pattern === COMMENT && source[index + 1] === '/';
+    const read = (reads[pattern.source + source[index]] ??= [0, 0, 0]);
+    if (!line && read[0] < index && index < read[1] && end < read[2])
+      return pattern === REGEX ? matchEnd(REGEX_BEFORE_CLASS, index, end) : -1;
     pattern.lastIndex = index;
-    return pattern.test(source) && pattern.lastIndex <= end ? pattern.lastIndex : -1;
+    const open = pattern.exec(source)?.groups?.open !== undefined;
+    const close = open ? Infinity : pattern.lastIndex;
+    if (!line && close > end) [read[0], read[1], read[2]] = [index, pattern.lastIndex, close];
+    return close > 0 && close <= end ? close : -1;
+  }
+
+  function scanCss(start: number, end: number): void {
+    for (const { 0: token, index } of source.slice(start, end).matchAll(CSS_TOKEN)) {
+      (token.startsWith('/') ? comments : literals).push([start + index, start + index + token.length]);
+    }
+  }
+
+  function scanTag(start: number, afterName: number, end: number, jsxTag: boolean): { close: number; selfClosing: boolean } | undefined {
+    let markupStart = start;
+    let index = afterName;
+    if (jsxTag && source[index] === '<') {
+      const close = jsxTypeArguments(index, end);
+      if (close === -1) return;
+      index = close + 1;
+    }
+
+    function expression(open: number): number {
+      const close = scanScript(open + 1, end, true);
+      if (close !== -1) {
+        if (jsxTag) {
+          jsxMarkup.push([markupStart, open]);
+          markupStart = close + 1;
+        } else scripts.push([open + 1, close]);
+      }
+      return close;
+    }
+
+    while (index < end) {
+      index = matchEnd(SPACE, index, end);
+      const selfClosing = source[index] === '/' && matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+      if (selfClosing || source[index] === '>') {
+        const close = selfClosing ? matchEnd(JSX_SELF_CLOSE, index, end) : index + 1;
+        if (jsxTag) jsxMarkup.push([markupStart, close]);
+        return { close, selfClosing };
+      }
+      if (jsxTag && source[index] === '/') {
+        const close = matchEnd(COMMENT, index, end);
+        if (close === -1) return;
+        comments.push([index, close]);
+        index = close;
+        continue;
+      }
+      if (source[index] === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
+        const close = expression(index);
+        if (close === -1) return;
+        index = close + 1;
+        continue;
+      }
+      const nameEnd = matchEnd(ATTRIBUTE_NAME, index, end);
+      if (nameEnd === -1) return;
+      const attribute: SourceAttribute = { name: source.slice(index, nameEnd), index };
+      attributes.push(attribute);
+      index = matchEnd(SPACE, nameEnd, end);
+      if (source[index] !== '=') continue;
+      index = matchEnd(SPACE, index + 1, end);
+      const char = source[index];
+      if (char === '"' || char === "'") {
+        const start = index + 1;
+        const expressions: Range[] = [];
+        let close = start;
+        if (sites === 'svelte' && !jsxTag) {
+          for (; close < end && source[close] !== char; close++) {
+            if (source[close] !== '{') continue;
+            const stop = expression(close);
+            if (stop === -1) return;
+            expressions.push([close + 1, stop]);
+            close = stop;
+          }
+        } else close = source.indexOf(char, start);
+        if (close === -1 || close >= end) return;
+        attribute.value = { kind: 'quoted', range: [start, close], ...(expressions.length && { expressions }) };
+        index = close + 1;
+      } else if (char === '{' && (jsxTag || sites === 'svelte' || sites === 'astro')) {
+        const close = expression(index);
+        if (close === -1) return;
+        attribute.value = { kind: 'expression', range: [index + 1, close] };
+        index = close + 1;
+      } else if (char === '`' && sites === 'astro') {
+        const close = scanTemplate(index, end);
+        if (close === -1) return;
+        if (jsxTag) {
+          jsxMarkup.push([markupStart, index]);
+          markupStart = close + 1;
+        } else scripts.push([index, close + 1]);
+        attribute.value = { kind: 'expression', range: [index, close + 1] };
+        index = close + 1;
+      } else {
+        const expressions: Range[] = [];
+        let close = index;
+        if (sites === 'svelte' && !jsxTag && attribute.name.startsWith('style:')) {
+          do {
+            close = matchEnd(UNQUOTED_SVELTE_STYLE_TEXT, close, end);
+            if (close === -1) return;
+            if (source[close] !== '{') break;
+            const stop = expression(close);
+            if (stop === -1) return;
+            expressions.push([close + 1, stop]);
+            close = stop + 1;
+          } while (close < end);
+        } else close = matchEnd(UNQUOTED_VALUE, index, end);
+        if (close === -1) return;
+        // In these templates, an adjacent /> ends the tag. In HTML the slash is part of the value.
+        if ((sites === 'svelte' || sites === 'astro') && source.startsWith('/>', close - 1)) close--;
+        if (close === index) return;
+        attribute.value = { kind: 'unquoted', range: [index, close], ...(expressions.length && { expressions }) };
+        index = close;
+      }
+    }
+    return undefined;
   }
 
   /** The closing backtick, or -1 when there is none. */
@@ -166,15 +327,23 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
   // Skip rendered JSX text while preserving comments in tags and brace expressions.
   function scanJsx(start: number, end: number): number {
     const elements: string[] = [];
+    const astro = sites === 'astro';
     let index = start;
     do {
       if (source[index] === '{') {
         index = scanScript(index + 1, end, true) + 1;
         if (index === 0) return -1;
+      } else if (astro && source.startsWith('<!--', index)) {
+        const close = source.indexOf('-->', index + 4);
+        if (close === -1 || close + 3 > end) return -1;
+        comments.push([index, close + 3]);
+        jsxMarkup.push([index, close + 3]);
+        index = close + 3;
       } else if (source.startsWith('</', index)) {
         JSX_CLOSE.lastIndex = index;
         const close = JSX_CLOSE.exec(source);
         if (!close || (close[1] ?? '') !== elements.pop()) return -1;
+        if (sites) jsxMarkup.push([index, JSX_CLOSE.lastIndex]);
         index = JSX_CLOSE.lastIndex;
       } else if (source[index] === '<') {
         JSX_OPEN.lastIndex = index;
@@ -184,28 +353,35 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         const afterName = JSX_OPEN.lastIndex;
         index = afterName;
         let selfClosing = false;
-        for (; index < end && source[index] !== '>'; index++) {
-          const char = source[index];
-          if (char === '"' || char === "'") {
-            // JSX attribute quotes can span lines and do not recognize backslash escapes.
-            index = source.indexOf(char, index + 1);
-          } else if (char === '{') {
-            index = scanScript(index + 1, end, true);
-          } else if (char === '<' && index === afterName) {
-            index = jsxTypeArguments(index, end);
-          } else if (char === '<') return -1;
-          else if (char === '/') {
-            const close = matchEnd(COMMENT, index, end);
-            if (close !== -1) {
-              comments.push([index, close]);
-              index = close - 1;
-            } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+        if (sites) {
+          const tag = scanTag(index - open[0].length, afterName, end, true);
+          if (!tag) return -1;
+          index = tag.close - 1;
+          selfClosing = tag.selfClosing || (astro && HTML_VOID.test(name));
+        } else {
+          for (; index < end && source[index] !== '>'; index++) {
+            const char = source[index];
+            if (char === '"' || char === "'") {
+              // JSX attribute quotes can span lines and do not recognize backslash escapes.
+              index = source.indexOf(char, index + 1);
+            } else if (char === '{') {
+              index = scanScript(index + 1, end, true);
+            } else if (char === '<' && index === afterName) {
+              index = jsxTypeArguments(index, end);
+            } else if (char === '<') return -1;
+            else if (char === '/') {
+              const close = matchEnd(COMMENT, index, end);
+              if (close !== -1) {
+                comments.push([index, close]);
+                index = close - 1;
+              } else selfClosing = matchEnd(JSX_SELF_CLOSE, index, end) !== -1;
+            }
+            if (index === -1) return -1;
           }
-          if (index === -1) return -1;
         }
         if (index >= end) return -1;
         if (!selfClosing) {
-          if (matchEnd(ARROW_PARAMETERS, index + 1, end) !== -1) return -1;
+          if (matchEnd(ARROW_PARAMETERS, index, end) !== -1) return -1;
           // Generic arrows can look like open tags. Avoid repeatedly scanning the
           // rest of the file when there is no possible matching close.
           lastJsxClose ??= new Map(Array.from(source.matchAll(new RegExp(JSX_CLOSE.source, 'gu')),
@@ -214,6 +390,10 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
           elements.push(name);
         }
         index++;
+      } else if (sites) {
+        const startText = index;
+        while (index < end && source[index] !== '{' && source[index] !== '<') index++;
+        jsxMarkup.push([startText, index]);
       } else index++;
     } while (elements.length && index < end);
     return elements.length ? -1 : index - 1;
@@ -233,10 +413,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       if (char === '<') {
         if (failedJsx.has(index) || !startsJsx(index, start)) continue;
         const sizes = [comments.length, literals.length, strings.length];
+        const siteSizes = [attributes.length, jsxMarkup.length];
         const close = scanJsx(index, end);
         if (close === -1) {
           failedJsx.add(index);
           [comments.length, literals.length, strings.length] = sizes;
+          [attributes.length, jsxMarkup.length] = siteSizes;
         } else index = close;
       } else if (char === '{') depth++;
       else if (char === '}') {
@@ -252,10 +434,12 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
       } else if (char === '`') {
         if (unterminated.has(index)) continue;
         const sizes = [comments.length, literals.length, strings.length];
+        const siteSizes = [attributes.length, jsxMarkup.length];
         const close = scanTemplate(index, end);
         if (close === -1) {
           unterminated.add(index);
           [comments.length, literals.length, strings.length] = sizes;
+          [attributes.length, jsxMarkup.length] = siteSizes;
         } else index = close;
       } else if (char !== '/') {
         // An apostrophe inside a word is JSX text, such as "don't".
@@ -271,6 +455,8 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
         index = close - 1;
       } else {
         // The JSX-aware scan already skips URLs in rendered text.
+        // A rejected Astro tag can still end at a closing brace after its closing tag.
+        if (sites === 'astro' && substitution && source[index - 1] === '<' && matchEnd(JSX_CLOSE, index - 1, end) !== -1) continue;
         const isComment = '/*'.includes(source[index + 1]) && (jsx || !source.startsWith('://', index - 1));
         const close = isComment && source[index + 1] === '/' ? Math.min(end, matchEnd(COMMENT, index, source.length)) :
           isComment || startsRegex(index, start, controlEnd) ? matchEnd(isComment ? COMMENT : REGEX, index, end) : -1;
@@ -311,22 +497,94 @@ export function lex(source: string, language: 'script' | 'markup' | 'sql', { jsx
     }
   }
 
+  function scanMarkupSites(): void {
+    let end = 0;
+    let recovered = false;
+    const frontmatter = sites === 'astro' && ASTRO_OPEN.exec(source);
+    if (frontmatter) {
+      const start = frontmatter[0].length;
+      ASTRO_CLOSE.lastIndex = start;
+      const close = ASTRO_CLOSE.exec(source);
+      if (close) {
+        addScript(start, close.index);
+        end = ASTRO_CLOSE.lastIndex;
+      }
+    }
+    while (end < source.length) {
+      MARKUP_SITE.lastIndex = end;
+      const site = MARKUP_SITE.exec(source);
+      if (!site) break;
+      end = MARKUP_SITE.lastIndex;
+      if (site[0] === '<!--') {
+        const close = source.indexOf('-->', end);
+        end = close === -1 ? source.length : close + 3;
+        comments.push([site.index, end]);
+      } else if (site[0] === '{') {
+        const vueInterpolation = sites === 'vue' && source[end] === '{';
+        if (sites !== 'svelte' && sites !== 'astro' && !vueInterpolation) continue;
+        const closingBlock = sites === 'svelte' ? matchEnd(BLOCK_CLOSE, end, source.length) : -1;
+        if (closingBlock !== -1) {
+          end = closingBlock;
+          continue;
+        }
+        const body = sites === 'svelte' ? Math.max(end, matchEnd(BLOCK_HEAD, end, source.length)) : end + Number(vueInterpolation);
+        const sizes = [comments.length, literals.length, strings.length, attributes.length, jsxMarkup.length];
+        const close = scanScript(body, source.length, true);
+        if (close === -1) {
+          if (sites !== 'astro' || recovered) break;
+          [comments.length, literals.length, strings.length, attributes.length, jsxMarkup.length] = sizes;
+          recovered = true;
+          continue;
+        }
+        scripts.push([body, close]);
+        end = close + (vueInterpolation && source[close + 1] === '}' ? 2 : 1);
+      } else {
+        JSX_OPEN.lastIndex = site.index;
+        const open = JSX_OPEN.exec(source);
+        if (!open?.[1]) continue;
+        const sizes = [attributes.length, scripts.length, strings.length, comments.length, literals.length, jsxMarkup.length];
+        const tag = scanTag(site.index, JSX_OPEN.lastIndex, source.length, false);
+        if (!tag) {
+          [attributes.length, scripts.length, strings.length, comments.length, literals.length, jsxMarkup.length] = sizes;
+          continue;
+        }
+        end = tag.close;
+        const name = sites === 'html' ? open[1].toLowerCase() : open[1];
+        if (tag.selfClosing || !['script', 'style', 'textarea', 'title'].includes(name)) continue;
+        const closingTag = new RegExp(`</${name}(?=[\\s>])`, sites === 'html' ? 'gi' : 'g');
+        closingTag.lastIndex = end;
+        const close = closingTag.exec(source)?.index ?? source.length;
+        if (name === 'script') addScript(end, close);
+        if (name === 'style') {
+          styles.push([end, close]);
+          if (sites === 'html') scanCss(end, close);
+        }
+        end = close;
+      }
+    }
+  }
+
   function scanSql(): void {
-    for (const { 0: token, index } of source.matchAll(SQL)) {
-      if (token[0] === '-' || token[0] === '/') comments.push([index, index + token.length]);
+    for (let match; (match = SQL.exec(source)); ) {
+      const { 0: token, index } = match;
+      const close = token === '/*' ? matchEnd(COMMENT, index, source.length) : SQL.lastIndex;
+      if (close !== -1 && '-/'.includes(token[0])) comments.push([index, SQL.lastIndex = close]);
       else if (token[0] === "'") literals.push([index + 1, index + token.length - 1]);
     }
   }
 
-  if (language === 'sql') scanSql();
+  if (language === 'css') scanCss(0, source.length);
+  else if (language === 'sql') scanSql();
   else if (language === 'script') addScript(0, source.length);
+  else if (sites) scanMarkupSites();
   else scanMarkup();
 
   const text = blank(source, comments);
   let code = blank(text, literals);
+  if (sites) code = blank(code, jsxMarkup);
   if (language === 'markup') {
     const edges = [0, ...scripts.flat(), source.length];
     code = blank(code, edges.flatMap((edge, index): Range[] => index % 2 ? [] : [[edge, edges[index + 1]]]));
   }
-  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments };
+  return { text, code, strings: strings.sort((a, b) => a.index - b.index), scripts, comments, attributes, styles };
 }

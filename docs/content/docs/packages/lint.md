@@ -23,6 +23,10 @@ The rule compares a dependency's exact npm pin or its resolved installed version
 
 Both findings default to warning severity.
 
+## Finding severity
+
+A rule's `check(file, ctx)` can set `defaultSeverity` to `info`, `warn`, or `error` on an individual `ctx.report()` call. Project rule overrides, adoption decisions (including configured adapters and libraries), adoption scopes, allow entries, exceptions, and inline disables take precedence. Adoption inferred from a dependency alone still permits the default. The baseline uses the resolved finding.
+
 ## Suggestions
 
 A rule's `check(file, ctx)` can pass a `suggestion` to `ctx.report()`. The finding that `runLint` returns has the same `suggestion`, and leaves it out when the rule gave none.
@@ -37,3 +41,13 @@ The rule passes this suggestion as `ctx.report({ match: 'p-[12px]', index, sugge
 ```ts
 const suggestion = { replacement: 'p-uifn-3', exact: true };
 ```
+
+## Source file extensions
+
+A pack can set `fileExtensions: ['html', 'css']` to include those source files in a lint run. Write extensions in lowercase without dots. The runner combines the extensions requested by all packs and applies the usual file exclusions. A pack's rules run on the default source file types and the extra types it requests.
+
+## Source lexer
+
+`lex(source, language, options?)` accepts `'script'`, `'markup'`, `'sql'`, or `'css'`. It returns comment ranges, string entries, and masked `text` and `code` with offsets preserved. String entries provide an `offsets` map when their decoded value differs from the source. All offsets are zero-based UTF-16 indices and range ends are exclusive.
+
+Set `sites` to `'jsx'`, `'svelte'`, `'vue'`, `'html'`, or `'astro'` to also get opening-tag `attributes` and embedded `styles` ranges. Use `'script'` for JSX and `'markup'` for the other four. Attribute value ranges exclude the surrounding quotes or braces. Imports remain available through `file.facet('imports')` when writing a rule pack.

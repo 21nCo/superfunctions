@@ -19,6 +19,7 @@
     "test": {
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/release-packages.json",
         "$TURBO_ROOT$/sendfn/docs/content/docs/authfn-otp-delivery.md",
         "$TURBO_ROOT$/sendfn/docs/content/docs/channels.md",
         "$TURBO_ROOT$/sendfn/docs/content/docs/meta.json",

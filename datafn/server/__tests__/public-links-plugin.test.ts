@@ -201,6 +201,7 @@ describe("DataFn public-links plugin", () => {
   it("keeps public-link storage plugin-owned and blocks direct data endpoint access", async () => {
     const db = memoryAdapter();
     await db.initialize();
+    (db.capabilities.operations as { fulltext: boolean }).fulltext = true;
 
     const publicLinks = createTestPublicLinks();
     const searchCalls: Array<Record<string, unknown>> = [];
@@ -261,7 +262,7 @@ describe("DataFn public-links plugin", () => {
       id: "tag:2",
       clientId: "c1",
       mutationId: "m2",
-      record: { id: "tag:2", label: "Sibling tag" },
+      record: { id: "tag:2", label: "Shared sibling tag" },
     }, ownerHeaders());
     expect(insertSibling.status).toBe(200);
     expect(insertSibling.body.ok).toBe(true);
@@ -385,8 +386,7 @@ describe("DataFn public-links plugin", () => {
     }, publicLinkHeaders(readString(resourceCreated.body.result.token)));
     expect(resourceSearch.status).toBe(200);
     expect(resourceSearch.body.ok).toBe(true);
-    expect(searchCalls).toHaveLength(1);
-    expect(searchCalls[0].resources).toEqual(["linkTag"]);
+    expect(searchCalls).toHaveLength(0);
     expect(resourceSearch.body.result.results.map((item: Record<string, unknown>) => item.resource))
       .toEqual(["linkTag", "linkTag"]);
 

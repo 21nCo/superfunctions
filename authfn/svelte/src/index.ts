@@ -11,6 +11,10 @@ export {
   type AuthFnSignInStore
 } from './sign-in-store.js';
 export {
+  createAuthFnSignUpStore,
+  type AuthFnSignUpStore
+} from './sign-up-social-store.js';
+export {
   createAuthFnOAuthConsentStore,
   type AuthFnOAuthConsentStore
 } from './oauth-consent-store.js';
