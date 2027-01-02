@@ -912,8 +912,10 @@ export interface BillFnProviderAdapter {
   readonly capabilities: BillFnProviderCapabilities;
   createCheckout?(input: BillFnCreateCheckoutInput): Promise<BillFnProviderCheckoutResult>;
   verifyCheckout?(input: BillFnVerifyCheckoutInput): Promise<BillFnVerifiedBillingState>;
-  /** Confirms ownership through provider records for a server-recorded checkout. Does not determine access. */
-  /** An object names the exact proof payment. With bare `true`, core checks only the known references. */
+  /**
+   * Confirms ownership through provider records for a server-recorded checkout. Does not determine access.
+   * An object names the exact proof payment. With bare `true`, core checks only the known references.
+   */
   verifyCheckoutBinding?(input: BillFnVerifyCheckoutBindingInput): Promise<boolean | { providerChargeId: string }>;
   fetchSubscription?(input: BillFnSyncSubscriptionInput): Promise<BillFnVerifiedBillingState | null>;
   /** Reads a stored binding without a catalog price; used only when `capabilities.syncLinkedSubscription` is set. */
