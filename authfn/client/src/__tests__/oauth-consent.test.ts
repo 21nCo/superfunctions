@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createProviderApp, ORIGIN, RESOURCES, RFC6749_CLIENT, setupProvider
 } from '../../../oauth-provider/src/__tests__/harness.js';
@@ -12,6 +12,8 @@ const page = {
 };
 const success = <T>(data: T) => ({ ok: true as const, data, requestId: 'test-request' });
 const load = (client: ReturnType<typeof createAuthFnClient>) => client.loadOAuthConsent(new URLSearchParams());
+
+afterEach(() => vi.unstubAllGlobals());
 
 it.each([['allow', 'code'], ['deny', 'error']] as const)(
   '%s sends a cookie and CSRF decision to the real provider and delivers its %s',
@@ -188,6 +190,67 @@ it.each([['a relative', '/auth'], ['an absolute', 'https://api.example.com/auth'
   }
 );
 
+describe.each([
+  ['page', () => vi.stubGlobal('location', { href: 'https://app.example.com/two/page' })],
+  ['document base', () => vi.stubGlobal('document', { baseURI: 'https://app.example.com/two/' })]
+])('a %s that moves while the bearer token is awaited', (_name, move) => {
+  function setup(ownFetch: boolean) {
+    vi.stubGlobal('location', { href: 'https://app.example.com/one/page' });
+    const sent: unknown[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const scope = globalThis as { document?: { baseURI: string }; location?: { href: string } };
+      sent.push([init?.method, new URL(String(input), scope.document?.baseURI ?? scope.location?.href).href]);
+      return Response.json(success(init?.method === 'POST' ? { redirectTo: page.params.redirect_uri } : page));
+    };
+    if (!ownFetch) vi.stubGlobal('fetch', fetchImpl);
+    const token = { onRead: () => {} };
+    const client = createAuthFnClient({
+      baseUrl: 'auth',
+      bearerToken: async () => {
+        token.onRead();
+        return 'test-bearer-token';
+      },
+      ...(ownFetch ? { fetch: fetchImpl } : {})
+    });
+    return { client, sent, token };
+  }
+
+  it.each([['an own', true], ['the built-in', false]])('sends no decision with %s fetch', async (_fetch, ownFetch) => {
+    const { client, sent, token } = setup(ownFetch);
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    token.onRead = move;
+    const decision = await client.decideOAuthConsent(loaded.data.params, 'approve');
+    expect(sent).toEqual([['GET', 'https://app.example.com/one/auth/oauth/authorize?']]);
+    expect(decision).toMatchObject({ ok: false, error: { code: 'AUTHFN_UNAUTHENTICATED' } });
+  });
+
+  it.each([['an own', true], ['the built-in', false]])('ties a load to the address it was sent to with %s fetch', async (_fetch, ownFetch) => {
+    const { client, sent, token } = setup(ownFetch);
+    token.onRead = move;
+    const loaded = await load(client);
+    if (!loaded.ok) throw new Error('Consent did not load');
+    expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({ ok: true });
+    expect(sent).toEqual([
+      ['GET', 'https://app.example.com/two/auth/oauth/authorize?'], ['POST', 'https://app.example.com/two/auth/oauth/authorize']
+    ]);
+  });
+});
+
+it('reads the fetch option once, before any ordinary call', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(success({})));
+  let reads = 0;
+  const client = createAuthFnClient({
+    get fetch() {
+      reads += 1;
+      if (reads > 1) throw new Error('The fetch option was read again');
+      return fetchImpl;
+    }
+  });
+  expect(await client.getAccountDetails()).toMatchObject({ ok: true });
+  expect(fetchImpl).toHaveBeenCalledOnce();
+});
+
 describe.each([['off', undefined], ['on', { maxAgeMs: 1000 }]])('regional consent with session reuse %s', (_name, sessionReuse) => {
   function setup(resolveBaseUrl = (region: string) => `https://${region}.example.com/auth`) {
     const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => Response.json(success(
@@ -241,6 +304,22 @@ describe.each([['off', undefined], ['on', { maxAgeMs: 1000 }]])('regional consen
     expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({ ok: true });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
+
+  it.each([['eu', 'us'], ['us', 'eu']])(
+    'asks for a new sign-in when %s and %s spell one page address differently',
+    async (from, to) => {
+      vi.stubGlobal('location', { href: 'https://app.example.com/page' });
+      const { client, fetchImpl } = setup((region) => region === 'eu' ? '/auth' : 'https://app.example.com/auth');
+      client.setCurrentRegionId(from);
+      const loaded = await load(client);
+      if (!loaded.ok) throw new Error('Consent did not load');
+      client.setCurrentRegionId(to);
+      expect(await client.decideOAuthConsent(loaded.data.params, 'approve')).toMatchObject({
+        ok: false, error: { code: 'AUTHFN_UNAUTHENTICATED' }
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    }
+  );
 
   it('refuses consent parameters loaded by another regional client', async () => {
     const { client, create, fetchImpl } = setup();
