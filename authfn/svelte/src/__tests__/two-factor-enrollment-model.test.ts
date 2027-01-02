@@ -54,30 +54,30 @@ afterEach(() => vi.unstubAllGlobals());
 describe('AuthFn two-factor enrollment store', () => {
   it('enrolls, confirms and ends enabled, sending each request once', async () => {
     const { store, fetch, holdRequest } = setup();
-    expect(get(store)).toEqual({ step: 'start', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'start', pending: false, error: null, mayBeEnabled: false });
 
     const answerStart = holdRequest();
     const starting = store.start();
-    expect(get(store)).toEqual({ step: 'start', pending: true, error: null });
+    expect(get(store)).toEqual({ step: 'start', pending: true, error: null, mayBeEnabled: false });
     await store.start();
     answerStart(enrolled());
     await starting;
-    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
     expect(store.getSetup()).toEqual(setupMaterial);
 
     await store.confirm('  ');
-    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'missing-code' });
+    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'missing-code', mayBeEnabled: false });
     const answerConfirm = holdRequest();
     const confirming = store.confirm(` ${code} `);
-    expect(get(store)).toEqual({ step: 'confirm', pending: true, error: null });
+    expect(get(store)).toEqual({ step: 'confirm', pending: true, error: null, mayBeEnabled: false });
     await store.confirm(code);
     answerConfirm(confirmed());
     await confirming;
-    expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
 
     store.acknowledgeRecoveryCodes();
     await store.start();
-    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null, mayBeEnabled: false });
     expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/auth/2fa/enroll', '/auth/2fa/confirm']);
     expect(JSON.parse(String(fetch.mock.lastCall![1]?.body))).toEqual({ code });
   });
@@ -87,7 +87,7 @@ describe('AuthFn two-factor enrollment store', () => {
       const { store, fetch, start, confirm } = setup();
       await start();
       store.abandon();
-      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null });
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: false });
       expect(store.getSetup()).toBeNull();
       expect(store.getRecoveryCodes()).toBeNull();
       await store.confirm(code);
@@ -107,13 +107,13 @@ describe('AuthFn two-factor enrollment store', () => {
       const answer = holdRequest();
       const starting = store.start();
       store.abandon();
-      expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null });
+      expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null, mayBeEnabled: false });
       await store.start();
       expect(fetch).toHaveBeenCalledTimes(1);
 
       answer(response());
       await starting;
-      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null });
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: false });
       expect(store.getSetup()).toBeNull();
       await start();
       expect(get(store).step).toBe('confirm');
@@ -127,7 +127,7 @@ describe('AuthFn two-factor enrollment store', () => {
       const answer = holdRequest();
       const confirming = store.confirm(code);
       store.abandon();
-      expect(get(store)).toEqual({ step: 'confirm', pending: true, error: null });
+      expect(get(store)).toEqual({ step: 'confirm', pending: true, error: null, mayBeEnabled: false });
       answer(confirmed());
       await confirming;
       store.abandon();
@@ -147,12 +147,12 @@ describe('AuthFn two-factor enrollment store', () => {
       const { store, start, confirm } = setup();
       await start();
       await confirm(response());
-      expect(get(store)).toEqual({ step: 'confirm', pending: false, error });
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error, mayBeEnabled: error === 'request-failed' });
       expect(store.getSetup()).toEqual(setupMaterial);
       expect(store.getRecoveryCodes()).toBeNull();
 
       await confirm();
-      expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null });
+      expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
     });
 
     it.each([
@@ -163,10 +163,43 @@ describe('AuthFn two-factor enrollment store', () => {
       const { store, start, confirm } = setup();
       await start();
       await confirm(failure(errorCode));
-      expect(get(store)).toEqual({ step: 'start', pending: false, error });
+      expect(get(store)).toEqual({ step: 'start', pending: false, error, mayBeEnabled: false });
       expect(store.getSetup()).toBeNull();
       await start();
-      expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null });
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
+    });
+  });
+
+  describe('after a confirmation whose answer was lost', () => {
+    async function loseConfirmation() {
+      const context = setup();
+      await context.start();
+      context.fetch.mockRejectedValueOnce(new TypeError('test-network-error'));
+      await context.store.confirm(code);
+      return context;
+    }
+
+    it('keeps saying that two-factor may be on when the user retries a used code and abandons', async () => {
+      const { store, start, confirm } = await loseConfirmation();
+      await confirm(failure('AUTHFN_2FA_INVALID_CODE'));
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'invalid-or-expired-code', mayBeEnabled: true });
+      await store.confirm('');
+      store.abandon();
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: true });
+
+      await start(failure('AUTHFN_RATE_LIMITED'));
+      expect(get(store)).toEqual({ step: 'start', pending: false, error: 'rate-limited', mayBeEnabled: true });
+      await start(failure('AUTHFN_CONFLICT'));
+      expect(get(store)).toEqual({ step: 'start', pending: false, error: 'already-enabled', mayBeEnabled: false });
+    });
+
+    it('keeps saying so when the enrollment ends, until a new one shows it was off', async () => {
+      const { store, start, confirm } = await loseConfirmation();
+      await confirm(failure('AUTHFN_SESSION_EXPIRED'));
+      expect(get(store)).toEqual({ step: 'start', pending: false, error: 'signed-out', mayBeEnabled: true });
+      expect(store.getSetup()).toBeNull();
+      await start();
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
     });
   });
 
@@ -180,7 +213,7 @@ describe('AuthFn two-factor enrollment store', () => {
   ])('stays at the start when %s', async (_case, response, error) => {
     const { store, start } = setup();
     await start(response());
-    expect(get(store)).toEqual({ step: 'start', pending: false, error });
+    expect(get(store)).toEqual({ step: 'start', pending: false, error, mayBeEnabled: false });
     expect(store.getSetup()).toBeNull();
   });
 
@@ -190,10 +223,10 @@ describe('AuthFn two-factor enrollment store', () => {
       enableTwoFactor, confirmTwoFactor: () => Promise.reject(new Error(code))
     });
     await store.start();
-    expect(get(store)).toEqual({ step: 'start', pending: false, error: 'request-failed' });
+    expect(get(store)).toEqual({ step: 'start', pending: false, error: 'request-failed', mayBeEnabled: false });
     await store.start();
     await store.confirm(code);
-    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'request-failed' });
+    expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'request-failed', mayBeEnabled: true });
   });
 
   it('shows the recovery codes once, only after confirmation and until the user has saved them', async () => {
@@ -210,7 +243,7 @@ describe('AuthFn two-factor enrollment store', () => {
     expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
 
     store.acknowledgeRecoveryCodes();
-    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null, mayBeEnabled: false });
     store.acknowledgeRecoveryCodes();
     store.abandon();
     await store.start();
@@ -222,7 +255,7 @@ describe('AuthFn two-factor enrollment store', () => {
     const { store, start, confirm } = setup();
     await start(enrolled({ recoveryCodes: [] }));
     await confirm();
-    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null });
+    expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null, mayBeEnabled: false });
     expect(store.getRecoveryCodes()).toBeNull();
   });
 
@@ -248,7 +281,7 @@ describe('AuthFn two-factor enrollment store', () => {
     );
     const observed = inspect({ metrics, snapshots, store }, { depth: null, showHidden: true });
     for (const value of [secret, code, ...material.recoveryCodes]) expect(observed).not.toContain(value);
-    for (const snapshot of snapshots) expect(Object.keys(snapshot)).toEqual(['step', 'pending', 'error']);
+    for (const snapshot of snapshots) expect(Object.keys(snapshot)).toEqual(['step', 'pending', 'error', 'mayBeEnabled']);
     expect(write).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,8 @@ import {
   type AuthFnTwoFactorEnrollmentModel,
   type AuthFnTwoFactorEnrollmentState
 } from '@authfn/client';
-import { readable, type Readable } from 'svelte/store';
+import type { Readable } from 'svelte/store';
+import { toReadable } from './model-readable.js';
 
 export interface AuthFnTwoFactorEnrollmentStore
   extends Readable<AuthFnTwoFactorEnrollmentState>, Omit<AuthFnTwoFactorEnrollmentModel, 'getState' | 'subscribe'> {}
@@ -16,10 +17,6 @@ export interface AuthFnTwoFactorEnrollmentStore
 export function createAuthFnTwoFactorEnrollmentStore(
   client: AuthFnTwoFactorEnrollmentClient
 ): AuthFnTwoFactorEnrollmentStore {
-  const { getState, subscribe: subscribeToModel, ...actions } = createAuthFnTwoFactorEnrollmentModel(client);
-  const { subscribe } = readable(getState(), (set) => {
-    set(getState());
-    return subscribeToModel(set);
-  });
-  return { subscribe, ...actions };
+  const { getState, subscribe, ...actions } = createAuthFnTwoFactorEnrollmentModel(client);
+  return { ...toReadable({ getState, subscribe }), ...actions };
 }

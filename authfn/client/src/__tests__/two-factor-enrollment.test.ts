@@ -39,26 +39,28 @@ describe('two-factor enrollment model against an AuthFn server', () => {
     await model.start();
     const { secret } = model.getSetup()!;
     const currentCode = () => generateTotp(secret, now);
+    // The server also accepts the codes of the neighbouring time steps.
+    const accepted = () => [-30_000, 0, 30_000].map((offset) => generateTotp(secret, new Date(now.getTime() + offset)));
     const expiredCode = currentCode();
-    now = new Date(now.getTime() + 300_000);
-    const incorrectCode = String((Number(currentCode()) + 1) % 1_000_000).padStart(6, '0');
+    do now = new Date(now.getTime() + 300_000); while (accepted().includes(expiredCode));
+    const incorrectCode = ['000000', '000001', '000002', '000003'].find((code) => !accepted().includes(code))!;
 
     for (const code of [incorrectCode, expiredCode]) {
       await model.confirm(code);
-      expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: 'invalid-or-expired-code' });
+      expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: 'invalid-or-expired-code', mayBeEnabled: false });
     }
 
     loseAnswer = true;
     await model.confirm(currentCode());
-    expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: 'request-failed' });
+    expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: 'request-failed', mayBeEnabled: true });
     loseAnswer = false;
     now = new Date(now.getTime() + 30_000);
     await model.confirm(currentCode());
-    expect(model.getState()).toEqual({ step: 'recovery-codes', pending: false, error: null });
+    expect(model.getState()).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
     expect(model.getRecoveryCodes()).toHaveLength(2);
 
     const second = createAuthFnTwoFactorEnrollmentModel(client);
     await second.start();
-    expect(second.getState()).toEqual({ step: 'start', pending: false, error: 'already-enabled' });
+    expect(second.getState()).toEqual({ step: 'start', pending: false, error: 'already-enabled', mayBeEnabled: false });
   });
 });

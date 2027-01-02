@@ -5,7 +5,8 @@ import {
   type AuthFnSignInOptions,
   type AuthFnSignInState
 } from '@authfn/client';
-import { readable, type Readable } from 'svelte/store';
+import type { Readable } from 'svelte/store';
+import { toReadable } from './model-readable.js';
 
 export interface AuthFnSignInStore
   extends Readable<AuthFnSignInState>, Omit<AuthFnSignInModel, 'getState' | 'subscribe'> {}
@@ -15,10 +16,6 @@ export function createAuthFnSignInStore(
   client: AuthFnSignInClient,
   options: AuthFnSignInOptions
 ): AuthFnSignInStore {
-  const { getState, subscribe: subscribeToModel, ...actions } = createAuthFnSignInModel(client, options);
-  const { subscribe } = readable(getState(), (set) => {
-    set(getState());
-    return subscribeToModel(set);
-  });
-  return { subscribe, ...actions };
+  const { getState, subscribe, ...actions } = createAuthFnSignInModel(client, options);
+  return { ...toReadable({ getState, subscribe }), ...actions };
 }

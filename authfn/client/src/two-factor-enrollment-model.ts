@@ -19,6 +19,12 @@ export interface AuthFnTwoFactorEnrollmentState {
   readonly step: 'start' | 'confirm' | 'recovery-codes' | 'enabled' | 'abandoned';
   readonly pending: boolean;
   readonly error: AuthFnTwoFactorEnrollmentError | null;
+  /**
+   * A confirmation ended without a clear answer, so the server may have turned two-factor on. Stays true until
+   * a later confirmation or start settles it, also after the enrollment is abandoned or ended. Tell the user to
+   * keep the authenticator entry, and read the account to find out.
+   */
+  readonly mayBeEnabled: boolean;
 }
 
 /** What the user adds to an authenticator app. */
@@ -32,16 +38,20 @@ export interface AuthFnTwoFactorEnrollmentModel {
   getState(): AuthFnTwoFactorEnrollmentState;
   /** Subscribes to future snapshots. Use getState() to read the current snapshot. */
   subscribe(listener: (state: AuthFnTwoFactorEnrollmentState) => void): () => void;
-  /** Requests a new secret, which replaces an earlier unconfirmed one on the server. */
+  /**
+   * Requests a new secret and new recovery codes. They replace earlier unconfirmed ones on the server, also
+   * those another tab still shows.
+   */
   start(): Promise<void>;
   /** The secret to show. Null outside the `confirm` step. */
   getSetup(): AuthFnTwoFactorSetup | null;
-  /** After `request-failed`, two-factor may already be on: the next code from the authenticator settles it. */
+  /** After `request-failed`, the next code from the authenticator settles whether two-factor is on. */
   confirm(code: string): Promise<void>;
   /**
    * Drops the secret and the recovery codes of an unconfirmed enrollment. While the secret is still being
    * requested, `pending` stays true until the answer arrives and is dropped; then `start` works again.
-   * Has no effect while a code is being checked, because the server may already have turned two-factor on.
+   * Has no effect while a code is being checked, because the answer may bring the recovery codes. If an earlier
+   * answer was lost, `mayBeEnabled` stays true.
    */
   abandon(): void;
   /** The codes to show. Null outside the `recovery-codes` step. */
@@ -64,7 +74,7 @@ export function createAuthFnTwoFactorEnrollmentModel(
   client: AuthFnTwoFactorEnrollmentClient
 ): AuthFnTwoFactorEnrollmentModel {
   const { getState, subscribe, publish } = createModelState<AuthFnTwoFactorEnrollmentState>({
-    step: 'start', pending: false, error: null
+    step: 'start', pending: false, error: null, mayBeEnabled: false
   });
   let enrollment: Enrollment | null = null;
 
@@ -86,7 +96,8 @@ export function createAuthFnTwoFactorEnrollmentModel(
       }
       if (getState().step === 'abandoned') return publish({ pending: false });
       enrollment = created;
-      publish(created ? { step: 'confirm', pending: false } : { pending: false, error });
+      if (created) return publish({ step: 'confirm', pending: false, mayBeEnabled: false });
+      publish({ pending: false, error, ...(error === 'already-enabled' && { mayBeEnabled: false }) });
     },
     getSetup: () => (getState().step === 'confirm' && enrollment?.setup) || null,
     async confirm(code) {
@@ -95,6 +106,7 @@ export function createAuthFnTwoFactorEnrollmentModel(
       if (!value) return publish({ error: 'missing-code' });
       publish({ pending: true, error: null });
       let update: Partial<AuthFnTwoFactorEnrollmentState> = { error: 'request-failed' };
+      // The enrollment is kept unless the answer ends it: the server may have confirmed it before the answer was lost.
       try {
         const result = await client.confirmTwoFactor({ code: value });
         if (!result.ok) {
@@ -103,11 +115,12 @@ export function createAuthFnTwoFactorEnrollmentModel(
           update = ended ? { step: 'start', error } : { error };
         } else if (result.data?.enabled === true && result.data.enrollmentId === enrollment.id) {
           // A server can be set up to issue no recovery codes.
-          update = { step: enrollment.recoveryCodes.length > 0 ? 'recovery-codes' : 'enabled' };
+          update = { step: enrollment.recoveryCodes.length > 0 ? 'recovery-codes' : 'enabled', mayBeEnabled: false };
         }
       } catch {
-        // Keep the enrollment: the server may have confirmed it before the answer was lost.
+        // Custom clients can throw.
       }
+      if (update.error === 'request-failed') update = { ...update, mayBeEnabled: true };
       if (update.step === 'start' || update.step === 'enabled') enrollment = null;
       publish({ ...update, pending: false });
     },
