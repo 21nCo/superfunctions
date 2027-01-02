@@ -151,6 +151,48 @@ later write replaces the earlier one. The limit can be exceeded that way, with
 any cost, and a higher cost can exceed it by more. If the write fails, `check` rejects, and whether the
 cost was charged depends on the store.
 
+## Near-limit event
+
+Set `nearLimit` to hear about a key that is close to its limit:
+
+```ts
+const limiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 100,
+  component: 'public-api',
+  nearLimit: { ratio: 0.8 },
+  observability: { events: (event) => console.warn(event) },
+});
+
+await limiter.check({ key: 'account-123', action: 'export', requestId: 'request-1' });
+```
+
+The request that takes the count from below the mark to the mark or past it
+sends one `rate_limit.near` event (`RateLimitNearEvent`) through
+`observability`. The mark is `ratio` times the limit, rounded up: 80 here. With
+`{}`, `ratio` is 0.8. The event is off unless you set `nearLimit`, and `false`
+turns it off. (`@datafn/server` turns it on by itself and sends its own event,
+`datafn.rate_limit_near`.)
+
+- The event has the limiter's `component`, the `requestId` of the call if you
+  pass one, and `metadata` with `action`, `limit`, `count` and `windowMs`. It
+  never has the key or the namespace. `action` and `requestId` are sent as you
+  pass them, so do not put personal data in them.
+- There is one event per key, limit and window, also across instances that share
+  an `atomicStore`. With `persistence`, instances that read the same count can
+  each send one. After a `reset` the key can send another in the same window.
+- Within one limiter, delivery to the receiver starts before a later check of
+  that counter can return a refusal. Separate limiters sharing a store can
+  deliver events independently.
+- A weighted request that jumps over the mark sends one event. One that does not
+  fit charges nothing, so it sends none. `checkMany` sends an event for each key
+  that reaches its own mark.
+- `check` and `checkMany` start sending the event before returning the
+  result. Receiver completion and failure do not affect the result.
+- It works with fixed windows of both alignments. With another algorithm,
+  `createRateLimiter` throws `RATE_LIMIT_NEAR_LIMIT_REQUIRES_FIXED_WINDOW`. A
+  `ratio` that is not above 0 and at most 1 throws `RATE_LIMIT_NEAR_LIMIT_INVALID`.
+
 ## Store failures
 
 When the store fails, `check`, `checkMany` and `reset` reject with the store's

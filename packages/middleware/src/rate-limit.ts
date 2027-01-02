@@ -1,5 +1,5 @@
 import { instrumentKVStore, type Adapter, type AtomicKVStoreAdapter, type KVStoreAdapter } from '@superfunctions/db';
-import { normalizeObservability, type ObservabilityInput } from '@superfunctions/observability';
+import { normalizeObservability, type ObservabilityInput, type ObservationEvent } from '@superfunctions/observability';
 
 export { KVStoreAdapter };
 
@@ -34,9 +34,32 @@ export interface RateLimitConfig {
    * counts as an empty window.
    */
   strict?: boolean;
+  /**
+   * Send one `RateLimitNearEvent` through `observability` when a request takes a
+   * key's count to `ratio` of its limit, rounded up. `ratio` is above 0 and at
+   * most 1, 0.8 by default. Off unless set. Fixed windows only.
+   */
+  nearLimit?: false | { ratio?: number };
   now?: () => number;
   observability?: ObservabilityInput;
   component?: string;
+}
+
+/** Holds no key and no namespace. `component` is the one of the limiter. */
+export type RateLimitNearEvent = ObservationEvent<'rate-limit', 'rate_limit.near', {
+  /** The `action` of the call, if it named one. */
+  action?: string;
+  limit: number;
+  /** Units taken from the limit, with this request. */
+  count: number;
+  windowMs: number;
+}> & { metadata: object };
+
+/** What a call adds to its `RateLimitNearEvent`. Neither changes what is counted. */
+export interface RateLimitEventInput {
+  /** Name of what is limited, such as `query`. Sent as it is, so never put a key or personal data in it. */
+  action?: string;
+  requestId?: string;
 }
 
 export interface RateLimitResult {
@@ -47,7 +70,7 @@ export interface RateLimitResult {
   total: number;
 }
 
-export interface CheckLimitInput {
+export interface CheckLimitInput extends RateLimitEventInput {
   key: string;
   /**
    * Counts the key apart from the same key in any other namespace, and from the
@@ -64,7 +87,7 @@ export interface CheckLimitInput {
   cost?: number;
 }
 
-export interface CheckManyLimitsInput {
+export interface CheckManyLimitsInput extends RateLimitEventInput {
   keys: string[];
   /** The namespace of every key in this call. */
   namespace?: string;
@@ -135,6 +158,7 @@ interface WeightedIncrement {
 }
 
 const DEFAULT_MAX_COST = 1000;
+const DEFAULT_NEAR_LIMIT_RATIO = 0.8;
 /** Keeps one request from taking a count near the point where it is no longer exact. */
 const MAX_COST_CEILING = 1_000_000;
 
@@ -151,6 +175,12 @@ interface FixedWindowState {
   count: number;
   windowStart: number;
   expiresAt?: number;
+}
+
+interface Evaluation {
+  result: RateLimitResult;
+  /** Actual counter value for a fixed window. */
+  count?: number;
 }
 
 interface SlidingWindowState {
@@ -294,6 +324,27 @@ function isCost(value: unknown, max: number): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= max;
 }
 
+function decimalParts(value: number): { coefficient: bigint; exponent: number } {
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  return { coefficient: BigInt(whole + fraction), exponent: Number(exponent) - fraction.length };
+}
+
+/** Round up the product of the configured decimals, including whole-number boundaries. */
+function threshold(limit: number, ratio: number): number {
+  const total = decimalParts(limit);
+  const proportion = decimalParts(ratio);
+  const product = total.coefficient * proportion.coefficient;
+  const exponent = total.exponent + proportion.exponent;
+  if (exponent >= 0) return Number(product * 10n ** BigInt(exponent));
+  const divisor = 10n ** BigInt(-exponent);
+  return Number((product + divisor - 1n) / divisor);
+}
+
+function epochDuration(durationMs: number): number {
+  return Math.max(1, Math.round(durationMs));
+}
+
 function parseEpochCount(value: string | null): number {
   if (value === null) return 0;
   return /^\d+$/.test(value) ? Number(value) : NaN;
@@ -312,6 +363,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     algorithm = 'fixed-window',
     maxCost = DEFAULT_MAX_COST,
     strict = false,
+    nearLimit = false,
     observability: observabilityInput,
     component = 'rate-limit',
   } = config;
@@ -332,6 +384,14 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
   }
   if (!isCost(maxCost, MAX_COST_CEILING)) {
     throw new Error('RATE_LIMIT_MAX_COST_INVALID');
+  }
+  const { ratio = DEFAULT_NEAR_LIMIT_RATIO } = nearLimit || {};
+  const nearLimitRatio = nearLimit ? ratio : undefined;
+  if (nearLimitRatio !== undefined) {
+    if (algorithm !== 'fixed-window') throw new Error('RATE_LIMIT_NEAR_LIMIT_REQUIRES_FIXED_WINDOW');
+    if (typeof nearLimitRatio !== 'number' || !(nearLimitRatio > 0 && nearLimitRatio <= 1)) {
+      throw new Error('RATE_LIMIT_NEAR_LIMIT_INVALID');
+    }
   }
   const unweightedPath: RateLimitUnweightedPath | undefined = algorithm === 'sliding-window' || algorithm === 'token-bucket'
     ? algorithm
@@ -413,7 +473,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
   function epochWindow(key: string, currentTime: number, durationMs: number) {
     validateWindow(durationMs);
-    const duration = Math.max(1, Math.round(durationMs));
+    const duration = epochDuration(durationMs);
     const epoch = Math.floor(currentTime / duration);
     return {
       key: compact ? `${key}:${epoch}` : `${key}:epoch:${duration}:${epoch}`,
@@ -441,7 +501,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const window = epochWindow(key, currentTime, effectiveWindowMs);
     validateLimit(effectiveLimit);
     const resetAt = new Date(window.end).toISOString();
@@ -470,11 +530,32 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     // Compact counters promise no retention, so a late answer still counts.
     const withinRetention = compact || now() < retainUntil;
     return {
-      allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
-      remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
-      resetAt,
-      total: effectiveLimit,
+      count,
+      result: {
+        allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
+        remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
+        resetAt,
+        total: effectiveLimit,
+      },
     };
+  }
+
+  function trackAtomicCheck(key: string, evaluate: () => Promise<RateLimitResult>): Promise<RateLimitResult> {
+    const prior = keyLocks.get(key);
+    const check = Promise.resolve().then(evaluate);
+    const settled = check.then(() => {}, () => {});
+    const pending = prior ? Promise.all([prior, settled]).then(() => {}) : settled;
+    keyLocks.set(key, pending);
+    void pending.then(() => {
+      if (keyLocks.get(key) === pending) keyLocks.delete(key);
+    });
+    return check.then(async (result) => {
+      // A lower count may already be committed even if its reply is still in
+      // flight. Wait for those checks to start sending any warning before
+      // releasing the refusal. The increments themselves remain concurrent.
+      if (!result.allowed) await keyLocks.get(key);
+      return result;
+    });
   }
 
   async function withKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -536,8 +617,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): {
-    result: RateLimitResult;
+  ): Evaluation & {
     nextState?: unknown;
     ttlMs?: number;
   } {
@@ -643,6 +723,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
     const resetAt = windowState.windowStart + effectiveWindowMs;
     return {
+      count: windowState.count,
       result: {
         allowed,
         remaining: Math.max(0, effectiveLimit - windowState.count),
@@ -667,7 +748,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const evaluation = evaluateState(
       await fromStore(() => kv.get(key)),
       currentTime,
@@ -684,7 +765,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ttlSeconds: Math.ceil(ttlMs / 1000),
       }));
     }
-    return evaluation.result;
+    return evaluation;
   }
 
   async function evaluateAtomicKey(
@@ -694,7 +775,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const store = atomic!;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
@@ -708,7 +789,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         cost,
       );
       if (!commit || evaluation.nextState === undefined || evaluation.ttlMs === undefined) {
-        return evaluation.result;
+        return evaluation;
       }
       const { nextState, ttlMs } = evaluation;
       const result = await fromStore(() => store.compareAndSet({
@@ -718,11 +799,43 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ttlSeconds: Math.ceil(ttlMs / 1000),
       }));
       if (result.updated) {
-        return evaluation.result;
+        return evaluation;
       }
     }
 
     throw storeFailure(new Error('RATE_LIMIT_ATOMIC_CONTENTION'));
+  }
+
+  const reportingEnabled = observability !== undefined && nearLimitRatio !== undefined;
+
+  async function reportNearLimit(
+    { action, requestId }: RateLimitEventInput,
+    { result: { allowed, total }, count }: Evaluation,
+    durationMs: number,
+    cost = 1,
+  ): Promise<void> {
+    if (!allowed || count === undefined || !observability || nearLimitRatio === undefined) return;
+    const mark = threshold(total, nearLimitRatio);
+    if (count - cost >= mark || count < mark) return;
+    const event: RateLimitNearEvent = {
+      domain: 'rate-limit',
+      type: 'rate_limit.near',
+      severity: 'warn',
+      component,
+      outcome: 'allowed',
+      ...(requestId === undefined ? {} : { requestId }),
+      metadata: {
+        ...(action === undefined ? {} : { action }),
+        limit: total,
+        count,
+        windowMs: epochAligned ? epochDuration(durationMs) : durationMs,
+      },
+    };
+    try {
+      await observability.events.emit(event);
+    } catch {
+      // The request is already counted; a failing receiver does not change its answer.
+    }
   }
 
   // `resolveCost` has already refused a cost above 1 for the paths that cannot charge it.
@@ -734,13 +847,16 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       const receivedAt = epochAligned ? now() : undefined;
       const key = `${bucketPrefix(input.namespace)}${input.key}`;
       const durationMs = windowDuration(input.windowSeconds);
+      const effectiveLimit = input.limit ?? maxRequests;
       const evaluate = async () => {
-        const effectiveLimit = input.limit ?? maxRequests;
-        return evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+        const charge = await evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+        // Start sending before releasing the decision, without waiting for the receiver.
+        if (reportingEnabled) void reportNearLimit(input, charge, durationMs, cost);
+        return charge.result;
       };
-      // The atomic store already orders increments of a compact counter.
-      if (compact && atomic) return evaluate();
-      return withKeyLock(lockKey(key, receivedAt ?? 0, durationMs), evaluate);
+      if (compact && atomic && !reportingEnabled) return evaluate();
+      const counterLock = lockKey(key, receivedAt ?? 0, durationMs);
+      return compact && atomic ? trackAtomicCheck(counterLock, evaluate) : withKeyLock(counterLock, evaluate);
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
@@ -764,11 +880,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       }
 
       const lockKeys = namespacedKeys.map((key) => lockKey(key, receivedAt ?? 0, effectiveWindowMs));
-      return withKeyLocks(lockKeys, async () => {
+      return withKeyLocks(lockKeys, async (): Promise<RateLimitManyResult> => {
         const currentTime = receivedAt ?? now();
+        const committed: RateLimitResult[] = [];
         const preflight = await Promise.all(
-          namespacedKeys.map((key, index) =>
-            evaluateConfiguredKey(key, currentTime, effectiveWindowMs, limits[index], false)
+          namespacedKeys.map(async (key, index) =>
+            (await evaluateConfiguredKey(key, currentTime, effectiveWindowMs, limits[index], false)).result
           )
         );
         const blocked = preflight.filter((result) => !result.allowed);
@@ -789,19 +906,21 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
           };
         }
 
-        const committed: RateLimitResult[] = [];
         for (let index = 0; index < namespacedKeys.length; index += 1) {
           const key = namespacedKeys[index];
           // Commit each key through the configured store. If a later commit
           // becomes blocked or fails, retain earlier quota charges (fail
           // closed) instead of restoring stale snapshots over concurrent work.
-          const result = await evaluateConfiguredKey(
+          const charge = await evaluateConfiguredKey(
             key,
             currentTime,
             effectiveWindowMs,
             limits[index],
             true,
           );
+          // A later refusal or store failure does not undo this charge.
+          if (reportingEnabled) void reportNearLimit(input, charge, effectiveWindowMs);
+          const { result } = charge;
           committed.push(result);
           if (!result.allowed) {
             const actual = preflight.map((entry, entryIndex) => committed[entryIndex] ?? entry);

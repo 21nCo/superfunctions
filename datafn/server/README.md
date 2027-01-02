@@ -71,28 +71,49 @@ through the placement directory.
 
 ## Quick Start
 
+With Node.js 22.12 or later and curl available, install the dependencies in an
+empty folder:
+
+```bash
+npm install @datafn/server @datafn/core @superfunctions/db @superfunctions/http @superfunctions/http-hono hono @hono/node-server tsx
+```
+
+Save this example as `server.mts`:
+
 ```typescript
+import { defineSchema } from "@datafn/core";
 import { createDatafnServer } from "@datafn/server";
-import { drizzleAdapter } from "@superfunctions/db/adapters";
+import { memoryAdapter } from "@superfunctions/db/adapters";
 import { toHono } from "@superfunctions/http-hono";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 
-const server = await createDatafnServer({
-  schema: {
-    resources: [
-      {
-        name: "tasks",
-        version: 1,
-        fields: [
-          { name: "id", type: "string", required: true, unique: true },
-          { name: "title", type: "string", required: true },
-          { name: "completed", type: "boolean", required: true, default: false },
-        ],
+const schema = defineSchema({
+  resources: [
+    {
+      name: "tasks",
+      version: 1,
+      fields: [
+        { name: "id", type: "string", required: true, unique: true },
+        { name: "title", type: "string", required: true },
+        { name: "completed", type: "boolean", required: true, default: false },
+      ],
+      // The fields that requests may read and write.
+      permissions: {
+        read: { fields: ["id", "title", "completed"] },
+        write: { fields: ["id", "title", "completed"] },
       },
-    ],
-  },
-  database: drizzleAdapter({ db: myDrizzleInstance, dialect: "postgres" }),
+    },
+  ],
+});
+
+// Loses its data when the process ends. For Postgres, use drizzleAdapter from the
+// same import: drizzleAdapter({ db: myDrizzleInstance, dialect: "postgres" })
+const database = memoryAdapter();
+
+const server = await createDatafnServer({
+  schema,
+  database,
   authorize: async (ctx, action, payload) => {
     return true; // Allow all (replace with real logic)
   },
@@ -100,8 +121,49 @@ const server = await createDatafnServer({
 
 const app = new Hono();
 app.route("/", toHono(server.router));
-serve({ fetch: app.fetch, port: 3000 });
+const httpServer = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 3000 });
+
+const stop = () => {
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
+  // Stop accepting new connections and let open requests finish.
+  httpServer.close(async () => {
+    // await pool.end(); // Uncomment if you add the Postgres pool below.
+  });
+  // End the process if something stays open for too long.
+  setTimeout(() => process.exit(1), 20_000).unref();
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
 ```
+
+Start the server from the folder where you saved the file:
+
+```bash
+node --import tsx server.mts
+```
+
+The example allows unauthenticated reads and writes and listens only on
+`127.0.0.1`. Once it's running, open a second terminal and ask it for the open tasks:
+
+```bash
+curl http://127.0.0.1:3000/datafn/query \
+  -H "content-type: application/json" \
+  -d '{ "resource": "tasks", "version": 1, "select": ["id", "title", "completed"], "filters": { "completed": false } }'
+# {"ok":true,"result":{"data":[],"nextCursor":null},"rulesPerRead":true}
+```
+
+`result.data` is empty because there are no tasks yet. DataFn 0.12.0 adds the
+`rulesPerRead` field to successful query responses.
+
+A resource without a `permissions` policy is closed: DataFn answers 403, even when
+`authorize` returns `true`. Setting `allowUnknownResources: true` on the server
+opens every resource that has no policy. Anyone your `authorize` lets through can
+then read and write all its fields, also in resources you add later. Use it for
+trying things out, not in production.
+
+Press Ctrl+C once to stop the server, or send it `SIGTERM`. See
+[Stopping the server](#stopping-the-server) for how the host lets requests finish.
 
 ---
 
@@ -124,6 +186,7 @@ interface DatafnServerConfig<TContext = any> {
    * Authorization callback. Called after JSON parsing, once per read for
    * a nonempty combined query and once per request elsewhere.
    * Return true to allow, false to reject with 403 FORBIDDEN.
+   * Without this callback, every request is let through.
    */
   authorize?: (
     ctx: TContext,
@@ -132,6 +195,12 @@ interface DatafnServerConfig<TContext = any> {
       | "seed" | "clone" | "pull" | "push" | "reconcile",
     payload: unknown,
   ) => Promise<boolean> | boolean;
+
+  /**
+   * Opens every resource that has no `permissions` policy to anyone `authorize`
+   * lets through. Default: false, which answers 403. Only for trying things out.
+   */
+  allowUnknownResources?: boolean;
 
   /** Static request context or a request-scoped context factory. */
   context?: TContext | ((request: Request) => Promise<TContext> | TContext);
@@ -145,6 +214,12 @@ interface DatafnServerConfig<TContext = any> {
     /** Maximum request body size in bytes */
     maxPayloadBytes?: number;
   };
+
+  /** Rate limits per client. Off unless `enabled` is true. See "Near-limit event". */
+  rateLimit?: RateLimitConfig<TContext>;
+
+  /** Receivers for DataFn events, metrics, logs and timings */
+  observability?: ObservabilityConfig;
 
   /** Custom server time provider (for testing) */
   getServerTime?: () => number;
@@ -170,21 +245,25 @@ interface DatafnServerConfig<TContext = any> {
   };
 
   /**
-   * Redis adapter for atomic operations (serverSeq, rate limiting, caching).
-   * Used when dbMapping.serverseq = "redis".
+   * Stores beside the main database. `atomicKv` keeps and shares the rate limit
+   * count and the serverSeq counter. See "Near-limit event". `kv` keeps the rate
+   * limit count in "best-effort" mode.
    */
+  stores?: RuntimeStores;
+
+  /**
+   * Where the serverSeq counter lives: "strict" uses `stores.atomicKv`, "db" the
+   * main database. Default: "strict" when `stores.atomicKv` is set, else "db".
+   */
+  serverSeq?: { mode?: "strict" | "db" };
+
+  /** Not read by the server. Use `stores.atomicKv`. */
   redis?: RedisAdapter;
 
-  /**
-   * KV store adapter for simple key-value operations.
-   * Must support incr() for serverSeq. Used when dbMapping.serverseq = "kv".
-   */
+  /** Not read by the server. Use `stores`. */
   kvStore?: KVStoreAdapter;
 
-  /**
-   * Database mapping — choose which backend for each concern.
-   * Default: main database for everything.
-   */
+  /** Not read by the server. See "DbMapping". */
   dbMapping?: DbMapping;
 }
 ```
@@ -206,16 +285,196 @@ once by the plugins and host and returns an empty list without query hooks.
 Rate limiting and route response hooks still run once for the request.
 Successful query envelopes include `rulesPerRead: true` beside `ok` and `result`.
 
+### Near-limit event
+
+This example uses `@datafn/server` 0.12.0 or later.
+
+When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
+as a client reaches 80% of a limit, rounded up. Within one server instance, the
+receiver gets the warning before any later `datafn.rate_limited` for the same
+counter window. Sending the warning starts before the triggering request gets
+its answer and does not wait for delivery, so another server sharing the counter
+can send a refusal or have it arrive before the warning. To try it, replace everything from `const server` through
+`app.route(...)` in the [Quick Start](#quick-start) with this block. Keep the
+`httpServer` declaration and the `stop` handler below it.
+
+```typescript
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Your own code keeps the user of each running request here.
+const currentUser = new AsyncLocalStorage<string>();
+
+function readUserId(_request: Request): string | null {
+  // Replace this with your own verified session or token check.
+  // Until then, everyone shares the example user's count.
+  return "example-user";
+}
+
+const server = await createDatafnServer({
+  schema,
+  database,
+  context: () => ({ userId: currentUser.getStore()! }),
+  authorize: async (ctx, action, payload) => {
+    return true; // Keep your own rules here. Without `authorize`, everyone is let in.
+  },
+  rateLimit: {
+    enabled: true,
+    maxRequests: 100,
+    windowSeconds: 60,
+    keyExtractor: (ctx) => ctx.userId,
+  },
+  observability: {
+    events: (event) => {
+      if (event.type === "datafn.rate_limit_near") {
+        console.warn("Close to a limit:", currentUser.getStore(), event.metadata);
+        // Close to a limit: example-user { action: "query", limit: 100, count: 80, windowMs: 60000 }
+      }
+    },
+  },
+});
+
+const app = new Hono();
+app.use(async (c, next) => {
+  // Your own code reads the user from the session or token.
+  const userId = await readUserId(c.req.raw);
+  if (!userId) return c.text("Sign in first", 401);
+  return currentUser.run(userId, next);
+});
+app.route("/", toHono(server.router));
+```
+
+Save `server.mts`, stop the Quick Start server with Ctrl+C if it is still
+running, then start it again with `node --import tsx server.mts`. Paste this
+block into the second terminal while the counting window is fresh. It sends
+the Quick Start query and prints each request number and HTTP status:
+
+```sh
+request=1
+while [ "$request" -le 101 ]; do
+  printf '%3d ' "$request"
+  curl --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+    http://127.0.0.1:3000/datafn/query \
+    -H "content-type: application/json" \
+    -d '{ "resource": "tasks", "version": 1, "select": ["id", "title", "completed"], "filters": { "completed": false } }' || break
+  request=$((request + 1))
+done
+```
+
+Watch the server terminal for `Close to a limit:` at request 80. Requests 80
+and 100 still return 200. Request 101 returns 429.
+
+The event itself never names the user. The receiver runs inside the request that
+reached the mark, so it can read the user from your own `currentUser`. This needs
+no `x-request-id` header. Do not put the user into that header: the request id is
+part of the event.
+
+`keyExtractor` says which client a request counts for. Without it the server
+counts per namespace from `namespaceProvider`. Without either, all users share one
+count: they get one warning together, and one busy user can cause refusals for
+the others.
+
+There is one event per client, action and window. In `best-effort` mode, servers
+that share the cache can each send one. The event holds the `x-request-id` header
+as `requestId`, if the request has one, and never the client key, the path or a
+network address. A receiver that fails does not change the answer. Plugin
+routes send neither this event nor `datafn.rate_limited`.
+
+By default each process keeps its own count in memory, and a restart sets it back
+to zero. To share one count between servers and keep it over a restart, set
+`stores.atomicKv`. The Postgres example uses `@superfunctions/db` 0.7.0 or later.
+Install the Postgres driver in the Quick Start folder:
+
+```bash
+npm install pg
+```
+
+Use a running Postgres database where the connecting user can create the counter
+table. For a local database that accepts connections without a password, save
+`DATABASE_URL` once in a `.env` file beside `server.mts`. For example, if your
+local database is `postgres` on port `55432` and your database user is `fixture`,
+the file contains this line:
+
+```dotenv
+DATABASE_URL=postgres://127.0.0.1:55432/postgres?user=fixture
+```
+
+Use your local database's user, port and database name, and keep `.env` out of
+version control. If the connection requires a password, save the connection
+string in your server host's secret settings so it supplies `DATABASE_URL` to
+the process at startup.
+
+Paste this block before `const server`:
+
+```typescript
+import pg from "pg";
+import { createSqlAtomicKVStore, SQL_ATOMIC_KV_DDL } from "@superfunctions/db";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error(
+    "DATABASE_URL is required. For password-free local Postgres, set it in .env beside server.mts. " +
+    "For a connection that requires a password, use your server host's secret settings.",
+  );
+}
+
+const pool = new pg.Pool({
+  connectionString: databaseUrl,
+  connectionTimeoutMillis: 2_000,
+});
+pool.on("error", (error) => console.error("Counter database connection:", error));
+// In production, create the table in a migration.
+await pool.query(SQL_ATOMIC_KV_DDL.postgres);
+
+const atomicKv = createSqlAtomicKVStore({
+  dialect: "postgres",
+  query: async (sql, params) => (await pool.query(sql, params)).rows,
+});
+```
+
+Add `stores: { atomicKv },` after `database,` in the server options and uncomment
+`await pool.end();` in the Quick Start's `stop` handler. Start or restart the
+server from the Quick Start folder with this command. It loads `.env` when the
+file exists:
+
+```bash
+node --env-file-if-exists=.env --import tsx server.mts
+```
+
+For Redis, use `redisAtomicKVStore` from `@superfunctions/db/adapters`. A store of your own
+implements `AtomicKVStoreAdapter` from `@superfunctions/db`. DataFn counts with its
+`incr`, which must add and return the new value in one atomic step for all servers,
+and must let the key expire after `ttlSeconds`. It also reads with `get`.
+
+Setting `stores.atomicKv` changes two defaults:
+
+- `rateLimit.mode` becomes `"strict"` and uses the shared store for counting.
+  `"local"` keeps the rate-limit count in memory.
+- The `serverSeq` counter for sync moves to the store as well. Set
+  `serverSeq: { mode: "db" }` to keep it in the main database. Use the same setting
+  on every server that shares the database.
+
+If the counter store becomes unreachable while this server is running in strict
+mode, the Quick Start query returns HTTP 500 with
+`{"error":"Internal Server Error"}` and no `Retry-After` header. The host logs
+`Router error:` followed by the store error on stderr. Check that the server can
+reach the store and restore the connection.
+Callers can retry a read after a delay and should verify the outcome of a write
+before retrying it.
+
+Set `rateLimit.nearLimit` to `{ ratio: 0.5 }` for another mark, or to `false` to
+turn the event off. `ratio` must be above 0 and at most 1. With a limit below 5,
+the default mark is the last allowed request.
+
 ### DbMapping
 
-Route different server concerns to different backends:
+The server does not read `dbMapping`, so setting it changes nothing. To share the
+rate limit count or the `serverSeq` counter, set `stores.atomicKv` as shown in
+[Near-limit event](#near-limit-event).
 
 ```typescript
 type DbMapping = {
   /** Backend for serverSeq counter: "db" | "redis" | "kv" */
   serverseq?: "db" | "redis" | "kv";
-  /** Backend for rate limiting */
-  ratelimiting?: "db" | "redis" | "kv";
   /** Backend for caching */
   cache?: "db" | "redis" | "kv";
 };
@@ -388,6 +647,7 @@ Execute mutations with idempotency and optimistic concurrency.
   "operation": "insert",
   "clientId": "client:device-1",
   "mutationId": "m-001",
+  "id": "task:abc",
   "record": { "title": "New task", "completed": false }
 }
 ```
@@ -813,6 +1073,9 @@ interface DatafnServer<TContext = any> {
     removeClient(client: WebSocketClient): void;
     handleMessage(client: WebSocketClient, data: string): void;
   };
+
+  /** Refuse new requests with 503 and wait for those in progress */
+  close(): Promise<void>;
 }
 ```
 
@@ -827,6 +1090,23 @@ app.route("/", toHono(server.router));
 import { toExpress } from "@superfunctions/http-express";
 app.use("/", toExpress(server.router));
 ```
+
+### Stopping the server
+
+On the first `SIGINT` (Ctrl+C) or `SIGTERM`, DataFn closes itself: it answers new
+requests with 503, closes its WebSocket clients and waits up to
+`shutdownTimeoutMs` (10 seconds by default) for requests in progress. It does not
+end the process itself. The `stop` handler already in the Quick Start closes
+the host's HTTP listener on the same signal. If the host owns a database pool,
+close it in the `httpServer.close` callback after the open HTTP requests finish.
+
+The process exits once its remaining work is done. After the last
+answer, a kept-alive connection can hold it for a few seconds longer, so keep the
+deadline at least 10 seconds above `shutdownTimeoutMs`. Do not call
+`process.exit()` in the signal handler itself, because that cuts off requests in
+progress. Waiting for `server.close()` there does not help either: DataFn is
+already closing, so the call returns at once. A second signal ends the process
+immediately.
 
 ### Erasing a namespace
 

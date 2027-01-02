@@ -24,6 +24,7 @@ import {
 } from "@superfunctions/http";
 import type { Adapter, RowLevelNamespaceConfig, RuntimeStores } from "@superfunctions/db";
 import { instrumentAdapter, instrumentKVStore, wrapWithRowLevelNamespace } from "@superfunctions/db";
+import type { RateLimitEventInput } from "@superfunctions/middleware/rate-limit";
 import { normalizeObservability, type ObservabilityInput, type ObservationLogger } from "@superfunctions/observability";
 import type { SequenceStore, SequenceStorePolicy } from "./execution/sync/sequence-store.js";
 import { createSequenceStore } from "./execution/sync/sequence-store.js";
@@ -64,6 +65,7 @@ import {
   CacheRateLimiter,
   MemoryRateLimiter,
   createRateLimitMiddleware,
+  type NearLimitOptions,
 } from "./middleware/rate-limit.js";
 import { createTimingEmitter, type TimingEmitter } from "./middleware/timing.js";
 import { createDefaultLogger, type DatafnLogger } from "./logger.js";
@@ -1384,22 +1386,37 @@ export async function createDatafnServer<TContext = any>(
   const timingEmitter = createTimingEmitter(readTimingConfig(config.observability), logger);
 
   // Rate limiting setup (RATE-001 through RATE-005)
-  let rateLimitMiddleware: ((endpoint: string, ctx: TContext) => Promise<Response | null>) | null = null;
+  let rateLimitMiddleware: ((endpoint: string, ctx: TContext, event?: RateLimitEventInput) => Promise<Response | null>) | null = null;
   let memoryRateLimiter: MemoryRateLimiter | null = null;
 
   if (config.rateLimit?.enabled) {
     const mode = config.rateLimit.mode ?? (stores.atomicKv ? "strict" : "local");
+    const nearLimit: NearLimitOptions = {
+      nearLimit: config.rateLimit.nearLimit ?? {},
+      onNearLimit: observabilityScope && (async ({ requestId, metadata: { action, limit, count, windowMs } }) => {
+        // Plugin routes name no action, and send no datafn.rate_limited either.
+        if (action === undefined) return;
+        await emitDataFnEvent({
+          domain: "datafn",
+          type: "datafn.rate_limit_near",
+          severity: "warn",
+          requestId,
+          outcome: "allowed",
+          metadata: { action: action as DataFnAction, limit, count, windowMs },
+        });
+      }),
+    };
     const limiter = (() => {
       if (mode === "strict") {
         if (!stores.atomicKv) {
           throw new Error("DATAFN_ATOMIC_STORE_REQUIRED: rateLimit strict mode requires stores.atomicKv");
         }
-        return new AtomicRateLimiter(stores.atomicKv);
+        return new AtomicRateLimiter(stores.atomicKv, nearLimit);
       }
       if (mode === "best-effort" && stores.kv) {
-        return new CacheRateLimiter(stores.kv);
+        return new CacheRateLimiter(stores.kv, nearLimit);
       }
-      const m = new MemoryRateLimiter();
+      const m = new MemoryRateLimiter(undefined, nearLimit);
       memoryRateLimiter = m;
       return m;
     })();
@@ -1913,7 +1930,7 @@ export async function createDatafnServer<TContext = any>(
       try {
         // Rate limiting — applied BEFORE JSON parsing and authorization (RATE-001)
         if (rateLimit) {
-          const rateLimitResponse = await rateLimit(action, enrichedCtx);
+          const rateLimitResponse = await rateLimit(action, enrichedCtx, { action, requestId: requestId(req) });
           if (rateLimitResponse) {
             await emitDataFnEvent({
               domain: "datafn",

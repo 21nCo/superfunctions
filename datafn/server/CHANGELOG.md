@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- With `rateLimit` enabled, the server sends one `datafn.rate_limit_near` event
+  when a client reaches 80% of a limit, before the first `datafn.rate_limited`.
+  Set `rateLimit.nearLimit` to `{ ratio }` for another mark or to `false` to turn
+  it off (SFNS-532).
+
 ### Fixed
 
 - `children.*` and `children.**` include rows without a stored tree path under
