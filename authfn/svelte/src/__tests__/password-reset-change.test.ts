@@ -3,6 +3,8 @@ import {
   createAuthFnClient,
   createAuthFnPasswordChangeModel,
   createAuthFnPasswordResetModel,
+  createAuthFnRegionalClient,
+  type AuthFnClientOptions,
   type AuthFnPasswordOptions
 } from '@authfn/client';
 
@@ -27,11 +29,12 @@ function refusal(errorCode: string, status = 400, details?: Record<string, unkno
   }, { status });
 }
 
-function fixture(complete?: AuthFnPasswordOptions['onComplete']) {
+function fixture(complete?: AuthFnPasswordOptions['onComplete'], bearerToken?: AuthFnClientOptions['bearerToken']) {
   const fetch = vi.fn<typeof globalThis.fetch>();
   const client = createAuthFnClient({
     baseUrl: 'https://auth.example.test/auth',
     cookieAccessor: () => 'authfn.csrf=test-csrf',
+    bearerToken,
     fetch
   });
   const onComplete = vi.fn(complete);
@@ -41,6 +44,102 @@ function fixture(complete?: AuthFnPasswordOptions['onComplete']) {
 function requests(fetch: ReturnType<typeof fixture>['fetch']) {
   return fetch.mock.calls.map(([url, init]) => new Request(url, init));
 }
+
+describe('cancelling before a password request is sent', () => {
+  it.each(['start', 'resend', 'complete', 'change'] as const)('skips %s during bearer-token resolution', async (action) => {
+    const credential = Promise.withResolvers<string>();
+    const resolving = Promise.withResolvers<void>();
+    const bearerToken = vi.fn(() => {
+      resolving.resolve();
+      return credential.promise;
+    });
+    const { client, fetch, options, onComplete } = fixture(undefined, bearerToken);
+    const reset = createAuthFnPasswordResetModel(client, options);
+    const change = createAuthFnPasswordChangeModel(client, options);
+    if (action === 'resend' || action === 'complete') {
+      bearerToken.mockResolvedValueOnce('test-bearer-token');
+      fetch.mockResolvedValueOnce(envelope({ sent: true }));
+      await reset.requestCode(email);
+      fetch.mockClear();
+    }
+    fetch.mockImplementation(async () => envelope({ sent: true, passwordUpdated: true }));
+
+    const submit = {
+      start: () => reset.requestCode(email),
+      resend: reset.resendCode,
+      complete: () => reset.submitReset(resetInput),
+      change: () => change.submitChange(passwords)
+    }[action];
+    const model = action === 'change' ? change : reset;
+    const pending = submit();
+    await resolving.promise;
+    model.cancel();
+    credential.resolve('test-bearer-token');
+    await pending;
+    expect(fetch).not.toHaveBeenCalled();
+    expect(model.getState()).toEqual({ step: 'cancelled', pending: false, error: null });
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('skips both region discovery and reset start when cancellation happens while reading the region cache', async () => {
+    const cache = Promise.withResolvers<null>();
+    const { fetch, options } = fixture();
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: 'test-region',
+      resolveBaseUrl: () => 'https://auth.example.test/auth',
+      storage: { get: () => cache.promise, set: vi.fn(), delete: vi.fn() },
+      clientOptions: { fetch }
+    });
+    const model = createAuthFnPasswordResetModel(client, options);
+    const pending = model.requestCode(email);
+    model.cancel();
+    cache.resolve(null);
+    await pending;
+    expect(fetch).not.toHaveBeenCalled();
+    expect(model.getState().step).toBe('cancelled');
+  });
+
+  it('skips the reset retry and region handoff when cancelled while caching a region mismatch', async () => {
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const onRegionChanged = vi.fn();
+    const { fetch, options } = fixture();
+    const client = createAuthFnRegionalClient({
+      defaultRegionId: 'test-first-region',
+      resolveBaseUrl: (region) => `https://${region}.example.test/auth`,
+      storage: {
+        get: () => ({
+          identifier: email,
+          regionId: 'test-first-region',
+          authority: 'https://test-first-region.example.test/auth',
+          cachedAt: Date.now(),
+          expiresAt: Date.now() + 60_000
+        }),
+        set: () => {
+          saving.resolve();
+          return saved.promise;
+        },
+        delete: vi.fn()
+      },
+      clientOptions: { fetch },
+      onRegionChanged
+    });
+    fetch.mockResolvedValueOnce(refusal('AUTHFN_REGION_MISMATCH', 409, {
+      regionId: 'test-second-region',
+      authority: 'https://test-second-region.example.test/auth'
+    }));
+
+    const model = createAuthFnPasswordResetModel(client, options);
+    const pending = model.requestCode(email);
+    await saving.promise;
+    model.cancel();
+    saved.resolve();
+    await pending;
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onRegionChanged).not.toHaveBeenCalled();
+    expect(client.getCurrentRegionId()).toBe('test-first-region');
+  });
+});
 
 describe('headless password reset', () => {
   it('requests a code, retries with a new code after expiry, and hands off after confirmation', async () => {
@@ -130,6 +229,32 @@ describe('headless password reset', () => {
 });
 
 describe('headless signed-in password change', () => {
+  it('reports unavailable when the client does not support password change', async () => {
+    const { options, onComplete } = fixture();
+    const model = createAuthFnPasswordChangeModel({}, options);
+    await model.submitChange(passwords);
+    expect(model.getState()).toEqual({ step: 'password', pending: false, error: 'unavailable' });
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('settles a confirmed change and hands off when a subscriber throws during notifications', async () => {
+    const { client, fetch, options, onComplete } = fixture();
+    const model = createAuthFnPasswordChangeModel(client, options);
+    const listener = vi.fn();
+    model.subscribe(({ pending }) => { if (pending) throw new Error('test subscriber error'); });
+    model.subscribe(listener);
+    fetch.mockResolvedValueOnce(envelope({ passwordUpdated: true }));
+
+    await model.submitChange(passwords);
+    expect(listener.mock.calls.map(([state]) => state)).toEqual([
+      { step: 'password', pending: true, error: null },
+      { step: 'complete', pending: true, error: null },
+      { step: 'complete', pending: false, error: null }
+    ]);
+    expect(model.getState()).toEqual({ step: 'complete', pending: false, error: null });
+    expect(onComplete).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it('uses the signed-in change route with CSRF protection and retries incorrect credentials', async () => {
     const { client, fetch, options, onComplete } = fixture();
     const model = createAuthFnPasswordChangeModel(client, options);
@@ -173,10 +298,15 @@ describe('headless signed-in password change', () => {
     const { client, fetch, options, onComplete } = fixture();
     const model = createAuthFnPasswordChangeModel(client, options);
     const response = Promise.withResolvers<Response>();
-    fetch.mockReturnValueOnce(response.promise);
+    const dispatched = Promise.withResolvers<void>();
+    fetch.mockImplementationOnce(() => {
+      dispatched.resolve();
+      return response.promise;
+    });
 
     const pending = model.submitChange(passwords);
     await model.submitChange(passwords);
+    await dispatched.promise;
     expect(fetch).toHaveBeenCalledTimes(1);
     model.cancel();
     response.resolve(envelope({ passwordUpdated: true }));

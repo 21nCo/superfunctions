@@ -26,9 +26,13 @@ export function createAuthFnPasswordResetStore(
   return { ...passwordReadable(getState, subscribe), ...actions };
 }
 
-/** Change a signed-in user's password. Keep the form fields in the app and clear them on completion or cancellation. */
+/**
+ * Change a signed-in user's password. Keep the form fields in the app and clear
+ * them on completion or cancellation. A client without password change reports
+ * `unavailable` on submission.
+ */
 export function createAuthFnPasswordChangeStore(
-  client: AuthFnPasswordChangeClient,
+  client: Partial<AuthFnPasswordChangeClient>,
   options: AuthFnPasswordOptions
 ): AuthFnPasswordChangeStore {
   const { getState, subscribe, ...actions } = createAuthFnPasswordChangeModel(client, options);

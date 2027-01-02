@@ -100,11 +100,12 @@ export function createAuthFnClientWithReuse(
         path: '/otp/send',
         body: input
       }),
-    startPasswordReset: (input) =>
+    startPasswordReset: (input, requestOptions) =>
       http.requestJson({
         method: 'POST',
         path: '/password/reset/start',
-        body: input
+        body: input,
+        signal: requestOptions?.signal
       }),
     verifyOtp: (input) =>
       http.requestJson({
@@ -116,17 +117,19 @@ export function createAuthFnClientWithReuse(
         // proof of the mailbox by someone else.
         csrf: true
       }),
-    completePasswordReset: (input) =>
+    completePasswordReset: (input, requestOptions) =>
       http.requestJson({
         method: 'POST',
         path: '/password/reset/complete',
-        body: input
+        body: input,
+        signal: requestOptions?.signal
       }),
-    changePassword: (input) =>
+    changePassword: (input, requestOptions) =>
       http.requestJson({
         method: 'POST',
         path: '/password/change',
         body: { currentPassword: input.currentPassword, newPassword: input.newPassword },
+        signal: requestOptions?.signal,
         csrf: true,
         sensitiveBody: 'password-change'
       }),
@@ -210,11 +213,12 @@ export function createAuthFnClientWithReuse(
         body: input,
         csrf: true
       }),
-    lookupRegion: (input) =>
+    lookupRegion: (input, requestOptions) =>
       http.requestJson({
         method: 'POST',
         path: '/regions/lookup',
-        body: input
+        body: input,
+        signal: requestOptions?.signal
       }),
     getEnvironment: () =>
       http.requestJson({

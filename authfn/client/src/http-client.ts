@@ -148,6 +148,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}) {
 
       let response: Response;
       try {
+        request.signal?.throwIfAborted();
         // An abort settles the request without waiting for the credential and never dispatches it.
         const bearerToken = await untilAborted(resolveBearerToken(), request.signal);
         if (bearerToken) {

@@ -65,7 +65,7 @@ export function createAuthFnPasswordResetModel(
   const { model, run, canSubmit, reject } = createPasswordFlow<'email' | 'code'>('email', options, () => { email = ''; });
 
   async function sendCode(address: string): Promise<void> {
-    await run(() => client.startPasswordReset({ email: address }), (result) => {
+    await run((signal) => client.startPasswordReset({ email: address }, { signal }), (result) => {
       if (!result.ok) return { error: passwordError(result.error) };
       if (result.data?.sent !== true) return { error: 'request-failed' };
       email = address;
@@ -90,7 +90,11 @@ export function createAuthFnPasswordResetModel(
       const value = code.trim();
       if (!value) return reject('missing-code');
       if (!newPassword) return reject('missing-new-password');
-      await run(() => client.completePasswordReset({ email, code: value, newPassword }), updateOutcome, 'update-unconfirmed');
+      await run(
+        (signal) => client.completePasswordReset({ email, code: value, newPassword }, { signal }),
+        updateOutcome,
+        'update-unconfirmed'
+      );
     }
   };
 }
@@ -98,10 +102,11 @@ export function createAuthFnPasswordResetModel(
 /**
  * Changes the signed-in account's password. The app owns the password fields and
  * clears them on `complete` or `cancelled`. With `update-unconfirmed`, the
- * password may already have changed.
+ * password may already have changed. A client without `changePassword` reports
+ * `unavailable` on submission.
  */
 export function createAuthFnPasswordChangeModel(
-  client: AuthFnPasswordChangeClient,
+  client: Partial<AuthFnPasswordChangeClient>,
   options: AuthFnPasswordOptions
 ): AuthFnPasswordChangeModel {
   const { model, run, canSubmit, reject } = createPasswordFlow('password', options);
@@ -109,9 +114,15 @@ export function createAuthFnPasswordChangeModel(
     ...model,
     async submitChange({ currentPassword, newPassword }) {
       if (!canSubmit('password')) return;
+      const changePassword = client.changePassword;
+      if (!changePassword) return reject('unavailable');
       if (!currentPassword) return reject('missing-current-password');
       if (!newPassword) return reject('missing-new-password');
-      await run(() => client.changePassword({ currentPassword, newPassword }), updateOutcome, 'update-unconfirmed');
+      await run(
+        (signal) => changePassword.call(client, { currentPassword, newPassword }, { signal }),
+        updateOutcome,
+        'update-unconfirmed'
+      );
     }
   };
 }
@@ -120,6 +131,7 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
   type State = PasswordState<Step>;
   const listeners = new Set<(state: State) => void>();
   let state: State = Object.freeze({ step: initial, pending: false, error: null });
+  let requestController: AbortController | undefined;
 
   function publish(step: State['step'], pending: boolean, error: AuthFnPasswordError | null = null): State {
     const snapshot = Object.freeze({ step, pending, error });
@@ -127,7 +139,11 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
     for (const listener of [...listeners]) {
       // Cancellation during a notification can already have delivered a newer state.
       if (state !== snapshot) break;
-      listener(snapshot);
+      try {
+        listener(snapshot);
+      } catch {
+        // A subscriber must not interrupt the operation or delivery to other subscribers.
+      }
     }
     return snapshot;
   }
@@ -137,20 +153,24 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
   }
 
   async function run<Result>(
-    request: () => Promise<Result>,
+    request: (signal: AbortSignal) => Promise<Result>,
     resolve: (result: Result) => { step: Step | 'complete' } | { error: AuthFnPasswordError },
     fallback: AuthFnPasswordError = 'request-failed'
   ): Promise<void> {
     const pending = publish(state.step, true);
     if (state !== pending) return;
 
+    const controller = new AbortController();
+    requestController = controller;
     let outcome: ReturnType<typeof resolve>;
     try {
-      const response = await request();
+      const response = await request(controller.signal);
       if (state !== pending) return;
       outcome = resolve(response);
     } catch {
       outcome = { error: fallback };
+    } finally {
+      requestController = undefined;
     }
     if (state !== pending) return;
     if ('error' in outcome) return reject(outcome.error);
@@ -179,7 +199,9 @@ function createPasswordFlow<Step extends string>(initial: Step, options: AuthFnP
     cancel() {
       if (state.step === 'complete' || state.step === 'cancelled') return;
       clear?.();
+      const controller = requestController;
       publish('cancelled', false);
+      controller?.abort();
     }
   };
 

@@ -54,6 +54,7 @@ export function createAuthFnRegionalClient(
   const resolveRegion = async (input: {
     identifier: string;
     forceRefresh?: boolean;
+    signal?: AbortSignal;
   }): Promise<AuthFnCachedRegion | null> => {
     const identifier = normalizeIdentifier(input.identifier);
     if (!input.forceRefresh) {
@@ -63,11 +64,13 @@ export function createAuthFnRegionalClient(
       }
     }
 
-    const lookup = await clientFor(currentRegionId).lookupRegion({ identifier });
+    if (input.signal?.aborted) return null;
+    const lookup = await clientFor(currentRegionId).lookupRegion({ identifier }, { signal: input.signal });
+    if (input.signal?.aborted) return null;
     if (!lookup.ok) {
       const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
       if (mismatch) {
-        await saveRegion(storage, cacheTtlMs, options, mismatch);
+        await saveRegion(storage, cacheTtlMs, options, mismatch, undefined, input.signal);
         return mismatch;
       }
       await storage.delete(identifier);
@@ -82,29 +85,27 @@ export function createAuthFnRegionalClient(
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
     };
-    await saveRegion(storage, cacheTtlMs, options, region);
+    await saveRegion(storage, cacheTtlMs, options, region, undefined, input.signal);
     return region;
   };
 
-  const regionIdForIdentifier = async (identifier: string): Promise<string> => {
-    const region = await resolveRegion({ identifier });
+  const regionIdForIdentifier = async (identifier: string, signal?: AbortSignal): Promise<string> => {
+    const region = await resolveRegion({ identifier, signal });
     return region?.regionId ?? options.defaultRegionId;
   };
 
-  const lookupCurrentRegion = async (identifierInput: string) =>
-    (await lookupCurrentRegionWithMismatch(identifierInput)).lookup;
-
   /** Looks an identifier up, and reports whether a region mismatch redirected the lookup. */
-  const lookupCurrentRegionWithMismatch = async (identifierInput: string) => {
+  const lookupCurrentRegionWithMismatch = async (identifierInput: string, signal?: AbortSignal) => {
     const identifier = normalizeIdentifier(identifierInput);
     const lookupRegionId = currentRegionId;
-    const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier });
+    const lookup = await clientFor(lookupRegionId).lookupRegion({ identifier }, { signal });
+    if (signal?.aborted) return { lookup, mismatch: null };
     if (!lookup.ok) {
       const mismatch = regionFromMismatch(identifier, lookup, cacheTtlMs);
       if (mismatch) {
-        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId);
-        const retry = await clientFor(mismatch.regionId).lookupRegion({ identifier });
-        if (retry.ok) {
+        await saveRegion(storage, cacheTtlMs, options, mismatch, lookupRegionId, signal);
+        const retry = await clientFor(mismatch.regionId).lookupRegion({ identifier }, { signal });
+        if (retry.ok && !signal?.aborted) {
           await saveRegion(storage, cacheTtlMs, options, {
             identifier,
             regionId: retry.data.regionId,
@@ -112,7 +113,7 @@ export function createAuthFnRegionalClient(
             domain: retry.data.domain,
             cachedAt: Date.now(),
             expiresAt: Date.now() + cacheTtlMs
-          }, lookupRegionId);
+          }, lookupRegionId, signal);
         }
         return { lookup: retry, mismatch };
       } else {
@@ -128,7 +129,7 @@ export function createAuthFnRegionalClient(
       domain: lookup.data.domain,
       cachedAt: Date.now(),
       expiresAt: Date.now() + cacheTtlMs
-    }, lookupRegionId);
+    }, lookupRegionId, signal);
     return { lookup, mismatch: null };
   };
 
@@ -215,7 +216,8 @@ export function createAuthFnRegionalClient(
 
   const runWithRegionRetry = async <T extends { ok: true } | AuthFnErrorEnvelope>(
     identifier: string,
-    operation: (client: AuthFnClient) => Promise<T>
+    operation: (client: AuthFnClient) => Promise<T>,
+    signal?: AbortSignal
   ): Promise<T> => {
     const request = async (regionId: string): Promise<T> => {
       const response = await operation(clientFor(regionId));
@@ -234,18 +236,19 @@ export function createAuthFnRegionalClient(
       return response;
     };
 
-    let regionId = await regionIdForIdentifier(identifier);
+    const regionId = await regionIdForIdentifier(identifier, signal);
     const response = await request(regionId);
+    if (signal?.aborted) return response;
     const nextRegion = regionFromMismatch(normalizeIdentifier(identifier), response, cacheTtlMs);
     if (!nextRegion || response.ok) {
       currentRegionId = regionId;
       return response;
     }
 
-    await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId);
-    regionId = nextRegion.regionId;
-    currentRegionId = regionId;
-    return request(regionId);
+    await saveRegion(storage, cacheTtlMs, options, nextRegion, regionId, signal);
+    if (signal?.aborted) return response;
+    currentRegionId = nextRegion.regionId;
+    return request(nextRegion.regionId);
   };
 
   const regionalClient: AuthFnRegionalClient & AuthFnSocialHandoffClient & AuthFnPasswordChangeClient & AuthFnSessionReuseClient = {
@@ -284,8 +287,8 @@ export function createAuthFnRegionalClient(
       currentRegionId = regionId;
       return clientFor(regionId).sendOtp(input);
     },
-    startPasswordReset: (input) =>
-      runWithRegionRetry(input.email, (client) => client.startPasswordReset(input)),
+    startPasswordReset: (input, requestOptions) =>
+      runWithRegionRetry(input.email, (client) => client.startPasswordReset(input, requestOptions), requestOptions?.signal),
     verifyOtp: async (input) => {
       if (input.purpose !== 'sign-up') {
         return runWithRegionRetry(input.email, (client) => client.verifyOtp(input));
@@ -301,12 +304,12 @@ export function createAuthFnRegionalClient(
       }
       return response;
     },
-    completePasswordReset: async (input) => {
-      const regionId = await regionIdForIdentifier(input.email);
-      currentRegionId = regionId;
-      return clientFor(regionId).completePasswordReset(input);
+    completePasswordReset: async (input, requestOptions) => {
+      const regionId = await regionIdForIdentifier(input.email, requestOptions?.signal);
+      if (!requestOptions?.signal?.aborted) currentRegionId = regionId;
+      return clientFor(regionId).completePasswordReset(input, requestOptions);
     },
-    changePassword: (input) => clientFor(currentRegionId).changePassword(input),
+    changePassword: (input, requestOptions) => clientFor(currentRegionId).changePassword(input, requestOptions),
     startSocialSignIn: (input) => clientFor(currentRegionId).startSocialSignIn(input),
     disconnectSocialAccount: (input) => clientFor(currentRegionId).disconnectSocialAccount(input),
     exchangeSocialHandoff: (input) => clientFor(currentRegionId).exchangeSocialHandoff(input),
@@ -326,7 +329,8 @@ export function createAuthFnRegionalClient(
       return completed;
     },
     disableTwoFactor: (input) => clientFor(currentRegionId).disableTwoFactor(input),
-    lookupRegion: (input) => lookupCurrentRegion(input.identifier),
+    lookupRegion: async (input, requestOptions) =>
+      (await lookupCurrentRegionWithMismatch(input.identifier, requestOptions?.signal)).lookup,
     getEnvironment: () => clientFor(currentRegionId).getEnvironment(),
     prepareEmailAuth,
     resolveRegion,
@@ -393,7 +397,8 @@ async function saveRegion(
   cacheTtlMs: number,
   options: AuthFnRegionalClientOptions,
   region: AuthFnCachedRegion,
-  fromRegionId?: string
+  fromRegionId?: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const value = {
     ...region,
@@ -401,6 +406,7 @@ async function saveRegion(
     expiresAt: Date.now() + cacheTtlMs
   };
   await storage.set(region.identifier, value);
+  if (signal?.aborted) return;
   options.onRegionChanged?.({
     identifier: region.identifier,
     fromRegionId,
