@@ -25,7 +25,7 @@ interface RequestOptions {
 }
 
 // A loaded consent decision belongs to the endpoint and cookie session that produced it.
-const consentSessions = new WeakMap<object, { client: symbol; endpoint: string; csrf?: string }>();
+const consentSessions = new WeakMap<object, { client: symbol; endpoint: string; given?: string; csrf?: string }>();
 export function snapshotConsentParams<T extends object>(params: T): Readonly<T> {
   return consentSessions.has(params) ? params : Object.freeze({ ...params });
 }
@@ -102,7 +102,8 @@ const SENSITIVE_METRIC_FIELDS = {
   accountRegion: isRegionId
 } as const satisfies Partial<Record<keyof AuthFnClientRequestMetric, TextCheck>>;
 export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consentClient = Symbol()) {
-  const fetchImpl = options.fetch ?? fetch;
+  const ownFetch = options.fetch;
+  const fetchImpl = ownFetch ?? fetch;
   const baseUrl = (options.baseUrl ?? '/auth').replace(/\/$/, '');
   const credentials = options.credentials ?? 'include';
   const cookieAccessor = options.cookieAccessor ?? defaultCookieAccessor;
@@ -149,10 +150,10 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consen
       const headers = new Headers();
       const url = `${baseUrl}${request.path}`;
       const loadConsent = request.method === 'GET' && request.oauthConsent;
-      const endpoint = request.oauthConsent ? resolveAsFetch(url) ?? url : url;
+      let endpoint = url;
       const query = loadConsent ? `?${loadConsent}` : '';
       // An own fetch may send a relative address elsewhere than the page would.
-      const fetchUrl = (options.fetch ? url : endpoint) + query;
+      const given = ownFetch ? url : undefined;
       const decisionParams = request.method === 'POST' && request.oauthConsent;
       const loaded = decisionParams ? consentSessions.get(decisionParams) : undefined;
       if (decisionParams && loaded?.client !== consentClient) {
@@ -174,10 +175,12 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consen
         if (bearerToken) {
           headers.set('authorization', `Bearer ${bearerToken}`);
         }
+        // Resolved after the wait, during which the page can move.
+        if (request.oauthConsent) endpoint = resolveAsFetch(url) ?? url;
 
         if (request.csrf || loadConsent) {
           csrfToken = readCsrfToken(cookieAccessor, cookiePrefix);
-          if (loaded && (loaded.endpoint !== endpoint || loaded.csrf !== csrfToken)) {
+          if (loaded && (loaded.endpoint !== endpoint || loaded.given !== given || loaded.csrf !== csrfToken)) {
             return { ok: false, requestId: 'authfn-consent-session-changed',
               error: { code: 'AUTHFN_UNAUTHENTICATED', message: 'Reload consent after switching sessions', retryable: false } };
           }
@@ -189,7 +192,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consen
         request.signal?.throwIfAborted();
         // A fetch that ignores the signal still settles at the abort; a
         // response that arrives after it is released, never returned.
-        response = await untilAborted(fetchImpl(fetchUrl, {
+        response = await untilAborted(fetchImpl((given ?? endpoint) + query, {
           method: request.method,
           headers,
           credentials,
@@ -336,7 +339,7 @@ export function createAuthFnHttpClient(options: AuthFnClientOptions = {}, consen
         if (loadConsent && parsed.ok) {
           const params = (parsed as { data?: { params?: object } }).data?.params;
           if (params && typeof params === 'object') {
-            consentSessions.set(Object.freeze(params), { client: consentClient, endpoint, csrf: csrfToken });
+            consentSessions.set(Object.freeze(params), { client: consentClient, endpoint, given, csrf: csrfToken });
           }
         }
         return parsed as T | AuthFnErrorEnvelope;
