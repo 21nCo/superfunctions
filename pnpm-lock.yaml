@@ -2456,6 +2456,9 @@ importers:
       '@superfunctions/http':
         specifier: 0.3.1
         version: link:../../../packages/http
+      catchfn:
+        specifier: 0.3.0
+        version: link:../../typescript
       zod:
         specifier: ^3.22.0
         version: 3.25.76
@@ -2463,6 +2466,12 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
+      better-sqlite3:
+        specifier: ^12.5.0
+        version: 12.5.0
+      kysely:
+        specifier: ^0.28.0
+        version: 0.28.17
       typescript:
         specifier: ^5.6.0
         version: 5.9.3

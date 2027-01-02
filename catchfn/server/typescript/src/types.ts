@@ -78,8 +78,14 @@ export interface AttachmentReference {
   id: string;
   name: string;
   type: string;
-  size: number;
+  /** In bytes. A reporter can leave it out for privacy. */
+  size?: number | null;
+  kind?: string;
+  mimeType?: string;
+  annotationScene?: Record<string, any>;
+  /** `http:`, `https:` or a relative path, without user information */
   url?: string;
+  /** A `data:` URL */
   dataUrl?: string;
 }
 
@@ -88,11 +94,18 @@ export interface AttachmentReference {
  */
 export interface BugReportEvent {
   id: string;
+  /** Whole epoch milliseconds */
   timestamp: number;
   title: string;
   description?: string;
   severity: BugSeverity;
   tags?: string[];
+  steps?: string[];
+
+  // Where the report comes from
+  app?: { name: string; version?: string | null };
+  sessionId?: string;
+  replayId?: string;
 
   // Context
   breadcrumbs?: Breadcrumb[];

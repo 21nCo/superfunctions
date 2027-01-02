@@ -16,7 +16,8 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
+    "test:sqlite": "node scripts/sqlite-acceptance.mjs",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist"
   },
@@ -45,10 +46,13 @@
   "dependencies": {
     "@superfunctions/http": "0.3.1",
     "@superfunctions/db": "0.6.2",
+    "catchfn": "0.3.0",
     "zod": "^3.22.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "better-sqlite3": "^12.5.0",
+    "kysely": "^0.28.0",
     "typescript": "^5.6.0",
     "vitest": "^3.2.4"
   }

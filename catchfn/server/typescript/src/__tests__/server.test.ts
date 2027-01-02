@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { memoryAdapter } from '@superfunctions/db/testing';
 import { catchfn, createCatchFnServer, type BugReportEvent, type CatchFnServerConfig } from '../index.js';
 
+const http = { authorize: () => true };
 const report: BugReportEvent = {
   id: 'bug_1',
   timestamp: 1,
@@ -28,8 +29,12 @@ it('declares every report field the service stores', async () => {
     attachments: [],
     integration: { issueId: 'test-issue' },
     metadata: { source: 'test' },
+    steps: [],
+    app: { name: 'test-app' },
+    sessionId: 'test-session',
+    replayId: 'test-replay',
   };
-  await app.createServer({ database }).service.createBug(completeReport);
+  await app.createServer({ database, http }).service.createBug(completeReport);
   const [stored] = await database.findMany({ model: 'catchfn_bugs', where: [] });
   const { version, schemas } = app.getSchema();
 
@@ -42,8 +47,8 @@ it('declares every report field the service stores', async () => {
 
 describe.each([
   ['createCatchFnServer', createCatchFnServer],
-  ['catchfn().createServer', ({ db, tableName }: CatchFnServerConfig) =>
-    catchfn({ tableName }).createServer({ database: db })],
+  ['catchfn().createServer', ({ db, tableName, http }: CatchFnServerConfig) =>
+    catchfn({ tableName }).createServer({ database: db, http })],
 ] as const)('%s', (_name, startServer) => {
   let router: ReturnType<typeof createCatchFnServer>['router'];
 
@@ -58,7 +63,7 @@ describe.each([
     );
 
   beforeEach(() => {
-    router = startServer({ db: memoryAdapter({ debug: false }) }).router;
+    router = startServer({ db: memoryAdapter({ debug: false }), http }).router;
   });
 
   it('creates a report and reads it back', async () => {
@@ -81,7 +86,7 @@ describe.each([
       model: 'catchfn_bugs',
       data: { ...expected, timestamp: stored(expected.timestamp), receivedAt: stored(expected.receivedAt) },
     });
-    router = startServer({ db }).router;
+    router = startServer({ db, http }).router;
 
     const read = await get('/bugs/bug_1');
     expect(read.status).toBe(200);
@@ -127,7 +132,7 @@ describe.each([
 
   it('stores reports in the configured table', async () => {
     const db = memoryAdapter({ debug: false });
-    await startServer({ db, tableName: 'bugs' }).service.createBug(report);
+    await startServer({ db, tableName: 'bugs', http }).service.createBug(report);
     expect(await db.findMany({ model: 'bugs', where: [] })).toHaveLength(1);
   });
 });
