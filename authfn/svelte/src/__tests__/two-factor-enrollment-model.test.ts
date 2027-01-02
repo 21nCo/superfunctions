@@ -1,4 +1,9 @@
-import { createAuthFnClient, type AuthFnClientRequestMetric, type AuthFnTwoFactorEnrollmentState } from '@authfn/client';
+import {
+  createAuthFnClient,
+  type AuthFnClientRequestMetric,
+  type AuthFnSession,
+  type AuthFnTwoFactorEnrollmentState
+} from '@authfn/client';
 import { inspect } from 'node:util';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,15 +23,22 @@ const success = (data: unknown) => Response.json({ ok: true, requestId, data });
 const enrolled = (data: object = {}) => success({ ...material, ...data });
 const confirmed = (data: object = {}) => success({ enabled: true, enrollmentId: material.enrollmentId, ...data });
 /** The message repeats the one-time values, as a careless server or proxy could. */
-const failure = (errorCode: string) => Response.json({
-  ok: false, requestId, error: { code: errorCode, message: `${code} ${JSON.stringify(material)}`, retryable: false }
+const failure = (errorCode: string, details?: Record<string, string>) => Response.json({
+  ok: false, requestId, error: { code: errorCode, message: `${code} ${JSON.stringify(material)}`, retryable: false, details }
 }, { status: 400 });
+/** As the Python server answers: no enrollment is named. */
+const confirmedUnnamed = () => success({ enabled: true, sessionMethods: ['password', 'two-factor'] });
+const signedInAs = (actorId: string | null) => success({ session: actorId && { id: 'test-session', type: 'session', actorId } });
 
 function setup() {
   const fetch = vi.fn<typeof globalThis.fetch>();
   const metrics: AuthFnClientRequestMetric[] = [];
+  /** Answers the session requests, so `fetch` only sees the two-factor ones. */
+  const readSession = vi.fn<() => Promise<Response>>(async () => signedInAs('test-user'));
   const client = createAuthFnClient({
-    baseUrl: 'https://app.example.test/auth', fetch, onRequestMetric: (metric) => metrics.push(metric)
+    baseUrl: 'https://app.example.test/auth',
+    fetch: (input, init) => String(input).endsWith('/session') ? readSession() : fetch(input, init),
+    onRequestMetric: (metric) => metrics.push(metric)
   });
   const store = createAuthFnTwoFactorEnrollmentStore(client);
   const snapshots: AuthFnTwoFactorEnrollmentState[] = [];
@@ -46,7 +58,7 @@ function setup() {
     fetch.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
     return answer;
   }
-  return { store, fetch, metrics, snapshots, start, confirm, holdRequest };
+  return { store, fetch, readSession, metrics, snapshots, start, confirm, holdRequest };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -106,6 +118,7 @@ describe('AuthFn two-factor enrollment store', () => {
       const { store, fetch, start, holdRequest } = setup();
       const answer = holdRequest();
       const starting = store.start();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
       store.abandon();
       expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null, mayBeEnabled: false });
       await store.start();
@@ -119,34 +132,79 @@ describe('AuthFn two-factor enrollment store', () => {
       expect(get(store).step).toBe('confirm');
     });
 
-    it('reports a late answer that two-factor is already on', async () => {
-      const { store, start, confirm, holdRequest } = setup();
+    it('requests no secret when abandoned before the account is known', async () => {
+      const { store, fetch } = setup();
+      const starting = store.start();
+      store.abandon();
+      await starting;
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: false });
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['that two-factor is already on', () => failure('AUTHFN_CONFLICT'), 'already-enabled'],
+      ['with a new secret, which shows that two-factor was off', enrolled, null]
+    ])('clears the warning after a late answer %s', async (_case, response, error) => {
+      const { store, fetch, start, confirm, holdRequest } = setup();
       await start();
       await confirm(failure('TEST_UNKNOWN_ERROR'));
       store.abandon();
       const answer = holdRequest();
       const starting = store.start();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
       store.abandon();
       expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null, mayBeEnabled: true });
-      answer(failure('AUTHFN_CONFLICT'));
+      answer(response());
       await starting;
-      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: 'already-enabled', mayBeEnabled: false });
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error, mayBeEnabled: false });
+      expect(store.getSetup()).toBeNull();
     });
 
-    it('cannot be abandoned while a code is checked, before it starts or after it is confirmed', async () => {
-      const { store, start, holdRequest } = setup();
-      store.abandon();
-      expect(get(store).step).toBe('start');
+    it.each([
+      ['a success', confirmed, true],
+      ['a success that names no enrollment', confirmedUnnamed, true],
+      ['a session that ended', () => failure('AUTHFN_NOT_FOUND', { sessionId: 'test-session' }), true],
+      ['an unknown error', () => failure('TEST_UNKNOWN_ERROR'), true],
+      ['a refused code', () => failure('AUTHFN_2FA_INVALID_CODE'), false],
+      ['a signed-out answer', () => failure('AUTHFN_SESSION_EXPIRED'), false]
+    ])('drops everything at once while a code is checked, and %s brings nothing back', async (_answer, response, mayBeEnabled) => {
+      const { store, fetch, snapshots, start, holdRequest } = setup();
       await start();
       const answer = holdRequest();
       const confirming = store.confirm(code);
       store.abandon();
-      expect(get(store)).toEqual({ step: 'confirm', pending: true, error: null, mayBeEnabled: false });
-      answer(confirmed());
+      expect(get(store)).toEqual({ step: 'abandoned', pending: true, error: null, mayBeEnabled: true });
+      expect(store.getSetup()).toBeNull();
+      await store.start();
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      answer(response());
       await confirming;
+      store.acknowledgeRecoveryCodes();
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled });
+      expect(store.getSetup()).toBeNull();
+      expect(store.getRecoveryCodes()).toBeNull();
+      expect(snapshots.map(({ step }) => step)).not.toContain('recovery-codes');
+    });
+
+    it('drops recovery codes that are on screen', async () => {
+      const { store, start, confirm } = setup();
+      await start();
+      await confirm();
       store.abandon();
-      expect(get(store).step).toBe('recovery-codes');
-      expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: true });
+      expect(store.getRecoveryCodes()).toBeNull();
+    });
+
+    it('has no effect before a start and after the codes are saved', async () => {
+      const { store, start, confirm } = setup();
+      store.abandon();
+      expect(get(store)).toEqual({ step: 'start', pending: false, error: null, mayBeEnabled: false });
+      await start();
+      await confirm();
+      store.acknowledgeRecoveryCodes();
+      store.abandon();
+      expect(get(store)).toEqual({ step: 'enabled', pending: false, error: null, mayBeEnabled: false });
     });
   });
 
@@ -157,9 +215,9 @@ describe('AuthFn two-factor enrollment store', () => {
       ['a refused CSRF token', () => failure('AUTHFN_CSRF_INVALID'), 'request-failed', false],
       ['an unknown error', () => failure('TEST_UNKNOWN_ERROR'), 'request-failed', true],
       // The server can confirm first and then find the session gone.
-      ['a missing enrollment or session', () => failure('AUTHFN_NOT_FOUND'), 'enrollment-not-found', true],
-      ['an empty success', () => new Response(null, { status: 200 }), 'request-failed', true],
-      ['a success for another enrollment', () => confirmed({ enrollmentId: 'test-other-enrollment' }), 'request-failed', true]
+      ['a missing session', () => failure('AUTHFN_NOT_FOUND', { sessionId: 'test-session' }), 'enrollment-not-found', true],
+      ['a "not found" that names nothing', () => failure('AUTHFN_NOT_FOUND'), 'enrollment-not-found', true],
+      ['an empty success', () => new Response(null, { status: 200 }), 'request-failed', true]
     ])('keeps the secret after %s so the next code can confirm', async (_case, response, error, mayBeEnabled) => {
       const { store, start, confirm } = setup();
       await start();
@@ -173,13 +231,17 @@ describe('AuthFn two-factor enrollment store', () => {
     });
 
     it.each([
-      ['AUTHFN_2FA_ENROLLMENT_FORBIDDEN', 'not-allowed'],
-      ['AUTHFN_SESSION_EXPIRED', 'signed-out']
-    ])('ends the enrollment and drops the secret after %s', async (errorCode, error) => {
+      ['a user who may not enroll', () => failure('AUTHFN_2FA_ENROLLMENT_FORBIDDEN'), 'not-allowed', false],
+      ['a session that had expired', () => failure('AUTHFN_SESSION_EXPIRED'), 'signed-out', false],
+      ['an account without an enrollment', () => failure('AUTHFN_NOT_FOUND', { userId: 'test-user' }), 'enrollment-not-found', false],
+      ['a deleted enrollment', () => failure('AUTHFN_NOT_FOUND', { enrollmentId: 'test-enrollment' }), 'enrollment-not-found', false],
+      ['a success for another enrollment', () => confirmed({ enrollmentId: 'test-other-enrollment' }), 'enrollment-not-found', true]
+    ])('ends the enrollment and drops the secret after %s', async (_case, response, error, mayBeEnabled) => {
       const { store, start, confirm } = setup();
       await start();
-      await confirm(failure(errorCode));
-      expect(get(store)).toEqual({ step: 'start', pending: false, error, mayBeEnabled: false });
+      await confirm(response());
+      expect(get(store)).toEqual({ step: 'start', pending: false, error, mayBeEnabled });
+      expect(store.getRecoveryCodes()).toBeNull();
       expect(store.getSetup()).toBeNull();
       await start();
       expect(get(store)).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
@@ -246,6 +308,17 @@ describe('AuthFn two-factor enrollment store', () => {
   });
 
   it.each([
+    ['nobody is signed in', () => signedInAs(null), 'signed-out'],
+    ['the session cannot be read', () => failure('AUTHFN_RATE_LIMITED'), 'rate-limited']
+  ])('requests no secret when %s', async (_case, response, error) => {
+    const { store, fetch, readSession } = setup();
+    readSession.mockResolvedValueOnce(response());
+    await store.start();
+    expect(get(store)).toEqual({ step: 'start', pending: false, error, mayBeEnabled: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['two-factor is already on', () => failure('AUTHFN_CONFLICT'), 'already-enabled'],
     ['the app does not allow it', () => failure('AUTHFN_2FA_ENROLLMENT_FORBIDDEN'), 'not-allowed'],
     ['the user is signed out', () => failure('AUTHFN_UNAUTHENTICATED'), 'signed-out'],
@@ -261,8 +334,9 @@ describe('AuthFn two-factor enrollment store', () => {
 
   it('shows fixed errors when a custom client throws', async () => {
     const enableTwoFactor = vi.fn().mockRejectedValueOnce(new Error(secret)).mockResolvedValue({ ok: true, requestId, data: material });
+    const getSession = async () => ({ ok: true, requestId, data: { session: { actorId: 'test-user' } as AuthFnSession } } as const);
     const store = createAuthFnTwoFactorEnrollmentStore({
-      enableTwoFactor, confirmTwoFactor: () => Promise.reject(new Error(code))
+      getSession, enableTwoFactor, confirmTwoFactor: () => Promise.reject(new Error(code))
     });
     await store.start();
     expect(get(store)).toEqual({ step: 'start', pending: false, error: 'request-failed', mayBeEnabled: false });
@@ -293,12 +367,50 @@ describe('AuthFn two-factor enrollment store', () => {
     expect(store.getRecoveryCodes()).toBeNull();
   });
 
-  it('shows the recovery codes when the confirmation names no enrollment, as the Python server answers', async () => {
-    const { store, start, confirm } = setup();
-    await start();
-    await confirm(success({ enabled: true, sessionMethods: ['password', 'two-factor'] }));
-    expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
-    expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+  describe('a confirmation that names no enrollment, as the Python server answers', () => {
+    it('shows the recovery codes to the account that enrolled', async () => {
+      const { store, start, confirm } = setup();
+      await start();
+      await confirm(confirmedUnnamed());
+      expect(get(store)).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
+      expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+    });
+
+    it('drops them when another account is signed in now', async () => {
+      const { store, readSession, start, confirm } = setup();
+      await start();
+      readSession.mockResolvedValueOnce(signedInAs('test-other-user'));
+      await confirm(confirmedUnnamed());
+      expect(get(store)).toEqual({ step: 'start', pending: false, error: 'enrollment-not-found', mayBeEnabled: true });
+      expect(store.getSetup()).toBeNull();
+      expect(store.getRecoveryCodes()).toBeNull();
+    });
+
+    it.each([
+      ['cannot be read', () => failure('TEST_UNKNOWN_ERROR')],
+      ['has ended', () => signedInAs(null)]
+    ])('keeps them hidden while the session %s, and shows them after the next code', async (_case, response) => {
+      const { store, readSession, start, confirm } = setup();
+      await start();
+      readSession.mockResolvedValueOnce(response());
+      await confirm(confirmedUnnamed());
+      expect(get(store)).toEqual({ step: 'confirm', pending: false, error: 'request-failed', mayBeEnabled: true });
+      expect(store.getRecoveryCodes()).toBeNull();
+      await confirm(confirmedUnnamed());
+      expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
+    });
+
+    it('shows nothing when abandoned while the account is checked', async () => {
+      const { store, readSession, start, confirm } = setup();
+      await start();
+      readSession.mockImplementationOnce(async () => {
+        store.abandon();
+        return signedInAs('test-user');
+      });
+      await confirm(confirmedUnnamed());
+      expect(get(store)).toEqual({ step: 'abandoned', pending: false, error: null, mayBeEnabled: true });
+      expect(store.getRecoveryCodes()).toBeNull();
+    });
   });
 
   it('skips the recovery-code step when the server issued none', async () => {
@@ -325,7 +437,7 @@ describe('AuthFn two-factor enrollment store', () => {
     expect(store.getRecoveryCodes()).toEqual(material.recoveryCodes);
     store.acknowledgeRecoveryCodes();
 
-    expect(metrics.map(({ path }) => path)).toEqual(['/2fa/enroll', '/2fa/enroll', '/2fa/confirm', '/2fa/confirm']);
+    expect(metrics.map(({ path }) => path).filter((path) => path !== '/session')).toEqual(['/2fa/enroll', '/2fa/enroll', '/2fa/confirm', '/2fa/confirm']);
     expect(snapshots.map(({ step }) => step)).toEqual(
       ['start', 'start', 'start', 'start', 'confirm', 'confirm', 'confirm', 'confirm', 'recovery-codes', 'enabled']
     );

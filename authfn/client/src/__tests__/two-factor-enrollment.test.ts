@@ -13,7 +13,7 @@ const stepMs = 30_000;
 /** A signed-in client of an in-memory AuthFn server, and a model with a requested secret. */
 async function setup() {
   let now = new Date('2026-03-25T00:00:00.000Z');
-  const network = { loseAnswer: false, lostAnswer: undefined as unknown };
+  const network = { loseAnswer: false, lostAnswer: undefined as unknown, nameEnrollment: true };
   const database = memoryAdapter({ debug: false });
   const { router } = createTestServer({
     database,
@@ -36,6 +36,12 @@ async function setup() {
         network.lostAnswer = await response.json();
         throw new Error('test-lost-answer');
       }
+      if (!network.nameEnrollment && String(input).endsWith('/2fa/confirm')) {
+        // The Python server answers without the enrollment id.
+        const answer = await response.json() as { data?: { enrollmentId?: string } };
+        delete answer.data?.enrollmentId;
+        return Response.json(answer, { status: response.status });
+      }
       return response;
     }
   });
@@ -45,12 +51,12 @@ async function setup() {
   const model = createAuthFnTwoFactorEnrollmentModel(client);
   await model.start();
   const { secret } = model.getSetup()!;
-  const codeAt = (offset: number) => generateTotp(secret, new Date(now.getTime() + offset));
+  const codeAt = (offset: number, from = secret) => generateTotp(from, new Date(now.getTime() + offset));
   return {
     client, database, model, network,
-    currentCode: () => codeAt(0),
+    currentCode: (from?: string) => codeAt(0, from),
     /** The server also accepts the codes of the neighbouring time steps. */
-    acceptedCodes: () => [-stepMs, 0, stepMs].map(codeAt),
+    acceptedCodes: () => [-stepMs, 0, stepMs].map((offset) => codeAt(offset)),
     advance: (ms: number) => { now = new Date(now.getTime() + ms); }
   };
 }
@@ -113,5 +119,42 @@ describe('two-factor enrollment model against an AuthFn server', () => {
     await model.confirm(currentCode());
     expect(model.getState()).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
     expect(model.getRecoveryCodes()).toHaveLength(2);
+  });
+
+  it.each([
+    ['names the enrollment', true],
+    ['does not name it', false]
+  ])('never shows the recovery codes to another account when the answer %s', async (_case, nameEnrollment) => {
+    const { client, model, network, currentCode } = await setup();
+    network.nameEnrollment = nameEnrollment;
+    expect((await client.signOut()).ok).toBe(true);
+    expect((await client.signUpWithPassword({ ...credentials, email: 'other-user@example.test' })).ok).toBe(true);
+    const other = createAuthFnTwoFactorEnrollmentModel(client);
+    await other.start();
+    const otherCode = currentCode(other.getSetup()!.secret);
+
+    await model.confirm(otherCode);
+    expect(model.getState()).toEqual({ step: 'start', pending: false, error: 'enrollment-not-found', mayBeEnabled: true });
+    expect(model.getSetup()).toBeNull();
+    expect(model.getRecoveryCodes()).toBeNull();
+  });
+
+  it('shows the recovery codes when the answer does not name the enrollment', async () => {
+    const { model, network, currentCode } = await setup();
+    network.nameEnrollment = false;
+    await model.confirm(currentCode());
+    expect(model.getState()).toEqual({ step: 'recovery-codes', pending: false, error: null, mayBeEnabled: false });
+    expect(model.getRecoveryCodes()).toHaveLength(2);
+  });
+
+  it('ends an enrollment that was deleted elsewhere, so the user can start again', async () => {
+    const { database, model, currentCode } = await setup();
+    await database.deleteMany({
+      model: 'two_factor_enrollments', where: [{ field: 'confirmedAt', operator: 'eq', value: null }], namespace: 'authfn'
+    });
+    await model.confirm(currentCode());
+    expect(model.getState()).toEqual({ step: 'start', pending: false, error: 'enrollment-not-found', mayBeEnabled: false });
+    await model.start();
+    expect(model.getState()).toEqual({ step: 'confirm', pending: false, error: null, mayBeEnabled: false });
   });
 });
