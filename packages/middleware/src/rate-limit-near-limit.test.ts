@@ -125,6 +125,13 @@ describe.each(PATHS)('near-limit event with %s', (_name, options) => {
     expect(counts()).toEqual([]);
   });
 
+  it('uses the stored count even when remaining rounds back to the limit', async () => {
+    const { limiter, counts } = setup({ ...options(), maxRequests: 1e20, nearLimit: { ratio: 1e-20 } });
+    expect((await limiter.check({ key: 'single' })).remaining).toBe(1e20);
+    expect((await limiter.checkMany({ keys: ['batch'] })).remainingByKey.get('batch')).toBe(1e20);
+    expect(counts()).toEqual([1, 1]);
+  });
+
   it('holds no key, namespace or address', async () => {
     const { limiter, events } = setup({ ...options(), maxRequests: 1, keyPrefix: 'marked-prefix:' });
     await limiter.check({ key: 'marked-user@example.test|192.0.2.7', namespace: 'marked-tenant' });
@@ -132,6 +139,16 @@ describe.each(PATHS)('near-limit event with %s', (_name, options) => {
     expect(events).toHaveLength(2);
     expect(JSON.stringify(events)).not.toMatch(/marked|192\.0\.2|example\.test/);
   });
+});
+
+it.each([
+  [0.25, 1],
+  [500.5, 501],
+])('reports the effective epoch duration for a %s ms window', async (windowMs, duration) => {
+  const { limiter, events } = setup({ ...epoch, windowMs, maxRequests: 1, atomicStore: atomicStore(() => 0) });
+  await limiter.check({ key: 'single' });
+  await limiter.checkMany({ keys: ['batch'] });
+  expect(events.map(({ metadata }) => metadata.windowMs)).toEqual([duration, duration]);
 });
 
 it.each([
@@ -192,15 +209,17 @@ it.each([
   expect(events).toHaveBeenCalledTimes(2);
 });
 
-it('does not hold up other requests for the key while the receiver works', async () => {
+it('does not hold up any request for the key while the receiver works', async () => {
   let release!: () => void;
   const received = new Promise<void>((resolve) => { release = resolve; });
-  const { limiter } = setup({ maxRequests: 2, observability: { events: () => received } });
+  const events = vi.fn(() => received);
+  const { limiter } = setup({ maxRequests: 2, observability: { events } });
   await limiter.check({ key: 'user' });
   const reporting = limiter.check({ key: 'user' });
   expect((await limiter.check({ key: 'user' })).allowed).toBe(false);
-  release();
   expect((await reporting).allowed).toBe(true);
+  expect(events).toHaveBeenCalledTimes(1);
+  release();
 });
 
 it.each([undefined, false] as const)('sends nothing with nearLimit %s', async (nearLimit) => {

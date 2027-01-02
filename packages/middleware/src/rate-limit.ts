@@ -177,6 +177,12 @@ interface FixedWindowState {
   expiresAt?: number;
 }
 
+interface Evaluation {
+  result: RateLimitResult;
+  /** Actual counter value for a fixed window. */
+  count?: number;
+}
+
 interface SlidingWindowState {
   timestamps: number[];
   expiresAt?: number;
@@ -335,12 +341,8 @@ function threshold(limit: number, ratio: number): number {
   return Number((product + divisor - 1n) / divisor);
 }
 
-/** The count after an allowed request in a fixed window, if that request took it to the mark. */
-function countAtMark({ remaining, total }: RateLimitResult, cost: number, ratio: number): number | undefined {
-  // Counts are whole. A fractional limit admits one request past it, which leaves 0.
-  const count = remaining > 0 ? Math.round(total - remaining) : Math.ceil(total);
-  const mark = threshold(total, ratio);
-  return count - cost < mark && count >= mark ? count : undefined;
+function epochDuration(durationMs: number): number {
+  return Math.max(1, Math.round(durationMs));
 }
 
 function parseEpochCount(value: string | null): number {
@@ -468,7 +470,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
   function epochWindow(key: string, currentTime: number, durationMs: number) {
     validateWindow(durationMs);
-    const duration = Math.max(1, Math.round(durationMs));
+    const duration = epochDuration(durationMs);
     const epoch = Math.floor(currentTime / duration);
     return {
       key: compact ? `${key}:${epoch}` : `${key}:epoch:${duration}:${epoch}`,
@@ -496,7 +498,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const window = epochWindow(key, currentTime, effectiveWindowMs);
     validateLimit(effectiveLimit);
     const resetAt = new Date(window.end).toISOString();
@@ -525,11 +527,32 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     // Compact counters promise no retention, so a late answer still counts.
     const withinRetention = compact || now() < retainUntil;
     return {
-      allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
-      remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
-      resetAt,
-      total: effectiveLimit,
+      count,
+      result: {
+        allowed: withinRetention && (applied ?? (commit ? count - 1 : count) < effectiveLimit),
+        remaining: withinRetention ? Math.max(0, effectiveLimit - count) : 0,
+        resetAt,
+        total: effectiveLimit,
+      },
     };
+  }
+
+  function trackAtomicCheck(key: string, evaluate: () => Promise<RateLimitResult>): Promise<RateLimitResult> {
+    const prior = keyLocks.get(key);
+    const check = Promise.resolve().then(evaluate);
+    const settled = check.then(() => {}, () => {});
+    const pending = prior ? Promise.all([prior, settled]).then(() => {}) : settled;
+    keyLocks.set(key, pending);
+    void pending.then(() => {
+      if (keyLocks.get(key) === pending) keyLocks.delete(key);
+    });
+    return check.then(async (result) => {
+      // A lower count may already be committed even if its reply is still in
+      // flight. Wait for those checks to start sending any warning before
+      // releasing the refusal. The increments themselves remain concurrent.
+      if (!result.allowed) await keyLocks.get(key);
+      return result;
+    });
   }
 
   async function withKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -591,8 +614,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): {
-    result: RateLimitResult;
+  ): Evaluation & {
     nextState?: unknown;
     ttlMs?: number;
   } {
@@ -698,6 +720,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
 
     const resetAt = windowState.windowStart + effectiveWindowMs;
     return {
+      count: windowState.count,
       result: {
         allowed,
         remaining: Math.max(0, effectiveLimit - windowState.count),
@@ -722,7 +745,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const evaluation = evaluateState(
       await fromStore(() => kv.get(key)),
       currentTime,
@@ -739,7 +762,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ttlSeconds: Math.ceil(ttlMs / 1000),
       }));
     }
-    return evaluation.result;
+    return evaluation;
   }
 
   async function evaluateAtomicKey(
@@ -749,7 +772,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
     effectiveLimit: number,
     commit: boolean,
     cost = 1,
-  ): Promise<RateLimitResult> {
+  ): Promise<Evaluation> {
     const store = atomic!;
 
     for (let attempt = 0; attempt < 16; attempt += 1) {
@@ -763,7 +786,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         cost,
       );
       if (!commit || evaluation.nextState === undefined || evaluation.ttlMs === undefined) {
-        return evaluation.result;
+        return evaluation;
       }
       const { nextState, ttlMs } = evaluation;
       const result = await fromStore(() => store.compareAndSet({
@@ -773,40 +796,43 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
         ttlSeconds: Math.ceil(ttlMs / 1000),
       }));
       if (result.updated) {
-        return evaluation.result;
+        return evaluation;
       }
     }
 
     throw storeFailure(new Error('RATE_LIMIT_ATOMIC_CONTENTION'));
   }
 
-  // Start delivery while the charge still holds its lock. Wait for the receiver
-  // after unlocking so that asynchronous receiver work delays only this request.
+  const reportingEnabled = observability !== undefined && nearLimitRatio !== undefined;
+
   async function reportNearLimit(
     { action, requestId }: RateLimitEventInput,
-    charges: RateLimitResult[],
+    { result: { allowed, total }, count }: Evaluation,
     durationMs: number,
     cost = 1,
   ): Promise<void> {
-    if (!observability || nearLimitRatio === undefined) return;
-    await Promise.all(charges.map(async (result) => {
-      const count = result.allowed ? countAtMark(result, cost, nearLimitRatio) : undefined;
-      if (count === undefined) return;
-      const event: RateLimitNearEvent = {
-        domain: 'rate-limit',
-        type: 'rate_limit.near',
-        severity: 'warn',
-        component,
-        outcome: 'allowed',
-        ...(requestId === undefined ? {} : { requestId }),
-        metadata: { ...(action === undefined ? {} : { action }), limit: result.total, count, windowMs: durationMs },
-      };
-      try {
-        await observability.events.emit(event);
-      } catch {
-        // The request is already counted; a failing receiver does not change its answer.
-      }
-    }));
+    if (!allowed || count === undefined || !observability || nearLimitRatio === undefined) return;
+    const mark = threshold(total, nearLimitRatio);
+    if (count - cost >= mark || count < mark) return;
+    const event: RateLimitNearEvent = {
+      domain: 'rate-limit',
+      type: 'rate_limit.near',
+      severity: 'warn',
+      component,
+      outcome: 'allowed',
+      ...(requestId === undefined ? {} : { requestId }),
+      metadata: {
+        ...(action === undefined ? {} : { action }),
+        limit: total,
+        count,
+        windowMs: epochAligned ? epochDuration(durationMs) : durationMs,
+      },
+    };
+    try {
+      await observability.events.emit(event);
+    } catch {
+      // The request is already counted; a failing receiver does not change its answer.
+    }
   }
 
   // `resolveCost` has already refused a cost above 1 for the paths that cannot charge it.
@@ -819,20 +845,15 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       const key = `${bucketPrefix(input.namespace)}${input.key}`;
       const durationMs = windowDuration(input.windowSeconds);
       const effectiveLimit = input.limit ?? maxRequests;
-      const reportingEnabled = observability !== undefined && nearLimitRatio !== undefined;
-      // Preserve the lock-free compact atomic path when there is no warning to order.
-      if (compact && atomic && !reportingEnabled) {
-        return evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
-      }
-      let report: Promise<void> | undefined;
       const evaluate = async () => {
-        const result = await evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
-        if (reportingEnabled) report = reportNearLimit(input, [result], durationMs, cost);
-        return result;
+        const charge = await evaluateConfiguredKey(key, receivedAt ?? now(), durationMs, effectiveLimit, true, cost);
+        // Start sending before releasing the decision, without waiting for the receiver.
+        if (reportingEnabled) void reportNearLimit(input, charge, durationMs, cost);
+        return charge.result;
       };
-      const result = await withKeyLock(lockKey(key, receivedAt ?? 0, durationMs), evaluate);
-      await report;
-      return result;
+      if (compact && atomic && !reportingEnabled) return evaluate();
+      const counterLock = lockKey(key, receivedAt ?? 0, durationMs);
+      return compact && atomic ? trackAtomicCheck(counterLock, evaluate) : withKeyLock(counterLock, evaluate);
     },
 
     async checkMany(input: CheckManyLimitsInput): Promise<RateLimitManyResult> {
@@ -856,12 +877,12 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
       }
 
       const lockKeys = namespacedKeys.map((key) => lockKey(key, receivedAt ?? 0, effectiveWindowMs));
-      const committed: RateLimitResult[] = [];
-      const evaluate = async (): Promise<RateLimitManyResult> => {
+      return withKeyLocks(lockKeys, async (): Promise<RateLimitManyResult> => {
         const currentTime = receivedAt ?? now();
+        const committed: RateLimitResult[] = [];
         const preflight = await Promise.all(
-          namespacedKeys.map((key, index) =>
-            evaluateConfiguredKey(key, currentTime, effectiveWindowMs, limits[index], false)
+          namespacedKeys.map(async (key, index) =>
+            (await evaluateConfiguredKey(key, currentTime, effectiveWindowMs, limits[index], false)).result
           )
         );
         const blocked = preflight.filter((result) => !result.allowed);
@@ -887,13 +908,16 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
           // Commit each key through the configured store. If a later commit
           // becomes blocked or fails, retain earlier quota charges (fail
           // closed) instead of restoring stale snapshots over concurrent work.
-          const result = await evaluateConfiguredKey(
+          const charge = await evaluateConfiguredKey(
             key,
             currentTime,
             effectiveWindowMs,
             limits[index],
             true,
           );
+          // A later refusal or store failure does not undo this charge.
+          if (reportingEnabled) void reportNearLimit(input, charge, effectiveWindowMs);
+          const { result } = charge;
           committed.push(result);
           if (!result.allowed) {
             const actual = preflight.map((entry, entryIndex) => committed[entryIndex] ?? entry);
@@ -928,20 +952,7 @@ export function createRateLimiter(config: RateLimitConfig): RateLimiter {
           ).toISOString(),
           total: effectiveLimit,
         };
-      };
-      let report: Promise<void> | undefined;
-      try {
-        return await withKeyLocks(lockKeys, async () => {
-          try {
-            return await evaluate();
-          } finally {
-            // Keys charged before a later key was refused or failed stay charged.
-            report = reportNearLimit(input, committed, effectiveWindowMs);
-          }
-        });
-      } finally {
-        await report;
-      }
+      });
     },
 
     async reset(target: string | ResetLimitInput, defaultWindowSeconds?: number): Promise<void> {

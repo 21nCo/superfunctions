@@ -187,8 +187,8 @@ turns it off. (`@datafn/server` turns it on by itself and sends its own event,
 - A weighted request that jumps over the mark sends one event. One that does not
   fit charges nothing, so it sends none. `checkMany` sends an event for each key
   that reaches its own mark.
-- `check` and `checkMany` wait for the receiver after the request is counted. A
-  slow receiver delays that one request, and one that fails changes nothing.
+- `check` and `checkMany` start sending the event before returning the
+  result. Receiver completion and failure do not affect the result.
 - It works with fixed windows of both alignments. With another algorithm,
   `createRateLimiter` throws `RATE_LIMIT_NEAR_LIMIT_REQUIRES_FIXED_WINDOW`. A
   `ratio` that is not above 0 and at most 1 throws `RATE_LIMIT_NEAR_LIMIT_INVALID`.

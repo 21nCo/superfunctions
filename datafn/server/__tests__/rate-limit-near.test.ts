@@ -56,6 +56,29 @@ async function setup(
 
 const allowedThenLimited = [...Array.from({ length: 10 }, () => 200), 429, 429];
 
+function delayedCrossingStore() {
+  const memory = createMemoryAtomicKVStore();
+  let charged!: () => void;
+  const crossingCharged = new Promise<void>((resolve) => { charged = resolve; });
+  let release!: () => void;
+  const crossingReply = new Promise<void>((resolve) => { release = resolve; });
+  let burstCharged!: () => void;
+  const burst = new Promise<void>((resolve) => { burstCharged = resolve; });
+  const store = {
+    ...memory,
+    async incr(input: Parameters<typeof memory.incr>[0]) {
+      const result = await memory.incr(input);
+      if (result.value === 8) {
+        charged();
+        await crossingReply;
+      }
+      if (result.value === 12) burstCharged();
+      return result;
+    },
+  };
+  return { store, crossingCharged, burst, release };
+}
+
 describe("datafn.rate_limit_near", () => {
   it.each(["strict", "best-effort", "local"] as const)("arrives once, before the first refusal (%s)", async (mode) => {
     const { events, send } = await setup({ mode });
@@ -78,27 +101,14 @@ describe("datafn.rate_limit_near", () => {
   });
 
   it("arrives before concurrent refusals when the atomic store delays the crossing reply", async () => {
-    const memory = createMemoryAtomicKVStore();
-    let charged!: () => void;
-    const crossingCharged = new Promise<void>((resolve) => { charged = resolve; });
-    let release!: () => void;
-    const crossingReply = new Promise<void>((resolve) => { release = resolve; });
-    const { events, request, close } = await setup({ mode: "strict" }, undefined, {
-      ...memory,
-      async incr(input) {
-        const result = await memory.incr(input);
-        if (result.value === 8) {
-          charged();
-          await crossingReply;
-        }
-        return result;
-      },
-    });
+    const { store, crossingCharged, burst, release } = delayedCrossingStore();
+    const { events, request, close } = await setup({ mode: "strict" }, undefined, store);
     try {
       for (let id = 1; id <= 7; id += 1) expect(await request(id)).toBe(200);
       const crossing = request(8);
       await crossingCharged;
       const later = Promise.all([9, 10, 11, 12].map(request));
+      await burst;
       await setImmediate();
       expect(events).toEqual([]);
       release();
@@ -113,6 +123,28 @@ describe("datafn.rate_limit_near", () => {
     } finally {
       release();
       await close();
+    }
+  });
+
+  it("starts one warning on the crossing server even when a peer refuses first", async () => {
+    const { store, crossingCharged, release } = delayedCrossingStore();
+    const crossingServer = await setup({ mode: "strict" }, undefined, store);
+    const peer = await setup({ mode: "strict" }, undefined, store);
+    try {
+      for (let id = 1; id <= 7; id += 1) expect(await peer.request(id)).toBe(200);
+      const crossing = crossingServer.request(8);
+      await crossingCharged;
+      expect(await Promise.all([9, 10, 11, 12].map(peer.request))).toEqual([200, 200, 429, 429]);
+      expect(crossingServer.events).toEqual([]);
+      expect(peer.events.map(({ type }) => type)).toEqual(["datafn.rate_limited", "datafn.rate_limited"]);
+      release();
+      expect(await crossing).toBe(200);
+      expect(crossingServer.events.map(({ type, requestId }) => ({ type, requestId }))).toEqual([
+        { type: "datafn.rate_limit_near", requestId: "request-8" },
+      ]);
+    } finally {
+      release();
+      await Promise.all([crossingServer.close(), peer.close()]);
     }
   });
 

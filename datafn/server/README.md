@@ -292,8 +292,9 @@ This example uses `@datafn/server` 0.12.0 or later.
 When `rateLimit` is enabled, the server sends one `datafn.rate_limit_near` event
 as a client reaches 80% of a limit, rounded up. Within one server instance, the
 receiver gets the warning before any later `datafn.rate_limited` for the same
-counter window. Servers sharing an atomic store share the count and can deliver
-events independently. To try it, replace everything from `const server` through
+counter window. Sending the warning starts before the triggering request gets
+its answer and does not wait for delivery, so another server sharing the counter
+can send a refusal or have it arrive before the warning. To try it, replace everything from `const server` through
 `app.route(...)` in the [Quick Start](#quick-start) with this block. Keep the
 `httpServer` declaration and the `stop` handler below it.
 
@@ -342,9 +343,10 @@ app.use(async (c, next) => {
 app.route("/", toHono(server.router));
 ```
 
-With the server running and a fresh counting window, paste this block into the
-second terminal. It sends the Quick Start query and prints each request number
-and HTTP status:
+Save `server.mts`, stop the Quick Start server with Ctrl+C if it is still
+running, then start it again with `node --import tsx server.mts`. Paste this
+block into the second terminal while the counting window is fresh. It sends
+the Quick Start query and prints each request number and HTTP status:
 
 ```sh
 request=1
@@ -374,9 +376,8 @@ the others.
 There is one event per client, action and window. In `best-effort` mode, servers
 that share the cache can each send one. The event holds the `x-request-id` header
 as `requestId`, if the request has one, and never the client key, the path or a
-network address. The request waits for the receiver, as with the other events,
-and a receiver that fails does not change the answer. Plugin routes send neither
-this event nor `datafn.rate_limited`.
+network address. A receiver that fails does not change the answer. Plugin
+routes send neither this event nor `datafn.rate_limited`.
 
 By default each process keeps its own count in memory, and a restart sets it back
 to zero. To share one count between servers and keep it over a restart, set
