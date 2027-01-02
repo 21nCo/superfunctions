@@ -67,7 +67,7 @@ export interface AuthFnSessionsScreen {
 }
 
 /** Codes a server answers with when this device's own session is not valid. */
-const SIGNED_OUT_CODES: ReadonlySet<string> = new Set([
+export const SIGNED_OUT_CODES: ReadonlySet<string> = new Set([
   'AUTHFN_UNAUTHENTICATED',
   'AUTHFN_SESSION_EXPIRED',
   'AUTHFN_SESSION_REVOKED'

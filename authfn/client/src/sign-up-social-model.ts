@@ -1,4 +1,5 @@
 import type { AuthFnBrowserHandoff, AuthFnBrowserHandoffBeginResult, AuthFnBrowserHandoffResult } from './browser-handoff.js';
+import { createModelState } from './model-state.js';
 import type { AuthFnClient, AuthFnSession, AuthFnSocialProviderId } from './types.js';
 
 export type AuthFnSignUpClient = Pick<AuthFnClient, 'signUpWithPassword'>;
@@ -66,30 +67,13 @@ export interface AuthFnSignUpModel {
 export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: AuthFnSignUpOptions): AuthFnSignUpModel {
   const { social } = options;
   const providers = new Set(social?.providers);
-  const listeners = new Set<(state: AuthFnSignUpState) => void>();
-  const notifications: AuthFnSignUpState[] = [];
+  const { getState, subscribe, publish } = createModelState<AuthFnSignUpState>({
+    step: 'password', provider: null, pending: false, error: null
+  });
   let handoffId: string | undefined;
   let starting: Promise<AuthFnBrowserHandoffBeginResult> | undefined;
   let completing: HandoffCompletion | undefined;
   let navigation: { id: string; failed: boolean } | undefined;
-  let state: AuthFnSignUpState = Object.freeze({ step: 'password', provider: null, pending: false, error: null });
-
-  function publish(update: Partial<AuthFnSignUpState>): void {
-    state = Object.freeze({ ...state, ...update });
-    notifications.push(state);
-    if (notifications.length > 1) return;
-    for (const snapshot of notifications) {
-      for (const listener of [...listeners]) {
-        if (!listeners.has(listener)) continue;
-        try {
-          listener(snapshot);
-        } catch {
-          // Observers cannot interrupt a request or prevent other observers from updating.
-        }
-      }
-    }
-    notifications.length = 0;
-  }
 
   async function run(action: () => Promise<Partial<AuthFnSignUpState>>, settleAfter?: Promise<unknown>): Promise<void> {
     publish({ pending: true, error: null });
@@ -129,18 +113,15 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
   }
 
   return {
-    getState: () => state,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    getState,
+    subscribe,
     selectProvider(provider) {
-      if (state.pending || state.step === 'signed-up' || state.step === 'two-factor-required' || handoffId) return;
+      if (getState().pending || getState().step === 'signed-up' || getState().step === 'two-factor-required' || handoffId) return;
       if (provider !== null && !providers.has(provider)) return publish({ error: 'provider-unavailable' });
       publish({ step: provider ? 'provider-selected' : 'password', provider, error: null });
     },
     async submitPassword({ email, password, profile }) {
-      if (state.pending || state.step !== 'password') return;
+      if (getState().pending || getState().step !== 'password') return;
       const address = email.trim();
       if (!address.includes('@')) return publish({ error: 'invalid-email' });
       if (!password) return publish({ error: 'missing-password' });
@@ -153,7 +134,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
       });
     },
     async startSocialSignIn() {
-      const { provider, pending, step } = state;
+      const { provider, pending, step } = getState();
       if (!social || !provider || pending || (step !== 'provider-selected' && step !== 'handoff-cancelled')) return;
       // Cancellation can take ownership before begin returns an ID.
       const attempt = Promise.resolve().then(() => social.handoff.begin({
@@ -194,7 +175,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
         if (navigation === redirect) await social.onRedirect(redirectTo.href);
       } catch {
         if (navigation !== redirect || handoffId !== redirect.id) return;
-        if (state.pending) {
+        if (getState().pending) {
           // Callback processing owns the handoff until its result is known.
           redirect.failed = true;
         } else {
@@ -208,7 +189,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
       const attempt = starting;
       const completion = completing;
       if (completion?.onboarding) return;
-      if (!attempt && !completion && (state.pending || !handoffId)) return;
+      if (!attempt && !completion && (getState().pending || !handoffId)) return;
       starting = undefined;
       completing = undefined;
       navigation = undefined;
@@ -225,7 +206,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
       }, settleAfter);
     },
     async completeSocialHandoff(callbackUrl) {
-      const { pending, step, error } = state;
+      const { pending, step, error } = getState();
       if (!social || pending || step === 'signed-up' || step === 'two-factor-required' || step === 'handoff-cancelled') return;
       const controller = new AbortController();
       const expectedHandoffId = handoffId;
@@ -248,7 +229,7 @@ export function createAuthFnSignUpModel(client: AuthFnSignUpClient, options: Aut
         update = {};
         if (consumed) {
           handoffId = undefined;
-          update = { step: state.provider ? 'provider-selected' : 'password' };
+          update = { step: getState().provider ? 'provider-selected' : 'password' };
         }
 
         try {

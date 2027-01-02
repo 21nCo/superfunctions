@@ -17,6 +17,14 @@ export {
   type AuthFnSignUpSocialOptions,
   type AuthFnSignUpState
 } from './sign-up-social-model.js';
+export {
+  createAuthFnTwoFactorEnrollmentModel,
+  type AuthFnTwoFactorEnrollmentClient,
+  type AuthFnTwoFactorEnrollmentError,
+  type AuthFnTwoFactorEnrollmentModel,
+  type AuthFnTwoFactorEnrollmentState,
+  type AuthFnTwoFactorSetup
+} from './two-factor-enrollment-model.js';
 export { createAuthFnRegionalClient } from './regional-client.js';
 export {
   createAuthFnTransportAuth,
